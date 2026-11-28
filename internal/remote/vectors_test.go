@@ -288,6 +288,10 @@ func writeVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	repP, err := fitReport(vectorReportPending(), MaxReportBody)
+	if err != nil {
+		t.Fatal(err)
+	}
 	// Отчёты и ответы до протокола 1.5 — байты компьютера 0.8.3 (без bankMin, pending): Android
 	// проверяет по ним «компьютер старше 0.8.4». Уже записанные не пересобираются.
 	legacy := func(old string, built []byte) []byte {
@@ -303,16 +307,15 @@ func writeVectors(t *testing.T) {
 	cmdrNFJSON = legacy(v.CmdrNoForbiddenJSON, cmdrNFJSON)
 	repFJSON = legacy(v.ReportForbidJSON, repFJSON)
 	repTJSON = legacy(v.ReportTodayJSON, repTJSON)
+	// Отчёт 1.5 — байты компьютера 0.8.4 (без gamesLeftSec, rest, power): телефон 0.8.5 проверяет по
+	// ним «компьютер старше 0.8.5». Уже записанный не пересобирается.
+	repP = legacy(v.ReportPendingJSON, repP)
 	ops := vectorOps()
 	opJSON := map[string][]byte{}
 	for name, c := range ops {
 		opJSON[name], _ = json.Marshal(c)
 	}
 	cmdrP, err := fitReply(vectorCmdrPromos(HashData(opJSON["promoGen"])), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
-	if err != nil {
-		t.Fatal(err)
-	}
-	repP, err := fitReport(vectorReportPending(), MaxReportBody)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -540,12 +543,14 @@ func TestVectors(t *testing.T) {
 		bytes.Contains([]byte(v.CmdrPromosJSON), []byte(`"report"`)) {
 		t.Fatalf("ответ promoGen: %s", v.CmdrPromosJSON)
 	}
-	// Отчёт 1.5: байты — как после fitReport, подпись компьютера, поля.
-	repP, _ := fitReport(vectorReportPending(), MaxReportBody)
-	if string(repP) != v.ReportPendingJSON {
-		t.Fatalf("сборка отчёта 1.5 изменилась:\n%s\n%s", repP, v.ReportPendingJSON)
-	}
+	// Отчёт 1.5: байты компьютера 0.8.4 (без полей 1.6 — признак старого компьютера для телефона
+	// 0.8.5), подпись компьютера, поля. Сборку fitReport с полями 1.6 проверяет вектор отчёта 1.6.
 	check("reportPending", &v.ReportPending, &pc.PublicKey, v.ReportPendingJSON)
+	for _, f := range []string{`"gamesLeftSec"`, `"videoLeftSec"`, `"rest"`, `"power"`} {
+		if bytes.Contains([]byte(v.ReportPendingJSON), []byte(f)) {
+			t.Fatalf("вектор компьютера 0.8.4 с полем 1.6 %s: %.120s", f, v.ReportPendingJSON)
+		}
+	}
 	for _, part := range []string{
 		`"bankMin":45,"gamesSec":2400,"gamesLimSec":3600,"videoSec":600,"videoLimSec":1800}`,
 		`"bankMin":0,"gamesSec":300,"gamesLimSec":-1,"videoSec":0,"videoLimSec":-1}`,
