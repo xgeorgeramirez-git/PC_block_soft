@@ -1664,7 +1664,7 @@ test("s06 «Взять из копилки»: выбор суммы при ко�
   const dialog = page.getByRole("dialog", { name: "Взять из копилки" });
   await expect(dialog.getByText("В копилке 1 ч 30 мин. Сколько взять?")).toBeVisible();
   for (const name of ["15 мин", "30 мин", "60 мин", "Всё: 1 ч 30 мин"]) {
-    await expect(dialog.getByRole("button", { name })).toBeVisible();
+    await expect(dialog.getByRole("button", { name, exact: true })).toBeVisible();
   }
   await page.screenshot({ path: `${SCREENS}/s06-spend-choose-big.png` });
 });
