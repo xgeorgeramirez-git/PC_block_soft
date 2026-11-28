@@ -58,7 +58,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавлено 30 минут",
         "extraId": "e-17",
@@ -319,7 +321,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавлено 30 минут"
       }
@@ -409,7 +413,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Блокировка снята"
       }
@@ -485,7 +491,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Доп. время убрано",
         "extraId": "e-19",
@@ -835,7 +843,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Перерыв закончен"
       }
@@ -908,7 +918,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Пауза закончилась"
       }
@@ -1518,7 +1530,9 @@
             "presenceNow": true,
             "presenceText": "За компьютером с 18:20",
             "gamesUsedS": 0,
-            "videoUsedS": 0
+            "videoUsedS": 0,
+            "gamesLeftS": 0,
+            "videoLeftS": 1200
           },
           {
             "childId": 1,
@@ -1571,7 +1585,9 @@
             "presenceNow": false,
             "presenceText": "Не за компьютером с 17:05",
             "gamesUsedS": 0,
-            "videoUsedS": 0
+            "videoUsedS": 0,
+            "gamesLeftS": -1,
+            "videoLeftS": -1
           }
         ],
         "notices": [],
@@ -1650,7 +1666,9 @@
             "presenceNow": false,
             "presenceText": "",
             "gamesUsedS": 0,
-            "videoUsedS": 0
+            "videoUsedS": 0,
+            "gamesLeftS": -1,
+            "videoLeftS": -1
           }
         ],
         "notices": [
@@ -3782,7 +3800,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Пауза до 18:30"
       }
@@ -3847,7 +3867,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "addedMin": 30,
         "message": "Добавлено 30 минут"
@@ -3937,7 +3959,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Убрано 30 минут",
         "extraId": "e-18",
@@ -4532,7 +4556,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4685,7 +4711,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4850,7 +4878,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4949,7 +4979,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -5184,7 +5216,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сегодня запретные часы не действуют"
       }
@@ -5696,7 +5730,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Взято из копилки 30 мин",
         "balanceAfter": 15
@@ -5758,6 +5794,24 @@
         "action": "foreground",
         "text": "c:\\users\\runneradmin\\appdata\\local\\temp\\pcb\\game.exe"
       }
+    },
+    "reply": {
+      "ok": true,
+      "payload": {}
+    }
+  },
+  "TestPower": {
+    "request": {
+      "event": "suspend"
+    },
+    "reply": {
+      "ok": true,
+      "payload": {}
+    }
+  },
+  "TestPower#resume": {
+    "request": {
+      "event": "resume"
     },
     "reply": {
       "ok": true,
@@ -5959,7 +6013,9 @@
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавленное время отменено"
       }

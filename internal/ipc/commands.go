@@ -115,6 +115,7 @@ var AllCommands = []string{
 	CmdGeneratePromos, CmdClearPromoHistory, // M5 (FR-35, commands_m5.go)
 	CmdListStartup, CmdSetStartup, // M5b (FR-39, commands_m5b.go)
 	CmdGetRemote, CmdSetRemote, CmdRemotePairStart, CmdRemotePairCancel, CmdRemotePairConfirm, CmdRemoteUnpair, // M7 (FR-40, commands_m7.go)
+	CmdTestPower, // раунд 0.8.5: тестовое событие питания (S67, commands_0_8_5.go)
 }
 
 // Имена полей, к которым служба привязывает ошибку (Reply.Field, L-121).
@@ -402,6 +403,11 @@ type TodayCard struct {
 	// лимит ниже сыгранного) — строка «Игры 70 из 60 мин» окна и телефона одна.
 	GamesUsedS int `json:"gamesUsedS"`
 	VideoUsedS int `json:"videoUsedS"`
+	// GamesLeftS, VideoLeftS — сколько осталось на игры и на видео и соцсети сегодня, с (D-121):
+	// остаток ядра (с доп. временем и промокодами, не меньше 0); 0 — «время вышло», −1 — отдельного
+	// лимита нет. То же число, что gamesLeftSec/videoLeftSec отчёта телефону (протокол 1.6, раздел 6).
+	GamesLeftS int64 `json:"gamesLeftS"`
+	VideoLeftS int64 `json:"videoLeftS"`
 }
 
 // GetTodayReply — ответ GetToday. Notices — важные сообщения при входе, например
