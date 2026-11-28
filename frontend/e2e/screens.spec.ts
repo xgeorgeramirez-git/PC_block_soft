@@ -337,7 +337,7 @@ async function todayCardsFit(page: Page) {
         if (r.left < c.left - 0.5 || r.right > c.right + 0.5) out.push(`${parts[i].className} выходит за карточку`);
         for (let j = i + 1; j < parts.length; j++) if (cross(r, box(parts[j]))) out.push(`${parts[i].className} налезает на ${parts[j].className}`);
       }
-      for (const el of card.querySelectorAll<HTMLElement>("button, .remain-num, .cc-of, .cc-coin, .cc-forbid, .cc-presence")) {
+      for (const el of card.querySelectorAll<HTMLElement>("button, .remain-num, .cc-of, .cc-coin, .cc-forbid, .cc-presence, .cc-limits > span")) {
         if (el.offsetParent === null) continue;
         if (el.scrollWidth > el.clientWidth + 1) out.push(`«${el.textContent}» обрезано`);
       }
@@ -369,8 +369,8 @@ test("s02 сегодня", async ({ page }) => {
   await expect(misha.getByText("Запрет с 21:00 до 07:00")).toBeVisible();
   await expect(misha.locator(".remain-num")).toHaveText("1:25");
   await expect(misha.getByText("осталось из 2:00")).toBeVisible();
-  await expect(misha.getByText("Игры 40 из 60 мин")).toBeVisible();
-  await expect(misha.getByText("Видео и соцсети 10 из 30 мин")).toBeVisible();
+  await expect(misha.getByText("Игры: осталось 20 мин из 1 ч")).toBeVisible();
+  await expect(misha.getByText("Видео и соцсети: осталось 20 мин из 30 мин")).toBeVisible();
   for (const name of ["+15", "+30", "+60", "Своё время…", "−15", "−30", "−60", "Начислить в копилку", "Статистика", "Снять запрет на сегодня"]) {
     await expect(misha.getByRole("button", { name })).toBeVisible();
   }
@@ -378,6 +378,7 @@ test("s02 сегодня", async ({ page }) => {
   const anya = page.getByRole("article", { name: "Аня" });
   await expect(anya.locator(".remain-num")).toHaveText("0:10");
   await expect(anya.getByText("Не за компьютером с 17:05")).toBeVisible();
+  await expect(anya.getByText("В копилке 2 ч")).toBeVisible();
   // «Снять блокировку» только при canClearBlock (обход - только журнал, D-41).
   await expect(page.getByRole("button", { name: "Снять блокировку" })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "2 программы ждут решения" })).toBeVisible();
@@ -414,6 +415,74 @@ test("s02 сегодня, цвет остатка", async ({ page }) => {
   await noHorizontalScroll(page);
   await wholePage(page);
   await page.screenshot({ path: `${SCREENS}/s02-today-remain-tones.png`, fullPage: true });
+});
+
+// Остаток игр и видео (8.3.2 п. 3, D-118, D-121, S72, UX-сценарий 3): у Миши общий 4 ч, игры 1 ч сыграны,
+// видео 30 мин не тронуто — крупно 3:00, «Игры: время вышло» красным, «Видео и соцсети: осталось 30 мин из 30 мин»;
+// у Ани общего лимита нет — «Без общего лимита» вместо числа и полосы, строки игр и видео крупнее,
+// лимита игр нет — «Игры 3 ч 13 мин», копилка «2 ч 30 мин».
+test("s02 сегодня, игры и видео", async ({ page }) => {
+  await page.setViewportSize({ width: 1280, height: 800 });
+  const fourHours = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+    weekday,
+    totalMin: 240,
+    unlimited: false,
+    gamesMin: 60,
+    gamesUnlimited: false,
+    videoMin: 30,
+    videoUnlimited: false,
+  }));
+  const noTotal = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
+    weekday,
+    totalMin: 0,
+    unlimited: true,
+    gamesMin: 0,
+    gamesUnlimited: true,
+    videoMin: 30,
+    videoUnlimited: false,
+  }));
+  const kids = [
+    child({ limits: fourHours, usedS: 60 * 60, gamesUsedS: 60 * 60, videoUsedS: 0, bonusBalance: 45, presenceNow: true, presenceText: "За компьютером с 18:20" }),
+    child({
+      childId: 2,
+      sid: "S-1-5-21-111-222-333-1002",
+      name: "Аня",
+      limits: noTotal,
+      usedS: 203 * 60,
+      gamesUsedS: 193 * 60,
+      videoUsedS: 10 * 60,
+      bonusBalance: 150,
+      presenceNow: false,
+      presenceText: "Не за компьютером с 17:05",
+    }),
+  ];
+  await mockProgram(page, { mode: "parent", sessionActive: true, children: kids, pending: [] });
+  await page.goto("/");
+  const misha = page.getByRole("article", { name: "Миша" });
+  await expect(misha.locator(".remain-num")).toHaveText("3:00");
+  const over = misha.getByText("Игры: время вышло", { exact: true });
+  await expect(over).toBeVisible();
+  expect(await over.evaluate((el) => getComputedStyle(el).color)).toBe("rgb(200, 30, 30)");
+  const video = misha.getByText("Видео и соцсети: осталось 30 мин из 30 мин", { exact: true });
+  await expect(video).toBeVisible();
+  expect(await video.evaluate((el) => getComputedStyle(el).color)).not.toBe("rgb(200, 30, 30)");
+  const anya = page.getByRole("article", { name: "Аня" });
+  await expect(anya.getByText("Без общего лимита", { exact: true })).toBeVisible();
+  await expect(anya.locator(".remain-bar")).toHaveCount(0);
+  await expect(anya.getByText("Игры 3 ч 13 мин", { exact: true })).toBeVisible();
+  await expect(anya.getByText("Видео и соцсети: осталось 20 мин из 30 мин", { exact: true })).toBeVisible();
+  await expect(anya.getByText("В копилке 2 ч 30 мин")).toBeVisible();
+  // Без общего лимита строки игр и видео крупнее, чем у карточки с общим лимитом.
+  const size = (l: ReturnType<Page["locator"]>) => l.evaluate((el) => parseFloat(getComputedStyle(el).fontSize));
+  expect(await size(anya.getByText("Игры 3 ч 13 мин", { exact: true }))).toBeGreaterThan(await size(video));
+  await todayCardsFit(page);
+  await noHorizontalScroll(page);
+  await page.screenshot({ path: `${SCREENS}/today-categories.png`, fullPage: true });
+  // Самое узкое окно родителя 960 × 620 (PL-26): строки переносятся, ничего не налезает.
+  await page.setViewportSize({ width: 960, height: 620 });
+  await todayCardsFit(page);
+  await noHorizontalScroll(page);
+  await wholePage(page);
 });
 
 // Значок-переключатель паузы (R11, D-96): выключен → выбор срока → включён, «Пауза до 18:30»;
@@ -1583,7 +1652,7 @@ test("s06 «Взять из копилки»: подтверждение", async
   await expect(page.getByText("Взято из копилки 30 мин")).toBeVisible();
 });
 
-// s06 — выбор суммы при большой копилке: видны все четыре варианта 15 / 30 / 60 / всё.
+// s06 — выбор суммы при большой копилке: видны все четыре варианта 15 / 30 / 60 / всё (часами и минутами, D-118).
 test("s06 «Взять из копилки»: выбор суммы при копилке 90 мин", async ({ page }) => {
   await mockProgram(page, {
     mode: "mystats",
@@ -1593,7 +1662,8 @@ test("s06 «Взять из копилки»: выбор суммы при ко�
   await page.goto("/");
   await page.getByRole("button", { name: "Взять из копилки" }).click();
   const dialog = page.getByRole("dialog", { name: "Взять из копилки" });
-  for (const name of ["15 мин", "30 мин", "60 мин", "Всё: 90 мин"]) {
+  await expect(dialog.getByText("В копилке 1 ч 30 мин. Сколько взять?")).toBeVisible();
+  for (const name of ["15 мин", "30 мин", "60 мин", "Всё: 1 ч 30 мин"]) {
     await expect(dialog.getByRole("button", { name })).toBeVisible();
   }
   await page.screenshot({ path: `${SCREENS}/s06-spend-choose-big.png` });
@@ -2670,7 +2740,7 @@ test("s12 мастер, шаг программ", async ({ page }) => {
   await page.screenshot({ path: `${SCREENS}/s12-wizard-programs.png`, fullPage: true });
 });
 
-// s12 — «Сегодня» с играми (8.3.2 п.3): у Миши «Игры 40 мин из 1 ч» под «Использовано».
+// s12 — «Сегодня» с играми (8.3.2 п.3, D-121): у Миши «Игры: осталось 20 мин из 1 ч» под полосой остатка.
 test("s12 сегодня с играми", async ({ page }) => {
   await mockProgram(page, {
     mode: "parent",
@@ -2679,8 +2749,8 @@ test("s12 сегодня с играми", async ({ page }) => {
   });
   await page.goto("/");
   const misha = page.getByRole("article", { name: "Миша" });
-  // Строка игр под полосой остатка (8.3.2 п. 3): потрачено из лимита игр.
-  const games = misha.getByText("Игры 40 из 60 мин", { exact: true });
+  // Строка игр под полосой остатка (8.3.2 п. 3): остаток игр службы из лимита игр.
+  const games = misha.getByText("Игры: осталось 20 мин из 1 ч", { exact: true });
   await expect(games).toBeVisible();
   const bar = await boxOf(misha.locator(".remain-bar"));
   const g = await boxOf(games);
@@ -3060,7 +3130,7 @@ for (const [w, h] of [
   });
 }
 
-// m4-today-video — «Сегодня» (8.3.2 п.3): «Видео 15 мин из 20 мин» от службы под строкой игр; цифры те же,
+// m4-today-video — «Сегодня» (8.3.2 п.3): «Видео и соцсети: осталось 5 мин из 20 мин» от службы под строкой игр; цифры те же,
 // что на снимках «Статистики» и «Лимитов» того же дня (M4_NOW).
 test("m4 сегодня с видео", async ({ page }) => {
   await page.clock.setFixedTime(M4_NOW);
@@ -3068,8 +3138,8 @@ test("m4 сегодня с видео", async ({ page }) => {
   await page.goto("/");
   const misha = page.getByRole("article", { name: "Миша" });
   await expect(misha.getByText("осталось из 2:00", { exact: true })).toBeVisible();
-  const games = misha.getByText("Игры 10 из 60 мин", { exact: true });
-  const video = misha.getByText("Видео и соцсети 15 из 20 мин", { exact: true });
+  const games = misha.getByText("Игры: осталось 50 мин из 1 ч", { exact: true });
+  const video = misha.getByText("Видео и соцсети: осталось 5 мин из 20 мин", { exact: true });
   await expect(video).toBeVisible();
   const gb = await boxOf(games);
   const vb = await boxOf(video);

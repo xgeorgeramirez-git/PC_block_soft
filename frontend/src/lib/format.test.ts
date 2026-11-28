@@ -32,6 +32,11 @@ describe("formatDuration", () => {
     [3900, "1 ч 05 мин"],
     [7200, "2 ч 00 мин"],
     [9000, "2 ч 30 мин"],
+    // Входы таблицы телефона (Format085Test, Ruling R-7): одни ожидания в Go, окне и Kotlin.
+    [45 * 60, "45 мин"],
+    [65 * 60, "1 ч 05 мин"],
+    [150 * 60, "2 ч 30 мин"],
+    [193 * 60, "3 ч 13 мин"],
   ];
   it.each(cases)("%i с -> %s", (seconds, want) => {
     expect(formatDuration(seconds)).toBe(want);
@@ -50,6 +55,10 @@ describe("formatLimit", () => {
     [120, "2 ч"],
     [150, "2 ч 30 мин"],
     [1440, "24 ч"],
+    // Входы таблицы телефона (Format085Test, Ruling R-7).
+    [-5, "0 мин"],
+    [45, "45 мин"],
+    [59, "59 мин"],
   ];
   it.each(cases)("%i мин -> %s", (minutes, want) => {
     expect(formatLimit(minutes)).toBe(want);

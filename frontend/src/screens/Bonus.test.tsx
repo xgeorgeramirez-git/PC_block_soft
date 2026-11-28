@@ -56,6 +56,29 @@ describe("Копилка: обнулить и убавить (D-46)", () => {
     expect(within(card).getByText(/-45 мин: Обнулено родителем/)).toBeTruthy();
   });
 
+  // Ловит (П1-15, D-118): подтверждения пишут баланс «150 мин» вместо часов и минут.
+  it("баланс 150 мин в подтверждениях — «2 ч 30 мин»", async () => {
+    const user = setup({ children: [mockChild({ bonusBalance: 150 })] });
+    const card = await misha();
+    expect(balanceOf(card)).toBe("Баланс: 2 ч 30 мин");
+    await user.click(within(card).getByRole("button", { name: "Обнулить копилку" }));
+    expect(within(screen.getByRole("dialog", { name: "Обнулить копилку?" })).getByText(/Баланс Миши станет 0 мин \(сейчас 2 ч 30 мин\)/)).toBeTruthy();
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "Отмена" }));
+    await user.click(within(card).getByRole("button", { name: "Убавить" }));
+    expect(within(screen.getByRole("dialog", { name: "Убавить копилку?" })).getByText(/Сейчас у Миши 2 ч 30 мин\./)).toBeTruthy();
+  });
+
+  // Ловит (D-118): сообщение службы о балансе «Баланс 135 мин» (подменная программа повторяет службу).
+  it("«Убавлено 15 минут. Баланс 2 ч 15 мин»", async () => {
+    const user = setup({ children: [mockChild({ bonusBalance: 150 })] });
+    const card = await misha();
+    await user.click(within(card).getByRole("button", { name: "Убавить" }));
+    const dialog = screen.getByRole("dialog", { name: "Убавить копилку?" });
+    await user.click(within(dialog).getByRole("radio", { name: "−15" }));
+    await user.click(within(dialog).getByRole("button", { name: "Убавить на 15 мин" }));
+    expect(await within(card).findByText("Убавлено 15 минут. Баланс 2 ч 15 мин")).toBeTruthy();
+  });
+
   // Ловит: «Отмена» всё равно списывает.
   it("«Отмена» в подтверждении ничего не меняет", async () => {
     const user = setup();
@@ -169,7 +192,7 @@ describe("Копилка: «Отменить» начисление (B-33)", () 
     expect(live.textContent).toBe("");
     await user.type(within(card).getByLabelText("За что"), "за уборку");
     await user.click(within(card).getByRole("button", { name: "Начислить" }));
-    expect(await within(live).findByText("Начислено 30 минут. Баланс 75 мин")).toBeTruthy();
+    expect(await within(live).findByText("Начислено 30 минут. Баланс 1 ч 15 мин")).toBeTruthy();
     expect(within(card).getAllByRole("status")).toHaveLength(1);
     const undo = within(live).getByRole("button", { name: "Отменить" });
     expect(live.querySelector(".undo-left")?.textContent).toBe("10 с");
