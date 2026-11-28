@@ -376,6 +376,7 @@ type rig struct {
 	clock *fakeClock
 	sl    *sleeper
 	tick  time.Duration
+	sleep func(ctx context.Context, d time.Duration) bool // nil — g.sl.Sleep (пауза 1 мс)
 }
 
 func newRig(t *testing.T, prep func(*rig)) *rig {
@@ -388,7 +389,11 @@ func newRig(t *testing.T, prep func(*rig)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.l = NewLink(Config{URL: u, Host: g.h, Now: g.clock.Now, Sleep: g.sl.Sleep, ReportEvery: time.Hour, tick: g.tick})
+	sleep := g.sl.Sleep
+	if g.sleep != nil {
+		sleep = g.sleep
+	}
+	g.l = NewLink(Config{URL: u, Host: g.h, Now: g.clock.Now, Sleep: sleep, ReportEvery: time.Hour, tick: g.tick})
 	g.h.link = g.l
 	t.Cleanup(func() {
 		g.l.Stop()
