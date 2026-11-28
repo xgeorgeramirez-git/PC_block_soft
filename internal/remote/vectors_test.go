@@ -5,6 +5,7 @@ import (
 	"crypto/ecdsa"
 	"encoding/json"
 	"flag"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -97,6 +98,29 @@ type vectors struct {
 	CmdrPromos         Signed `json:"cmdrPromos"`
 	ReportPendingJSON  string `json:"reportPendingJson"`
 	ReportPending      Signed `json:"reportPending"`
+
+	// Протокол 1.6 (разделы 5а, 5б, 5е, 6): сообщение со сроком exp (сразу после ts), команды
+	// rulesGet, rulesSet (обе части) и endBreak (data байт в байт, подпись ключом телефона, хэш), ответ
+	// rulesSet с rules и отчётом, отказ invalid с field и forbidIdx и отчёт с остатком игр и видео,
+	// перерывом и power (подписи ключом компьютера).
+	NoteExpJSON          string `json:"noteExpJson"`
+	NoteExp              Signed `json:"noteExp"`
+	NoteExpHash          string `json:"noteExpHash"`
+	CmdRulesGetJSON      string `json:"cmdRulesGetJson"`
+	CmdRulesGet          Signed `json:"cmdRulesGet"`
+	CmdRulesGetHash      string `json:"cmdRulesGetHash"`
+	CmdRulesSetJSON      string `json:"cmdRulesSetJson"`
+	CmdRulesSet          Signed `json:"cmdRulesSet"`
+	CmdRulesSetHash      string `json:"cmdRulesSetHash"`
+	CmdEndBreakJSON      string `json:"cmdEndBreakJson"`
+	CmdEndBreak          Signed `json:"cmdEndBreak"`
+	CmdEndBreakHash      string `json:"cmdEndBreakHash"`
+	CmdrRulesJSON        string `json:"cmdrRulesJson"`
+	CmdrRules            Signed `json:"cmdrRules"`
+	CmdrRulesInvalidJSON string `json:"cmdrRulesInvalidJson"`
+	CmdrRulesInvalid     Signed `json:"cmdrRulesInvalid"`
+	ReportV16JSON        string `json:"reportV16Json"`
+	ReportV16            Signed `json:"reportV16"`
 }
 
 // vectorPendingPath — путь ждущей программы векторов (ключ решения службы).
@@ -163,6 +187,102 @@ func vectorReportPending() Report {
 		Pending: []PendingReport{{ID: PendingKey(vectorPendingPath), Name: "SuperGame", Pub: "", Path: vectorPendingPath,
 			Kids: []PendingKid{{ID: 3, Tries: 3}}, Tries: 3, LastMs: 1763488000000}},
 		PendingCount: 1}
+}
+
+// Версии правил векторов 1.6 (для телефона — непрозрачные строки, протокол 5е).
+const (
+	vectorLimitsVer = "Lw8mZK2c0yJ4m1vX9aQd1g"
+	vectorForbidVer = "Fq2Hc7Yb0Rk5Xn3Ws8Ue4A"
+)
+
+// vectorNoteExp — сообщение 1.6: отправлено 18.11.2025 в 21:20:13 МСК, ждёт до полуночи МСК
+// (exp — 19.11.2025 00:00 МСК), стикер 033.
+func vectorNoteExp() Note {
+	return Note{V: 1, T: TypeNote, PC: "pc-vector", Phone: "phone-vector", Seq: 27, TS: 1763490013000, ExpRaw: json.RawMessage(`1763499600000`),
+		Child: 3, ID: "ICEiIyQlJicoKSorLC0uLw", Text: "Иди ужинать", ShowSec: 0, StickerRaw: json.RawMessage(`"033"`)}
+}
+
+// vectorRules — правила Миши: будни 2 ч (игры 1 ч, видео без лимита), выходные без общего лимита
+// (игры 3 ч, видео 1 ч 30 мин); запретные часы пт 21:00–07:00 (через полночь) и сб 13:00–15:00.
+func vectorRules() Rules {
+	r := Rules{Child: 3, LimitsVer: vectorLimitsVer, ForbidVer: vectorForbidVer,
+		Forbid: []RuleInterval{{Weekday: 5, StartMin: 1260, EndMin: 420}, {Weekday: 6, StartMin: 780, EndMin: 900}}}
+	for d := 1; d <= 7; d++ {
+		l := RuleLimit{Weekday: d, TotalMin: 120, GamesMin: 60, VideoUnlimited: true}
+		if d >= 6 {
+			l = RuleLimit{Weekday: d, Unlimited: true, GamesMin: 180, VideoMin: 90}
+		}
+		r.Limits = append(r.Limits, l)
+	}
+	return r
+}
+
+// vectorOps16 — команды 1.6 векторов (seq 28…30): части rulesSet — сырые, как их пишет телефон.
+func vectorOps16() map[string]Command {
+	c := func(seq, ts int64, op string) Command {
+		return Command{V: 1, T: TypeCmd, PC: "pc-vector", Phone: "phone-vector", Seq: seq, TS: ts, Child: 3, Op: op}
+	}
+	r := vectorRules()
+	set := c(29, 1763490015000, OpRulesSet)
+	set.LimitsVerRaw, set.ForbidVerRaw = json.RawMessage(`"`+r.LimitsVer+`"`), json.RawMessage(`"`+r.ForbidVer+`"`)
+	set.LimitsRaw, _ = json.Marshal(r.Limits)
+	set.ForbidRaw, _ = json.Marshal(r.Forbid)
+	return map[string]Command{"rulesGet": c(28, 1763490014000, OpRulesGet), "rulesSet": set, "endBreak": c(30, 1763490017000, OpEndBreak)}
+}
+
+// vectorOps16JSON — ожидаемые байты data команд 1.6 (порядок полей — порядок структуры Command и
+// RuleLimit/RuleInterval; Kotlin собирает так же).
+func vectorOps16JSON() map[string]string {
+	day := `{"weekday":%d,"totalMin":120,"unlimited":false,"gamesMin":60,"gamesUnlimited":false,"videoMin":0,"videoUnlimited":true}`
+	end := `{"weekday":%d,"totalMin":0,"unlimited":true,"gamesMin":180,"gamesUnlimited":false,"videoMin":90,"videoUnlimited":false}`
+	days := ""
+	for d := 1; d <= 7; d++ {
+		f := day
+		if d >= 6 {
+			f = end
+		}
+		if d > 1 {
+			days += ","
+		}
+		days += fmt.Sprintf(f, d)
+	}
+	return map[string]string{
+		"rulesGet": `{"v":1,"t":"cmd","pc":"pc-vector","phone":"phone-vector","seq":28,"ts":1763490014000,"child":3,"op":"rulesGet"}`,
+		"rulesSet": `{"v":1,"t":"cmd","pc":"pc-vector","phone":"phone-vector","seq":29,"ts":1763490015000,"child":3,"op":"rulesSet",` +
+			`"limitsVer":"` + vectorLimitsVer + `","limits":[` + days + `],"forbidVer":"` + vectorForbidVer + `",` +
+			`"forbid":[{"weekday":5,"startMin":1260,"endMin":420},{"weekday":6,"startMin":780,"endMin":900}]}`,
+		"endBreak": `{"v":1,"t":"cmd","pc":"pc-vector","phone":"phone-vector","seq":30,"ts":1763490017000,"child":3,"op":"endBreak"}`,
+	}
+}
+
+// vectorReportV16 — отчёт 1.6 (последний перед выключением): Миша — игры вышли (gamesLeftSec 0),
+// видео осталось 20 мин, перерыв на отдых до 21:40 МСК; Коля — без отдельных лимитов (−1), перерыва
+// нет; power off в момент отчёта.
+func vectorReportV16() Report {
+	return Report{V: 1, T: TypeReport, PC: "pc-vector", Phone: "phone-vector", TS: 1763490016000,
+		Children: []ChildReport{
+			{ID: 3, Name: "Миша", UsedSec: 3600, LeftSec: 1800, ExtraMin: 15, Blocked: true, Forbid: ForbidNone, Rest: RestActive, RestUntilMs: 1763491200000,
+				BankMin: 45, GamesSec: 3600, GamesLimSec: 3600, GamesLeftSec: 0, VideoSec: 600, VideoLimSec: 1800, VideoLeftSec: 1200},
+			{ID: 4, Name: "Коля", UsedSec: 600, LeftSec: -1, Forbid: ForbidNone, Rest: RestNone,
+				GamesSec: 11580, GamesLimSec: -1, GamesLeftSec: -1, VideoSec: 0, VideoLimSec: -1, VideoLeftSec: -1},
+		},
+		Pending: []PendingReport{}, PendingCount: 0, Power: PowerOff, PowerMs: 1763490016000}
+}
+
+// vectorCmdrRules — ответ rulesSet: сохранено, rules и отчёт (без today, как в ответе на команду).
+func vectorCmdrRules(cmdHash string) CmdResult {
+	r, rep := vectorRules(), vectorReportV16()
+	rep.Power, rep.PowerMs = "", 0
+	return CmdResult{V: 1, T: TypeCmdR, PC: "pc-vector", Phone: "phone-vector", Seq: 29, Cmd: cmdHash, TS: 1763490015500, OK: true,
+		Message: "Сохранено. Новые правила уже действуют", Report: &rep, Rules: &r}
+}
+
+// vectorCmdrRulesInvalid — отказ rulesSet: второй промежуток с концом, равным началу (номер не
+// потрачен — lastSeq 28).
+func vectorCmdrRulesInvalid(cmdHash string) CmdResult {
+	last, idx := int64(28), 1
+	return CmdResult{V: 1, T: TypeCmdR, PC: "pc-vector", Phone: "phone-vector", Seq: 29, Cmd: cmdHash, TS: 1763490015500, OK: false,
+		Message: "Начало и конец совпадают", Error: ErrCodeInvalid, LastSeq: &last, Field: "end", ForbidIdx: &idx}
 }
 
 func vectorCommand() Command {
@@ -292,6 +412,17 @@ func writeVectors(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	noteExpJSON, _ := json.Marshal(vectorNoteExp())
+	op16JSON := map[string][]byte{}
+	for name, c := range vectorOps16() {
+		op16JSON[name], _ = json.Marshal(c)
+	}
+	cmdrR, err1 := fitReply(vectorCmdrRules(HashData(op16JSON["rulesSet"])), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
+	cmdrRI, err2 := fitReply(vectorCmdrRulesInvalid(HashData(op16JSON["rulesSet"])), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
+	rep16, err3 := fitReport(vectorReportV16(), MaxReportBody)
+	if err1 != nil || err2 != nil || err3 != nil {
+		t.Fatal(err1, err2, err3)
+	}
 	// Отчёты и ответы до протокола 1.5 — байты компьютера 0.8.3 (без bankMin, pending): Android
 	// проверяет по ним «компьютер старше 0.8.4». Уже записанные не пересобираются.
 	legacy := func(old string, built []byte) []byte {
@@ -350,6 +481,14 @@ func writeVectors(t *testing.T) {
 		CmdDecideJSON: string(opJSON["decide"]), CmdDecide: sign(phone, opJSON["decide"], v.CmdDecideJSON, v.CmdDecide), CmdDecideHash: HashData(opJSON["decide"]),
 		CmdrPromosJSON: string(cmdrP), CmdrPromos: sign(pc, cmdrP, v.CmdrPromosJSON, v.CmdrPromos),
 		ReportPendingJSON: string(repP), ReportPending: sign(pc, repP, v.ReportPendingJSON, v.ReportPending),
+
+		NoteExpJSON: string(noteExpJSON), NoteExp: sign(phone, noteExpJSON, v.NoteExpJSON, v.NoteExp), NoteExpHash: HashData(noteExpJSON),
+		CmdRulesGetJSON: string(op16JSON["rulesGet"]), CmdRulesGet: sign(phone, op16JSON["rulesGet"], v.CmdRulesGetJSON, v.CmdRulesGet), CmdRulesGetHash: HashData(op16JSON["rulesGet"]),
+		CmdRulesSetJSON: string(op16JSON["rulesSet"]), CmdRulesSet: sign(phone, op16JSON["rulesSet"], v.CmdRulesSetJSON, v.CmdRulesSet), CmdRulesSetHash: HashData(op16JSON["rulesSet"]),
+		CmdEndBreakJSON: string(op16JSON["endBreak"]), CmdEndBreak: sign(phone, op16JSON["endBreak"], v.CmdEndBreakJSON, v.CmdEndBreak), CmdEndBreakHash: HashData(op16JSON["endBreak"]),
+		CmdrRulesJSON: string(cmdrR), CmdrRules: sign(pc, cmdrR, v.CmdrRulesJSON, v.CmdrRules),
+		CmdrRulesInvalidJSON: string(cmdrRI), CmdrRulesInvalid: sign(pc, cmdrRI, v.CmdrRulesInvalidJSON, v.CmdrRulesInvalid),
+		ReportV16JSON: string(rep16), ReportV16: sign(pc, rep16, v.ReportV16JSON, v.ReportV16),
 	}
 	raw, _ := json.MarshalIndent(out, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(vectorsPath), 0o755); err != nil {
@@ -560,9 +699,107 @@ func TestVectors(t *testing.T) {
 			t.Fatalf("отчёт 1.5 без %s:\n%s", part, v.ReportPendingJSON)
 		}
 	}
+	checkVectors16(t, v, pc, phone)
 	// Команда векторов проходит проверку компьютера.
 	st := State{PCID: "pc-vector", Phone: &Phone{ID: "phone-vector", Pub: v.PhonePub}, LastSeq: 16}
 	if _, _, code := CheckCommand(st, v.Cmd, "phone-vector", time.UnixMilli(vectorCommand().TS)); code != "" {
 		t.Fatalf("команда векторов отклонена: %s", code)
+	}
+}
+
+// checkVectors16 — векторы протокола 1.6: байты, подписи, хэши, разбор компьютером и телефоном.
+func checkVectors16(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
+	t.Helper()
+	check := func(name string, s *Signed, key *ecdsa.PublicKey, want string) {
+		t.Helper()
+		data, err := Verify(key, *s)
+		if err != nil || !bytes.Equal(data, []byte(want)) {
+			t.Fatalf("%s: подпись или данные не сошлись: %v", name, err)
+		}
+	}
+	st := func(last int64) State {
+		return State{PCID: "pc-vector", Phone: &Phone{ID: "phone-vector", Pub: v.PhonePub}, LastSeq: last}
+	}
+	// Сообщение со сроком: exp сразу после ts (порядок сборки телефона); ждало 3 ч на сервере, а
+	// компьютер уже принял команды с большим номером — принимается (П1-10, R-2).
+	noteJSON, _ := json.Marshal(vectorNoteExp())
+	want := `{"v":1,"t":"note","pc":"pc-vector","phone":"phone-vector","seq":27,"ts":1763490013000,"exp":1763499600000,"child":3,"id":"ICEiIyQlJicoKSorLC0uLw","text":"Иди ужинать","showSec":0,"sticker":"033"}`
+	if string(noteJSON) != want || v.NoteExpJSON != want {
+		t.Fatalf("сборка data сообщения 1.6 изменилась:\n%s\n%s", noteJSON, v.NoteExpJSON)
+	}
+	check("noteExp", &v.NoteExp, &phone.PublicKey, v.NoteExpJSON)
+	if HashData([]byte(v.NoteExpJSON)) != v.NoteExpHash {
+		t.Fatal("хэш сообщения 1.6 не сошёлся")
+	}
+	if n, _, code := CheckNote(st(40), v.NoteExp, "phone-vector", time.UnixMilli(1763490013000+3*3600000)); code != "" || n.Exp != 1763499600000 || n.Sticker != "033" {
+		t.Fatalf("сообщение 1.6 отклонено: %q %+v", code, n)
+	}
+	// Команды 1.6: байты (литералы), подписи телефона, хэши, разбор.
+	wantOps := vectorOps16JSON()
+	stored := map[string][2]string{
+		"rulesGet": {v.CmdRulesGetJSON, v.CmdRulesGetHash},
+		"rulesSet": {v.CmdRulesSetJSON, v.CmdRulesSetHash},
+		"endBreak": {v.CmdEndBreakJSON, v.CmdEndBreakHash},
+	}
+	signed := map[string]*Signed{"rulesGet": &v.CmdRulesGet, "rulesSet": &v.CmdRulesSet, "endBreak": &v.CmdEndBreak}
+	parsed := map[string]Command{}
+	for name, c := range vectorOps16() {
+		built, _ := json.Marshal(c)
+		if string(built) != wantOps[name] || stored[name][0] != wantOps[name] {
+			t.Fatalf("%s: сборка data изменилась:\n%s\n%s\n%s", name, built, stored[name][0], wantOps[name])
+		}
+		check(name, signed[name], &phone.PublicKey, wantOps[name])
+		if HashData(built) != stored[name][1] {
+			t.Fatalf("%s: хэш не сошёлся", name)
+		}
+		got, _, code := CheckCommand(st(27), *signed[name], "phone-vector", time.UnixMilli(c.TS))
+		if code != "" {
+			t.Fatalf("%s: команда векторов отклонена: %s", name, code)
+		}
+		parsed[name] = got
+	}
+	if p := parsed["rulesSet"]; !p.HasLimits || !p.HasForbid || p.LimitsVer != vectorLimitsVer || p.ForbidVer != vectorForbidVer ||
+		len(p.Limits) != 7 || p.Limits[6] != (RuleLimit{Weekday: 7, Unlimited: true, GamesMin: 180, VideoMin: 90}) || len(p.Forbid) != 2 || p.Forbid[0] != (RuleInterval{Weekday: 5, StartMin: 1260, EndMin: 420}) {
+		t.Fatalf("rulesSet: %+v", p)
+	}
+	if parsed["rulesGet"].Op != OpRulesGet || parsed["endBreak"].Op != OpEndBreak {
+		t.Fatalf("rulesGet, endBreak: %+v %+v", parsed["rulesGet"], parsed["endBreak"])
+	}
+	// Ответы rulesSet: байты — как после fitReply, подпись компьютера, поля.
+	cmdrR, _ := fitReply(vectorCmdrRules(v.CmdRulesSetHash), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
+	cmdrRI, _ := fitReply(vectorCmdrRulesInvalid(v.CmdRulesSetHash), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
+	if string(cmdrR) != v.CmdrRulesJSON || string(cmdrRI) != v.CmdrRulesInvalidJSON {
+		t.Fatalf("сборка ответов rulesSet изменилась:\n%s\n%s\n%s\n%s", cmdrR, v.CmdrRulesJSON, cmdrRI, v.CmdrRulesInvalidJSON)
+	}
+	check("cmdrRules", &v.CmdrRules, &pc.PublicKey, v.CmdrRulesJSON)
+	check("cmdrRulesInvalid", &v.CmdrRulesInvalid, &pc.PublicKey, v.CmdrRulesInvalidJSON)
+	var cr, ci CmdResult
+	if json.Unmarshal([]byte(v.CmdrRulesJSON), &cr) != nil || !cr.OK || cr.Cmd != v.CmdRulesSetHash || cr.Rules == nil || len(cr.Rules.Limits) != 7 ||
+		cr.Report == nil || cr.Report.Power != "" || cr.Report.Children[0].Today != nil {
+		t.Fatalf("ответ rulesSet: %s", v.CmdrRulesJSON)
+	}
+	if json.Unmarshal([]byte(v.CmdrRulesInvalidJSON), &ci) != nil || ci.OK || ci.Error != ErrCodeInvalid || ci.Field != "end" || ci.ForbidIdx == nil || *ci.ForbidIdx != 1 ||
+		ci.LastSeq == nil || *ci.LastSeq != 28 || ci.Rules != nil || ci.Report != nil {
+		t.Fatalf("отказ invalid: %s", v.CmdrRulesInvalidJSON)
+	}
+	for _, part := range []string{`"error":"invalid","lastSeq":28,`, `"field":"end","forbidIdx":1}`, `"message":"Начало и конец совпадают"`} {
+		if !bytes.Contains([]byte(v.CmdrRulesInvalidJSON), []byte(part)) {
+			t.Fatalf("отказ invalid без %s: %s", part, v.CmdrRulesInvalidJSON)
+		}
+	}
+	// Отчёт 1.6: байты — как после fitReport, подпись компьютера, поля.
+	rep16, _ := fitReport(vectorReportV16(), MaxReportBody)
+	if string(rep16) != v.ReportV16JSON {
+		t.Fatalf("сборка отчёта 1.6 изменилась:\n%s\n%s", rep16, v.ReportV16JSON)
+	}
+	check("reportV16", &v.ReportV16, &pc.PublicKey, v.ReportV16JSON)
+	for _, part := range []string{
+		`"forbid":"none","rest":"active","restUntilMs":1763491200000,"bankMin":45,"gamesSec":3600,"gamesLimSec":3600,"gamesLeftSec":0,"videoSec":600,"videoLimSec":1800,"videoLeftSec":1200}`,
+		`"rest":"none","bankMin":0,"gamesSec":11580,"gamesLimSec":-1,"gamesLeftSec":-1,"videoSec":0,"videoLimSec":-1,"videoLeftSec":-1}`,
+		`"pending":[],"pendingCount":0,"power":"off","powerMs":1763490016000}`,
+	} {
+		if !bytes.Contains([]byte(v.ReportV16JSON), []byte(part)) {
+			t.Fatalf("отчёт 1.6 без %s:\n%s", part, v.ReportV16JSON)
+		}
 	}
 }

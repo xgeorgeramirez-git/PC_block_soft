@@ -611,6 +611,11 @@ func TestOpCommandVectors(t *testing.T) {
 		{"decide", "cmdDecideJson", 26, 1763490011000, opArgs{key: key, cat: "games"}},
 		{"forbid-off", "cmdNoForbiddenJson", 19, 1763490004000, opArgs{child: 3}},
 		{"cmd", "cmdJson", 17, 1763490000000, opArgs{child: 3, delta: 15}},
+		// Протокол 1.6 (5б, 5е): правила вектора — 7 дней (будни 2 ч, игры 1 ч, видео без лимита;
+		// выходные без общего, игры 3 ч, видео 1 ч 30 мин) и два промежутка.
+		{"rules-get", "cmdRulesGetJson", 28, 1763490014000, opArgs{child: 3}},
+		{"rules-set", "cmdRulesSetJson", 29, 1763490015000, vectorRulesSet()},
+		{"end-break", "cmdEndBreakJson", 30, 1763490017000, opArgs{child: 3}},
 	}
 	for _, c := range cases {
 		cmd, err := opCommand(c.sub, "pc-vector", "phone-vector", c.seq, c.ts, c.op)
@@ -639,6 +644,20 @@ func TestOpCommandVectors(t *testing.T) {
 	if _, err := opCommand("decide", "pc", "ph", 1, 1, opArgs{cat: "games"}); err == nil {
 		t.Error("decide без -key принят")
 	}
+}
+
+// vectorRulesSet — части rulesSet вектора cmdRulesSetJson (testdata/remote/vectors.json).
+func vectorRulesSet() opArgs {
+	op := opArgs{child: 3, hasLimits: true, hasForbid: true, limitsVer: "Lw8mZK2c0yJ4m1vX9aQd1g", forbidVer: "Fq2Hc7Yb0Rk5Xn3Ws8Ue4A",
+		forbid: []remote.RuleInterval{{Weekday: 5, StartMin: 1260, EndMin: 420}, {Weekday: 6, StartMin: 780, EndMin: 900}}}
+	for d := 1; d <= 7; d++ {
+		l := remote.RuleLimit{Weekday: d, TotalMin: 120, GamesMin: 60, VideoUnlimited: true}
+		if d >= 6 {
+			l = remote.RuleLimit{Weekday: d, Unlimited: true, GamesMin: 180, VideoMin: 90}
+		}
+		op.limits = append(op.limits, l)
+	}
+	return op
 }
 
 // Ловит: подкоманды 1.5 не доходят до компьютера, вывод без promos, codes, bankMin и отчёта;
