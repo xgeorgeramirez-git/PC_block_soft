@@ -108,9 +108,21 @@ func card(st ChildStatus, extra int, canClear bool) TodayCard {
 	return c
 }
 
-// withLeft — карточка с остатком игр и видео (D-121): 0 — «время вышло», −1 — отдельного лимита нет.
+// withLeft — карточка с остатком игр и видео (D-121): 0 — «время вышло», −1 — отдельного лимита нет;
+// статус — с тем же остатком (лимит видео 30 мин, если его не было), строки — по ним.
 func withLeft(c TodayCard, gamesS, videoS int64) TodayCard {
 	c.GamesLeftS, c.VideoLeftS = gamesS, videoS
+	if gamesS >= 0 {
+		c.Status.GamesRemainingS, c.GamesUsedS = int(gamesS), c.Status.GamesLimitS-int(gamesS)
+	}
+	if videoS >= 0 {
+		if c.Status.VideoLimitS == 0 {
+			c.Status.VideoLimitS, c.Status.VideoUnlimited = 1800, false
+		}
+		c.Status.VideoRemainingS, c.VideoUsedS = int(videoS), c.Status.VideoLimitS-int(videoS)
+	}
+	c.GamesText, _ = core.CategoryLine(core.LabelGames, c.GamesUsedS, c.Status.GamesLimitS, gamesS)
+	c.VideoText, _ = core.CategoryLine(core.LabelVideo, c.VideoUsedS, c.Status.VideoLimitS, videoS)
 	return c
 }
 

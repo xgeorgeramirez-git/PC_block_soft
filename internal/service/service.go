@@ -891,19 +891,20 @@ func (s *Service) cardOf(cs *childState) ipc.TodayCard {
 	noForbidden := state.NoForbidden && state.Day == st.Day
 	presenceNow, presenceText := s.presenceCard(cs)
 	gamesS, videoS := s.dayGamesVideo(cs, st)
+	gamesLeft := categoryLeftS(st.GamesRemainingS, st.GamesUnlimited)
+	videoLeft := categoryLeftS(st.VideoRemainingS, st.VideoUnlimited)
+	// Строки игр и видео (8.3.2 п. 3, D-121) — тем же правилом, что окно и телефон (core.CategoryLine).
+	gamesText, _ := core.CategoryLine(core.LabelGames, gamesS, st.GamesLimitS, gamesLeft)
+	videoText, _ := core.CategoryLine(core.LabelVideo, videoS, st.VideoLimitS, videoLeft)
 	return ipc.TodayCard{
 		ChildID: cs.child.ID, SID: cs.child.SID, Name: cs.child.Name, Status: st,
 		ExtraMin: extra, BonusBalance: bonus, CanClearBlock: bypass != "",
 		NoForbiddenToday: noForbidden,
-		// «Игры 40 мин из 1 ч» (8.3.2 п.3): игры за день ядра и лимит игр из того же решения.
-		GamesText: ipc.GamesCardText(gamesS, st.GamesLimitS, st.GamesUnlimited),
-		// «Видео 10 мин из 20 мин» (R6): так же по лимиту видео решения ядра.
-		VideoText:       ipc.VideoCardText(videoS, st.VideoLimitS, st.VideoUnlimited),
+		GamesText:        gamesText, VideoText: videoText,
 		PendingPrograms: s.pendingCount(),
 		PresenceNow:     presenceNow, PresenceText: presenceText,
 		GamesUsedS: gamesS, VideoUsedS: videoS,
-		GamesLeftS: categoryLeftS(st.GamesRemainingS, st.GamesUnlimited),
-		VideoLeftS: categoryLeftS(st.VideoRemainingS, st.VideoUnlimited),
+		GamesLeftS: gamesLeft, VideoLeftS: videoLeft,
 	}
 }
 

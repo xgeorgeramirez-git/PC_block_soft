@@ -144,7 +144,7 @@ func (s *Service) hGrantBonus(c *callCtx) ipc.Reply {
 	rec := &undoRec{id: s.cfg.Rand(), minutes: req.Minutes, until: c.real.Add(undoLife)}
 	cs.bonusUndo = rec
 	return ipc.OK(ipc.GrantBonusReply{
-		BalanceAfter: bal, Message: fmt.Sprintf("Начислено %s. Баланс %d мин", minutesText(req.Minutes), bal),
+		BalanceAfter: bal, Message: fmt.Sprintf("Начислено %s. Баланс %s", minutesText(req.Minutes), core.FormatLimit(bal)),
 		BonusID: rec.id, UndoUntilMs: rec.until.UnixMilli(),
 	})
 }
@@ -282,7 +282,7 @@ func (s *Service) hSpendBonus(c *callCtx) ipc.Reply {
 	bal, err := s.cfg.Store.AppendBonus(cs.child.ID, -req.Minutes, reasonBonusSpent)
 	if err != nil {
 		cur, _ := s.cfg.Store.GetBonusBalance(cs.child.ID)
-		return ipc.FailField(fmt.Sprintf("В копилке %d мин, столько взять нельзя", cur), ipc.FieldMinutes)
+		return ipc.FailField(fmt.Sprintf("В копилке %s, столько взять нельзя", core.FormatLimit(cur)), ipc.FieldMinutes)
 	}
 	d, err := cs.eng.SpendBonus(req.Minutes)
 	if err != nil {

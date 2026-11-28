@@ -393,9 +393,9 @@ type TodayCard struct {
 	BonusBalance     int         `json:"bonusBalance"`     // баланс копилки, мин (M2)
 	CanClearBlock    bool        `json:"canClearBlock"`    // есть блокировка за обход, кнопка «Снять блокировку»
 	NoForbiddenToday bool        `json:"noForbiddenToday"` // запретные часы сняты на сегодня (R24, D-51): показать «Вернуть»
-	GamesText        string      `json:"gamesText"`        // «Игры 40 мин из 1 ч» (8.3.2 п.3); «» — отдельного лимита игр нет
+	GamesText        string      `json:"gamesText"`        // «Игры: осталось 20 мин из 1 ч» / «Игры: время вышло» / «Игры 3 ч 13 мин» (core.CategoryLine, 8.3.2 п. 3)
 	PendingPrograms  int         `json:"pendingPrograms"`  // сколько программ ждут решения: ссылка «Ждут решения: N» (8.3.2 п.5)
-	VideoText        string      `json:"videoText"`        // «Видео 10 мин из 20 мин» (M4, R6); «» — отдельного лимита видео нет
+	VideoText        string      `json:"videoText"`        // то же для «Видео и соцсети» (R6, core.CategoryLine)
 	PresenceNow      bool        `json:"presenceNow"`      // ребёнок сейчас за компьютером (точка зелёная), 8.3.2
 	PresenceText     string      `json:"presenceText"`     // «За компьютером с 18:20» / «Не за компьютером с 17:05»; «» — неизвестно
 	// GamesUsedS, VideoUsedS — потрачено сегодня на игры и на видео и соцсети, с: то же число, что

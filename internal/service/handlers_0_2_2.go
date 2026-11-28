@@ -115,7 +115,7 @@ func (s *Service) hReduceBonus(c *callCtx) ipc.Reply {
 	})
 	s.remoteChanged() // баланс копилки в отчёте телефону (FR-44)
 	return ipc.OK(ipc.BonusChangeReply{
-		BalanceAfter: after, Message: fmt.Sprintf("Убавлено %s. Баланс %d мин", minutesText(take), after),
+		BalanceAfter: after, Message: fmt.Sprintf("Убавлено %s. Баланс %s", minutesText(take), core.FormatLimit(after)),
 	})
 }
 

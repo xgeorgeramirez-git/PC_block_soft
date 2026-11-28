@@ -86,6 +86,27 @@ func FormatLimit(min int) string {
 	return fmt.Sprintf("%d ч %02d мин", min/60, min%60)
 }
 
+// Подписи строк игр и видео карточки родителя (8.3.2 п. 3).
+const (
+	LabelGames = "Игры"
+	LabelVideo = "Видео и соцсети"
+)
+
+// CategoryLine — строка игр или видео карточки «Сегодня» родителя (8.3.2 п. 3, D-118, D-121) тем же
+// правилом, что categoryLine окна (lib/remain.ts) и телефона: leftS — остаток службы
+// (TodayCard.gamesLeftS/videoLeftS), limitS — лимит с доп. временем, с; −1 — отдельного лимита нет:
+// «Игры 3 ч 13 мин» (сколько сыграно); 0 — «Игры: время вышло» (over — красным); иначе «Игры:
+// осталось 20 мин из 1 ч».
+func CategoryLine(label string, usedS, limitS int, leftS int64) (text string, over bool) {
+	switch {
+	case leftS < 0:
+		return label + " " + FormatDuration(usedS), false
+	case leftS == 0:
+		return label + ": время вышло", true
+	}
+	return label + ": осталось " + FormatDuration(int(leftS)) + " из " + FormatLimit(limitS/60), false
+}
+
 // UsedText — строка экрана блокировки «Сегодня: 2 ч 00 мин из 2 ч»; limitMin — лимит
 // дня вместе с доп. временем; без лимита — «Сегодня: 40 мин».
 func UsedText(totalS, limitMin int, unlimited bool) string {

@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	"pcblock/internal/core"
 	"pcblock/internal/ipc"
 	"pcblock/internal/remote"
 )
@@ -45,7 +46,7 @@ func (h remoteHost) ApplyBank(gen, seq, childID int64, op string, delta int) (st
 		if fail != "" {
 			return "", remote.ErrCodeStale, seq
 		}
-		return fmt.Sprintf("Положено %s. В копилке %d мин", minutesText(delta), bal), "", seq
+		return fmt.Sprintf("Положено %s. В копилке %s", minutesText(delta), core.FormatLimit(bal)), "", seq
 	case remote.OpBankClear:
 		was, _, fail := s.clearBonus(cs, extraFromPhone)
 		if fail != "" {
