@@ -212,3 +212,10 @@ func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome 
 	defer h.lockRemote()()
 	return remote.RulesOutcome{Code: remote.ErrCodeRange, LastSeq: h.s.rem.st.LastSeq}
 }
+
+// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123). Заглушка T2: компьютер ещё не
+// умеет — range без траты номера (как компьютер до 0.8.5); настоящую реализацию даёт T3.
+func (h remoteHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+	defer h.lockRemote()()
+	return "", remote.ErrCodeRange, h.s.rem.st.LastSeq
+}

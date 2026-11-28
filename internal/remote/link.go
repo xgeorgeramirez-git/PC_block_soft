@@ -73,6 +73,10 @@ type Host interface {
 	// Уже снят или сегодня запретных часов нет — code "" с сообщением, журнал не пишется.
 	// code: "" | replay | no_child | stale | not_paired.
 	ApplyNoForbidden(gen int64, seq int64, childID int64) (msg string, code string, lastSeq int64)
+	// ApplyEndBreak — «Закончить перерыв» (раздел 5б, D-123): как ApplyNoForbidden — gen → seq → запись
+	// LastSeq = seq → ребёнок → та же функция, что кнопка экрана перерыва. Перерыва нет — code "" с
+	// сообщением «Перерыва сейчас нет», журнал не пишется. code: "" | replay | no_child | stale | not_paired.
+	ApplyEndBreak(gen, seq, childID int64) (msg, code string, lastSeq int64)
 	// ApplyNote — сообщение ребёнку (раздел 5а) под той же блокировкой и в той же нумерации seq,
 	// что ApplyCommand: gen не текущий — отказ; seq ≤ LastSeq — replay; иначе записать LastSeq = seq,
 	// затем поставить сообщение в очередь показа. code: "" | replay | no_child | stale | not_paired.
@@ -1052,6 +1056,8 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 		switch cmd.Op {
 		case OpNoForbidden:
 			a.msg, a.code, a.lastSeq = w.h.ApplyNoForbidden(w.r.gen, cmd.Seq, cmd.Child)
+		case OpEndBreak:
+			a.msg, a.code, a.lastSeq = w.h.ApplyEndBreak(w.r.gen, cmd.Seq, cmd.Child)
 		case OpBankAdd, OpBankClear:
 			a.msg, a.code, a.lastSeq = w.h.ApplyBank(w.r.gen, cmd.Seq, cmd.Child, cmd.Op, cmd.Delta)
 		case OpPromoList, OpPromoCreate, OpPromoGen, OpPromoDelete:

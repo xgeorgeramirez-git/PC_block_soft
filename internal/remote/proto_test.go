@@ -439,6 +439,11 @@ func TestCheckCommandOp(t *testing.T) {
 		{"неизвестный op, старый seq", with(func(c *Command) { c.Op = "pause"; c.Seq = 3 }), ErrCodeRange, ""},
 		{"снять запрет, старый seq", with(func(c *Command) { c.Op = OpNoForbidden; c.Seq = 16 }), ErrCodeReplay, ""},
 		{"снять запрет, чужой pc", with(func(c *Command) { c.Op = OpNoForbidden; c.PC = "pc2" }), ErrCodeNotPaired, ""},
+		// Закончить перерыв (D-123): как «снять запрет» — delta нет, иначе range без траты seq.
+		{"закончить перерыв", with(func(c *Command) { c.Op = OpEndBreak }), "", OpEndBreak},
+		{"закончить перерыв с delta", with(func(c *Command) { c.Op = OpEndBreak; c.Delta = 5 }), ErrCodeRange, ""},
+		{"закончить перерыв с delta, старый seq", with(func(c *Command) { c.Op = OpEndBreak; c.Delta = -5; c.Seq = 3 }), ErrCodeRange, ""},
+		{"закончить перерыв, старый seq", with(func(c *Command) { c.Op = OpEndBreak; c.Seq = 16 }), ErrCodeReplay, ""},
 	}
 	for _, c := range cases {
 		cmd, _, code := CheckCommand(st, sign(c.cmd), "ph1", now)
@@ -467,7 +472,39 @@ func TestChildReportForbidJSON(t *testing.T) {
 		t.Fatalf("пустой статус запрета в отчёте: %s", old)
 	}
 	act, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Forbid: ForbidActive, ForbidUntilMs: 1763496000000})
-	if !strings.Contains(string(act), `"blocked":false,"forbid":"active","forbidUntilMs":1763496000000,"bankMin":0,`) {
+	if !strings.Contains(string(act), `"blocked":false,"forbid":"active","forbidUntilMs":1763496000000,"rest":"","bankMin":0,`) {
 		t.Fatalf("отчёт с запретом: %s", act)
+	}
+}
+
+// Ловит (протокол 1.6, раздел 6, D-121, D-123): остаток игр 0 («время вышло») пропадает из отчёта
+// (omitempty — телефон решил бы, что компьютер старше 0.8.5); нет поля rest при «перерыва нет»;
+// restUntilMs уходит без перерыва; порядок полей расходится с протоколом.
+func TestChildReportLeftAndRestJSON(t *testing.T) {
+	none, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Rest: RestNone, GamesSec: 3600, GamesLimSec: 3600, GamesLeftSec: 0, VideoSec: 60, VideoLimSec: -1, VideoLeftSec: -1})
+	if want := `{"id":3,"name":"Миша","usedSec":0,"leftSec":0,"extraMin":0,"blocked":false,"rest":"none","bankMin":0,"gamesSec":3600,"gamesLimSec":3600,"gamesLeftSec":0,"videoSec":60,"videoLimSec":-1,"videoLeftSec":-1}`; string(none) != want {
+		t.Fatalf("отчёт без перерыва:\n%s\n%s", none, want)
+	}
+	act, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Forbid: ForbidNone, Rest: RestActive, RestUntilMs: 1763491200000, GamesLeftSec: 1200, VideoLeftSec: 1200})
+	if !strings.Contains(string(act), `"forbid":"none","rest":"active","restUntilMs":1763491200000,"bankMin":0,`) || !strings.Contains(string(act), `"gamesLeftSec":1200,`) || !strings.HasSuffix(string(act), `"videoLeftSec":1200}`) {
+		t.Fatalf("отчёт с перерывом: %s", act)
+	}
+}
+
+// Ловит (протокол 1.6, разделы 6, 7, D-119): power уходит в обычном отчёте (телефон писал бы
+// «Компьютер выключен» при каждом отчёте) или теряется в последнем; powerMs без power.
+func TestReportPowerJSON(t *testing.T) {
+	plain, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}})
+	if strings.Contains(string(plain), "power") {
+		t.Fatalf("обычный отчёт с power: %s", plain)
+	}
+	for _, p := range []string{PowerOff, PowerSleep} {
+		last, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}, PendingCount: 2, Power: p, PowerMs: 1763490000000})
+		if !strings.HasSuffix(string(last), `"pendingCount":2,"power":"`+p+`","powerMs":1763490000000}`) {
+			t.Fatalf("последний отчёт: %s", last)
+		}
+	}
+	if PowerOff != "off" || PowerSleep != "sleep" || RestNone != "none" || RestActive != "active" || OpEndBreak != "endBreak" {
+		t.Fatal("строки протокола изменились")
 	}
 }

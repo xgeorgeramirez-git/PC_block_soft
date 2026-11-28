@@ -263,6 +263,25 @@ func (h *fakeHost) ApplyDecide(gen, seq int64, key, cat string) (string, string,
 	return "", ErrCodeNotFound, seq
 }
 
+// ApplyEndBreak — «Закончить перерыв» (D-123): как ApplyNoForbidden; перерыва нет — ok без изменений.
+func (h *fakeHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+	h.applyEnter.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if code, last := h.takeSeq(gen, seq); code != "" {
+		return "", code, last
+	}
+	if childID != 3 {
+		return "", ErrCodeNoChild, seq
+	}
+	h.applied = append(h.applied, fmt.Sprintf("%d:endBreak", seq))
+	if h.children[0].Rest != RestActive {
+		return "Перерыва сейчас нет", "", seq
+	}
+	h.children[0].Rest, h.children[0].RestUntilMs = RestNone, 0
+	return "Перерыв закончен", "", seq
+}
+
 // ApplyRules — как служба 0.8.5 (протокол 5е): проверка полей окна до seq (invalid), затем seq,
 // ребёнок, версии (changed), запись. Правила фейка: rules, версии "L1"/"F1"; Forbid nil — проверка,
 // что связь отдаёт телефону [], а не null.
@@ -1805,5 +1824,48 @@ func TestLinkRules(t *testing.T) {
 	// До Host дошли все, кроме range (invalid проверяет Host до номера, как служба).
 	if n := g.h.applyEnter.Load(); n != 8 {
 		t.Fatalf("Host вызван %d раз, нужно 8", n)
+	}
+}
+
+// Ловит (протокол 5б, D-123): endBreak уходит в ApplyCommand (доп. время 0 — range с тратой seq) или
+// в ApplyNoForbidden; ответ без отчёта (телефон не узнает, что перерыв кончился) или с перерывом;
+// delta у endBreak доходит до Host.
+func TestLinkEndBreak(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) {
+		g.h.st, pcKey = pairedState(t, g.r, phone, 0)
+		g.h.children[0].Rest, g.h.children[0].RestUntilMs = RestActive, 1763491200000
+	})
+	g.start()
+	now := g.clock.Ms()
+	steps := []struct {
+		seq    int64
+		child  int64
+		fields string
+		code   string
+		msg    string
+	}{
+		{1, 3, `"op":"endBreak"`, "", "Перерыв закончен"},
+		{2, 3, `"op":"endBreak"`, "", "Перерыва сейчас нет"},
+		{3, 3, `"op":"endBreak","delta":15`, ErrCodeRange, ""},
+		{3, 9, `"op":"endBreak"`, ErrCodeNoChild, ""},
+		{3, 3, `"op":"endBreak"`, ErrCodeReplay, ""},
+	}
+	for i, st := range steps {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, now, st.child, st.fields))
+		if res.Error != st.code || res.OK != (st.code == "") || res.Message != st.msg {
+			t.Fatalf("шаг %d: %s", i, data)
+		}
+		if res.OK && (res.Report == nil || res.Report.Children[0].Rest != RestNone || res.Report.Children[0].RestUntilMs != 0) {
+			t.Fatalf("шаг %d: отчёт после конца перерыва: %s", i, data)
+		}
+	}
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != "1:endBreak 2:endBreak" {
+		t.Fatalf("применены %v", applied)
+	}
+	// range (delta) и replay после no_child (seq 3 уже записан) отсекает CheckCommand до Host.
+	if n := g.h.applyEnter.Load(); n != 3 {
+		t.Fatalf("Host вызван %d раз, нужно 3", n)
 	}
 }

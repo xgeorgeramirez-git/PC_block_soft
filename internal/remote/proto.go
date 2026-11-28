@@ -57,6 +57,19 @@ const (
 	// Протокол 1.6.
 	OpRulesGet = "rulesGet" // прочитать лимиты и запретные часы ребёнка (5е)
 	OpRulesSet = "rulesSet" // сохранить limits и/или forbid с их версиями (5е)
+	OpEndBreak = "endBreak" // закончить перерыв на отдых (5б, D-123), delta нет
+)
+
+// Перерыв на отдых ребёнка в отчёте (ChildReport.Rest, раздел 6, D-123).
+const (
+	RestNone   = "none"   // перерыва нет
+	RestActive = "active" // идёт сейчас (RestUntilMs — его конец)
+)
+
+// Последний отчёт перед выключением и сном (Report.Power, разделы 6, 7, D-119).
+const (
+	PowerOff   = "off"   // выключается или перезагружается
+	PowerSleep = "sleep" // уходит в сон или гибернацию
 )
 
 // Состав придуманных кодов (поле charset, раздел 5г) — те же строки, что ipc.Charset*.
@@ -355,6 +368,10 @@ type Report struct {
 	// сколько ждёт всего, даже когда Pending урезан.
 	Pending      []PendingReport `json:"pending"`
 	PendingCount int             `json:"pendingCount"`
+	// Power, PowerMs — только в последнем отчёте перед выключением (PowerOff) или сном (PowerSleep),
+	// раздел 7; в обычных отчётах полей нет.
+	Power   string `json:"power,omitempty"`
+	PowerMs int64  `json:"powerMs,omitempty"`
 }
 
 // ChildReport — строка ребёнка в отчёте; LeftSec — то же «осталось», что в окне родителя; -1 — сегодня без лимита.
@@ -369,6 +386,10 @@ type ChildReport struct {
 	Forbid string `json:"forbid,omitempty"`
 	// ForbidUntilMs — конец идущего запретного интервала при ForbidActive (часы компьютера).
 	ForbidUntilMs int64 `json:"forbidUntilMs,omitempty"`
+	// Rest — перерыв на отдых (Rest*, раздел 6, D-123), есть всегда (признак компьютера ≥ 0.8.5);
+	// RestUntilMs — конец идущего перерыва при RestActive (часы компьютера).
+	Rest        string `json:"rest"`
+	RestUntilMs int64  `json:"restUntilMs,omitempty"`
 	// Today — «Статистика за сегодня» (FR-43, раздел 6): только в отчёте pc/report, в отчёте внутри
 	// cmdr/noter поля нет; нет и у компьютера старой версии.
 	Today *TodayReport `json:"today,omitempty"`
@@ -376,10 +397,14 @@ type ChildReport struct {
 	BankMin int `json:"bankMin"`
 	// GamesSec, VideoSec — потрачено сегодня на игры и на видео и соцсети, с; GamesLimSec,
 	// VideoLimSec — лимит дня с доп. временем и промокодами, с; −1 — отдельного лимита нет.
-	GamesSec    int64 `json:"gamesSec"`
-	GamesLimSec int64 `json:"gamesLimSec"`
-	VideoSec    int64 `json:"videoSec"`
-	VideoLimSec int64 `json:"videoLimSec"`
+	// GamesLeftSec, VideoLeftSec — остаток на игры и видео сегодня, с (D-121): то же число, что строка
+	// окна родителя; 0 — время вышло; −1 — отдельного лимита нет. Всегда есть (признак ≥ 0.8.5).
+	GamesSec     int64 `json:"gamesSec"`
+	GamesLimSec  int64 `json:"gamesLimSec"`
+	GamesLeftSec int64 `json:"gamesLeftSec"`
+	VideoSec     int64 `json:"videoSec"`
+	VideoLimSec  int64 `json:"videoLimSec"`
+	VideoLeftSec int64 `json:"videoLeftSec"`
 }
 
 // TodayReport — «Итоги» за сегодня окна родителя для телефона (FR-43, раздел 6). Моменты — UTC мс
@@ -738,7 +763,7 @@ func checkOp(c *Command) bool {
 	switch c.Op {
 	case "", OpExtra:
 		return true
-	case OpNoForbidden, OpBankClear:
+	case OpNoForbidden, OpBankClear, OpEndBreak:
 		return c.Delta == 0
 	case OpBankAdd:
 		return c.Delta >= 1 && c.Delta <= MaxBankAdd
