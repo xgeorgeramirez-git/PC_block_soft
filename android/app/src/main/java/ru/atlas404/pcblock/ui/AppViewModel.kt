@@ -184,8 +184,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var decideNote by mutableStateOf<DecideNote?>(null)
         private set
 
-    /** Компьютер на связи (опрашивал сервер не дальше минуты назад). */
-    val pcOnline: Boolean get() = link is Format.Link.Online
+    /** Компьютер на связи, выключен или спит: последний отчёт с power главнее связи (раздел 6, D-119). */
+    val pcState: Format.PcState get() = Format.pcState(link, report)
+
+    /** Компьютер на связи (опрашивал сервер не дальше минуты назад) и не прислал «выключаюсь» или «засыпаю». */
+    val pcOnline: Boolean get() = pcState.online
 
     /** Идёт любая отправка: одна команда за раз (общий счёт seq). */
     val isBusy: Boolean get() = busyChild != null || noteBusy || promoBusy != null || decideBusy != null
@@ -401,6 +404,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** «Снять запрет на сегодня» (протокол, раздел 5б): та же нумерация seq, подпись и проверка ответа. */
     fun clearForbidden(childId: Long) {
         runCommand(childId, Proto.OP_NO_FORBIDDEN) { pr, seq, ts -> Proto.noForbiddenData(pr.pcId, pr.phoneId, seq, ts, childId) }
+    }
+
+    /** «Закончить перерыв» (раздел 5б, D-123): ответ «Перерыв закончен» / «Перерыва сейчас нет». */
+    fun endBreak(childId: Long) {
+        runCommand(childId, Proto.OP_END_BREAK) { pr, seq, ts -> Proto.endBreakData(pr.pcId, pr.phoneId, seq, ts, childId) }
     }
 
     /** «Положить N минут» в копилку (раздел 5в): неверное поле (не 1…600) не отправляется. */

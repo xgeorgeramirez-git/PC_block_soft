@@ -73,6 +73,17 @@ fun problemText(p: Problem, lastSeenMs: Long): String =
         stringResource(p.res())
     }
 
+/** «Компьютер на связи», «… не на связи с 18:10», «Компьютер выключен в 21:05», «Компьютер спит с 21:05». */
+@Composable
+fun pcStateText(state: Format.PcState): String = when (state) {
+    Format.PcState.Checking -> stringResource(R.string.pc_checking)
+    Format.PcState.Online -> stringResource(R.string.pc_online)
+    is Format.PcState.Offline ->
+        if (state.sinceMs > 0) stringResource(R.string.pc_offline_since, clockText(state.sinceMs)) else stringResource(R.string.pc_offline)
+    is Format.PcState.Off -> stringResource(R.string.pc_power_off, clockText(state.atMs))
+    is Format.PcState.Sleep -> stringResource(R.string.pc_power_sleep, clockText(state.atMs))
+}
+
 /** Отметка сообщения на телефоне. */
 @StringRes
 fun NoteMark.res(): Int = when (this) {

@@ -31,12 +31,14 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
@@ -88,7 +90,7 @@ fun MainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier,
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp),
-    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
+    ) { AutoSizeText(text, 16.sp, textAlign = TextAlign.Center, align = Alignment.Center) }
 }
 
 /** Белая кнопка с рамкой; danger — красный текст и розовая рамка («Обнулить копилку»). */
@@ -109,7 +111,7 @@ fun PlainButton(text: String, onClick: () -> Unit, modifier: Modifier = Modifier
         modifier = modifier
             .fillMaxWidth()
             .heightIn(min = 50.dp),
-    ) { Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, textAlign = TextAlign.Center) }
+    ) { AutoSizeText(text, 16.sp, textAlign = TextAlign.Center, align = Alignment.Center) }
 }
 
 /** Верх вложенного экрана: «Назад» и заголовок (экраны «Копилка», «Ждут решения»). */
@@ -249,6 +251,38 @@ fun RemainBar(fraction: Float, color: Color, height: Dp, modifier: Modifier = Mo
     }
 }
 
+/**
+ * Кнопка во всю ширину карточки (FR-42, D-117, D-123): значок, подпись в одну строку и мелкая подпись
+ * под ней («Запретные часы до 07:00», «Перерыв на отдых до 16:20»); высота ≥ 56 dp.
+ */
+@Composable
+fun WideAction(icon: ImageVector, text: String, sub: String?, onClick: () -> Unit, enabled: Boolean = true) {
+    Surface(
+        onClick = onClick,
+        enabled = enabled,
+        shape = Tok.ButtonShape,
+        color = Tok.Surface,
+        contentColor = Tok.Ink,
+        border = BorderStroke(1.dp, Tok.Line),
+        modifier = Modifier
+            .fillMaxWidth()
+            .heightIn(min = 56.dp)
+            .alpha(if (enabled) 1f else 0.45f),
+    ) {
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = Tok.Accent, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f)) {
+                AutoSizeText(text, 16.sp, color = Tok.Ink)
+                if (sub != null) MutedText(sub)
+            }
+        }
+    }
+}
+
 /** Строка-ссылка карточки: значок, текст (и подпись), стрелка; линия сверху, высота ≥ 52 dp. */
 @Composable
 fun LinkRow(icon: ImageVector, text: String, onClick: () -> Unit, sub: String? = null, enabled: Boolean = true, color: Color = Tok.Ink) {
@@ -265,7 +299,7 @@ fun LinkRow(icon: ImageVector, text: String, onClick: () -> Unit, sub: String? =
         ) {
             Icon(icon, contentDescription = null, tint = if (enabled) color else Tok.Muted, modifier = Modifier.size(22.dp))
             Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
-                Text(text, fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = if (enabled) color else Tok.Muted)
+                AutoSizeText(text, 16.sp, color = if (enabled) color else Tok.Muted)
                 if (sub != null) MutedText(sub)
             }
             Icon(AppIcons.Chevron, contentDescription = null, tint = Tok.Muted, modifier = Modifier.size(18.dp))

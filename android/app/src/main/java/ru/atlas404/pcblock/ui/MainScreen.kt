@@ -228,6 +228,7 @@ private fun KidsTab(vm: AppViewModel, onCustom: (Proto.Child) -> Unit, onRepair:
                                 onNote = { vm.open(Sub.Note(c.id)) },
                                 onStats = { vm.open(Sub.Stats(c.id)) },
                                 onClearForbidden = { vm.clearForbidden(c.id) },
+                                onEndBreak = { vm.endBreak(c.id) },
                             ),
                         )
                     } else {
@@ -243,14 +244,10 @@ private fun KidsTab(vm: AppViewModel, onCustom: (Proto.Child) -> Unit, onRepair:
 /** «Дети» 26 sp и «Компьютер на связи» с точкой (точка дублирует текст, а не заменяет его). */
 @Composable
 private fun KidsHeader(vm: AppViewModel) {
-    val link = vm.link
-    val online = link is Format.Link.Online
-    val text = when {
-        link == null -> stringResource(R.string.pc_checking)
-        link is Format.Link.Offline && link.sinceMs > 0 -> stringResource(R.string.pc_offline_since, clockText(link.sinceMs))
-        link is Format.Link.Offline -> stringResource(R.string.pc_offline)
-        else -> stringResource(R.string.pc_online)
-    }
+    // Последний отчёт перед выключением или сном главнее связи (раздел 6, D-119).
+    val state = vm.pcState
+    val online = state.online
+    val text = pcStateText(state)
     Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
         ScreenTitle(stringResource(R.string.kids_title), size = 26)
         Spacer(Modifier.width(12.dp))
@@ -342,7 +339,7 @@ private fun NoteList(notes: List<SavedNote>, pcOnline: Boolean) {
                 .semantics { heading() },
         )
         for (n in notes) {
-            val mark = NoteMark.of(n.state, n.showSec, pcOnline)
+            val mark = NoteMark.of(n.state, n.showSec, pcOnline, nowMs = System.currentTimeMillis(), expMs = n.expMs)
             val markText = stringResource(mark.res())
             val time = clockText(n.sentAtMs)
             val oneLine = n.text.replace('\n', ' ')

@@ -45,6 +45,10 @@
     <string name="btn_no_forbidden">Снять запрет на сегодня</string>
     <string name="btn_no_forbidden_desc">Снять запрет на сегодня, %1$s</string>
     <string name="forbid_cleared">Запрет на сегодня снят</string>
+    <string name="btn_end_break">Закончить перерыв</string>
+    <string name="rest_until">Перерыв на отдых до %1$s</string>
+    <string name="rest_now">Перерыв на отдых</string>
+    <string name="child_no_total_limit">Без общего лимита</string>
     <string name="cmd_sending">Отправляем…</string>
     <string name="cmd_done">Готово</string>
 

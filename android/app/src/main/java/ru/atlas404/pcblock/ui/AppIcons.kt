@@ -70,6 +70,13 @@ object AppIcons {
     }
     val Chevron: ImageVector by lazy { line("chev", "M9 6l6 6 -6 6") }
     val Trash: ImageVector by lazy { line("trash", "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1 -13M9 7V4h6v3") }
+    /** Чашка — «Закончить перерыв» на отдых (D-123). */
+    val Cup: ImageVector by lazy {
+        line("cup", "M5 9h11v4.5a5 5 0 0 1 -5 5h-1a5 5 0 0 1 -5 -5z", "M16 10.5h1.5a2.5 2.5 0 0 1 0 5H16", "M8.5 3.5v2.5M12 3.5v2.5")
+    }
+
+    /** Часы — «Лимиты и запретные часы» (FR-48). */
+    val Clock: ImageVector by lazy { line("clock", circle(12f, 12f, 9f), "M12 7v5l3.5 2") }
     val Info: ImageVector by lazy { line("info", circle(12f, 12f, 9f), "M12 11v5M12 8h0.01") }
 
     /** Монета с часами (копилка как валюта): заливка #FFC53A, край #B87800, стрелки #8A5A00. */

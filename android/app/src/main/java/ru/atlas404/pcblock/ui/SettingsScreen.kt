@@ -25,7 +25,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.atlas404.pcblock.R
-import ru.atlas404.pcblock.proto.Format
 
 /**
  * «Настройки» (нижнее меню, FR-45): связь с компьютером, «Обновить», «Подключить заново» при сбое
@@ -45,16 +44,9 @@ fun SettingsScreen(vm: AppViewModel, onUnpair: () -> Unit) {
 
         AppCard {
             SectionHead(stringResource(R.string.settings_pc))
-            val link = vm.link
             val err = vm.mainError
             Text(
-                when {
-                    err != null -> problemText(err, vm.lastSeenMs)
-                    link == null -> stringResource(R.string.pc_checking)
-                    link is Format.Link.Offline && link.sinceMs > 0 -> stringResource(R.string.pc_offline_since, clockText(link.sinceMs))
-                    link is Format.Link.Offline -> stringResource(R.string.pc_offline)
-                    else -> stringResource(R.string.pc_online)
-                },
+                if (err != null) problemText(err, vm.lastSeenMs) else pcStateText(vm.pcState),
                 fontSize = 16.sp,
                 fontWeight = FontWeight.Medium,
                 color = if (err != null) Tok.RemainRed else Tok.Ink,
