@@ -81,13 +81,19 @@ func (q *queue) put(m Msg, now time.Time, ttl time.Duration) bool {
 // take выдаёт живые сообщения по порядку, пока хватает budget байтов (хотя бы одно),
 // и убирает их из очереди.
 func (q *queue) take(now time.Time, ttl time.Duration, budget int) []Msg {
+	return q.takeAfter(now, ttl, budget, false)
+}
+
+// takeAfter — как take; had — в ответ опроса уже легли другие сообщения (ждущие), и тогда
+// «хотя бы одно» не действует: остаток бюджета соблюдается строго, очередь ждёт следующего опроса.
+func (q *queue) takeAfter(now time.Time, ttl time.Duration, budget int, had bool) []Msg {
 	q.purge(now, ttl)
 	out := []Msg{}
 	used := 0
 	n := 0
 	for i, it := range q.items {
 		sz := msgSize(it.msg)
-		if i > 0 && used+sz > budget {
+		if (i > 0 || had) && used+sz > budget {
 			break
 		}
 		used += sz
@@ -118,9 +124,11 @@ func (q *queue) remove(id string) bool {
 func (q *queue) len() int { return len(q.items) }
 
 // pcBox — всё, что сервер держит о компьютере в памяти: очередь, сигнал для опроса,
-// «на связи», последний отчёт, код привязки. После перезапуска пусто (протокол, раздел 3).
+// «на связи», последний отчёт, код привязки. После перезапуска пусто (протокол, раздел 3),
+// кроме ждущих сообщений held: они поднимаются из held.json.
 type pcBox struct {
 	q        queue
+	held     []heldMsg     // по AcceptedMs
 	signal   chan struct{} // закрывается при новом сообщении, будит опросы
 	lastSeen time.Time
 	report   json.RawMessage

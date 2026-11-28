@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 )
 
 const storeFile = "relay.json"
@@ -67,13 +68,19 @@ func openStore(dir string) (*Store, error) {
 	return st, nil
 }
 
-// save пишет файл атомарно: временный файл в той же папке, Sync, Rename.
+// save пишет relay.json атомарно.
 func (st *Store) save() error {
 	raw, err := json.MarshalIndent(st.data, "", " ")
 	if err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(st.dir, "relay-*.tmp")
+	return writeAtomic(st.dir, storeFile, raw)
+}
+
+// writeAtomic пишет файл name в папке dir атомарно: временный файл в той же папке (права 0600),
+// Sync, Rename, Sync папки. Сбой на любом шаге оставляет прежний файл целым.
+func writeAtomic(dir, name string, raw []byte) error {
+	f, err := os.CreateTemp(dir, strings.TrimSuffix(name, ".json")+"-*.tmp")
 	if err != nil {
 		return err
 	}
@@ -96,11 +103,11 @@ func (st *Store) save() error {
 		os.Remove(tmp)
 		return err
 	}
-	if err := os.Rename(tmp, filepath.Join(st.dir, storeFile)); err != nil {
+	if err := os.Rename(tmp, filepath.Join(dir, name)); err != nil {
 		os.Remove(tmp)
 		return err
 	}
-	if d, err := os.Open(st.dir); err == nil {
+	if d, err := os.Open(dir); err == nil {
 		d.Sync()
 		d.Close()
 	}
