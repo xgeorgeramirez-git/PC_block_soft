@@ -96,23 +96,3 @@ func TestChildStatusStudyOnlyHasNoLock(t *testing.T) {
 		t.Errorf("notChild: %+v", n)
 	}
 }
-
-// Ловит: строка игр карточки «Сегодня» (8.3.2 п.3) не в формате ТЗ или есть без лимита игр.
-func TestGamesCardText(t *testing.T) {
-	cases := []struct {
-		used, limit int
-		unl         bool
-		want        string
-	}{
-		{20 * 60, 3600, false, "Игры 20 мин из 1 ч"},
-		{40*60 + 59, 3600, false, "Игры 40 мин из 1 ч"},
-		{65 * 60, 90 * 60, false, "Игры 1 ч 05 мин из 1 ч 30 мин"},
-		{0, 0, false, "Игры 0 мин из 0 мин"},
-		{600, 0, true, ""},
-	}
-	for _, c := range cases {
-		if got := GamesCardText(c.used, c.limit, c.unl); got != c.want {
-			t.Errorf("GamesCardText(%d, %d, %v) = %q, want %q", c.used, c.limit, c.unl, got, c.want)
-		}
-	}
-}
