@@ -62,15 +62,29 @@ func (s *Service) hEndBreak(c *callCtx) ipc.Reply {
 	if cs == nil {
 		return ipc.Fail(textNoSuchChild)
 	}
-	d, ok := cs.eng.EndBreak()
-	if !ok {
+	if !s.endBreak(cs, extraFromWindow) {
 		return ipc.Fail(textNoBreak)
 	}
 	if c.viaBind {
 		s.spendBind(c.peer.SessionID)
 	}
-	s.afterDecision(cs, d, nil)
-	s.saveDay(cs)
-	s.remoteChanged() // телефон увидит новый остаток (FR-40)
 	return ipc.OK(ipc.CardReply{Card: s.cardOf(cs), Message: textBreakEnded})
+}
+
+// endBreak — «Закончить перерыв» (R27) окна, экрана перерыва и телефона одной функцией (PL-83, D-123):
+// ядро снимает перерыв, решение стражу, учёт дня, журнал по источнику («вы закончили перерыв» /
+// «перерыв на отдых закончен с телефона»), отчёт телефону. false — перерыва нет, ничего не меняется.
+func (s *Service) endBreak(cs *childState, src extraSource) bool {
+	d, ok := cs.eng.EndBreak()
+	if !ok {
+		return false
+	}
+	var extra map[string]any
+	if src == extraFromPhone {
+		extra = map[string]any{"source": extraSourcePhone}
+	}
+	s.afterDecision(cs, d, extra)
+	s.saveDay(cs)
+	s.remoteChanged() // телефон увидит новый остаток и конец перерыва (FR-40)
+	return true
 }

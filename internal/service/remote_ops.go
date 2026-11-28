@@ -206,9 +206,22 @@ func (h remoteHost) Pending() ([]remote.PendingReport, int) {
 	return out, len(list)
 }
 
-// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123). Заглушка T2: компьютер ещё не
-// умеет — range без траты номера (как компьютер до 0.8.5); настоящую реализацию даёт T3.
+// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123) под одной s.mu: номер записан до
+// эффекта (takeRemoteSeq) → ребёнок → та же функция, что экран перерыва (endBreak, источник
+// «телефон»). Перерыва нет — ok «Перерыва сейчас нет», журнал не пишется.
 func (h remoteHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+	s := h.s
 	defer h.lockRemote()()
-	return "", remote.ErrCodeRange, h.s.rem.st.LastSeq
+	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
+		return "", code, last
+	}
+	cs := s.children[childID]
+	if cs == nil {
+		return "", remote.ErrCodeNoChild, seq
+	}
+	s.real = s.cfg.RealNow()
+	if !s.endBreak(cs, extraFromPhone) {
+		return textNoBreak, "", seq
+	}
+	return textBreakEnded, "", seq
 }
