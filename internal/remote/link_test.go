@@ -263,6 +263,45 @@ func (h *fakeHost) ApplyDecide(gen, seq int64, key, cat string) (string, string,
 	return "", ErrCodeNotFound, seq
 }
 
+// ApplyRules — как служба 0.8.5 (протокол 5е): проверка полей окна до seq (invalid), затем seq,
+// ребёнок, версии (changed), запись. Правила фейка: rules, версии "L1"/"F1"; Forbid nil — проверка,
+// что связь отдаёт телефону [], а не null.
+func (h *fakeHost) ApplyRules(gen int64, c Command) RulesOutcome {
+	h.applyEnter.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rules := func() *Rules {
+		return &Rules{Child: 3, LimitsVer: "L1", Limits: []RuleLimit{{Weekday: 1, TotalMin: 60}}, ForbidVer: "F1"}
+	}
+	if c.Op == OpRulesSet {
+		for i, l := range c.Limits {
+			if l.TotalMin > 1440 {
+				return RulesOutcome{Code: ErrCodeInvalid, Msg: "Не больше 24 ч", Field: fmt.Sprintf("limits.%d", i), LastSeq: h.st.LastSeq}
+			}
+		}
+		for i, iv := range c.Forbid {
+			if iv.StartMin == iv.EndMin {
+				idx := i
+				return RulesOutcome{Code: ErrCodeInvalid, Msg: "Начало и конец совпадают", Field: "end", ForbidIdx: &idx, LastSeq: h.st.LastSeq}
+			}
+		}
+	}
+	if code, last := h.takeSeq(gen, c.Seq); code != "" {
+		return RulesOutcome{Code: code, LastSeq: last}
+	}
+	if c.Child != 3 {
+		return RulesOutcome{Code: ErrCodeNoChild, LastSeq: c.Seq}
+	}
+	h.applied = append(h.applied, fmt.Sprintf("%d:%s:%v:%s:%v:%s", c.Seq, c.Op, c.HasLimits, c.LimitsVer, c.HasForbid, c.ForbidVer))
+	if c.Op == OpRulesGet {
+		return RulesOutcome{LastSeq: c.Seq, Rules: rules()}
+	}
+	if c.HasLimits && c.LimitsVer != "L1" || c.HasForbid && c.ForbidVer != "F1" {
+		return RulesOutcome{Code: ErrCodeChanged, LastSeq: c.Seq, Rules: rules()}
+	}
+	return RulesOutcome{Msg: "Сохранено. Новые правила уже действуют", LastSeq: c.Seq, Rules: rules(), WithReport: true}
+}
+
 func (h *fakeHost) Pending() ([]PendingReport, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -1700,5 +1739,71 @@ func TestReportHasPendingAndBank(t *testing.T) {
 	_, data = g.cmdReply(phone, pcKey, cmdData(2, g.clock.Ms(), 3, `"op":"bankClear"`))
 	if !bytes.Contains(data, []byte(`"pending":[],"pendingCount":0`)) {
 		t.Fatalf("пустой pending: %s", data)
+	}
+}
+
+// Ловит (протокол 5е): rulesGet/rulesSet уходят в ApplyCommand или другой метод Host; ответ rulesGet
+// несёт отчёт (лишний размер) или не несёт rules; rulesSet ok без отчёта; changed без свежих rules;
+// invalid без message, field, forbidIdx или с потраченным номером; forbid уходит телефону null;
+// отказ по виду (range) доходит до Host.
+func TestLinkRules(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	now := g.clock.Ms()
+	week := ruleWeek(ruleDay)
+	fri := `[{"weekday":5,"startMin":1260,"endMin":420}]`
+	steps := []struct {
+		name      string
+		seq       int64
+		child     int64
+		fields    string
+		code      string
+		msg       string
+		rules     bool
+		report    bool
+		field     string
+		forbidIdx int // −1 — поля нет
+		lastSeq   int64
+	}{
+		{"rulesGet", 1, 3, `"op":"rulesGet"`, "", "", true, false, "", -1, 0},
+		{"rulesSet лимиты", 2, 3, `"op":"rulesSet","limitsVer":"L1","limits":` + week, "", "Сохранено. Новые правила уже действуют", true, true, "", -1, 0},
+		{"rulesSet обе части", 3, 3, `"op":"rulesSet","limitsVer":"L1","limits":` + week + `,"forbidVer":"F1","forbid":` + fri, "", "Сохранено. Новые правила уже действуют", true, true, "", -1, 0},
+		{"старая версия", 4, 3, `"op":"rulesSet","forbidVer":"F0","forbid":` + fri, ErrCodeChanged, "", true, false, "", -1, 4},
+		{"25 ч", 5, 3, `"op":"rulesSet","limitsVer":"L1","limits":[` + ruleDay(1) + `,{"weekday":2,"totalMin":1500}]`, ErrCodeInvalid, "Не больше 24 ч", false, false, "limits.1", -1, 4},
+		{"начало равно концу", 5, 3, `"op":"rulesSet","forbidVer":"F1","forbid":[{"weekday":5,"startMin":1260,"endMin":420},{"weekday":6,"startMin":600,"endMin":600}]`, ErrCodeInvalid, "Начало и конец совпадают", false, false, "end", 1, 4},
+		{"range: 7 промежутков", 5, 3, `"op":"rulesSet","forbidVer":"F1","forbid":[` + strings.Join(ruleIntervals(3, 7), ",") + `]`, ErrCodeRange, "", false, false, "", -1, 4},
+		{"нет ребёнка", 5, 9, `"op":"rulesGet"`, ErrCodeNoChild, "", false, false, "", -1, 5},
+		{"после отказов номер 6", 6, 3, `"op":"rulesGet"`, "", "", true, false, "", -1, 0},
+	}
+	for _, st := range steps {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, now, st.child, st.fields))
+		if res.Error != st.code || res.OK != (st.code == "") || res.Message != st.msg {
+			t.Fatalf("%s: %s", st.name, data)
+		}
+		if (res.Rules != nil) != st.rules || (res.Report != nil) != st.report || res.Field != st.field || (res.ForbidIdx != nil) != (st.forbidIdx >= 0) {
+			t.Fatalf("%s: rules/report/field/forbidIdx: %s", st.name, data)
+		}
+		if st.forbidIdx >= 0 && *res.ForbidIdx != st.forbidIdx {
+			t.Fatalf("%s: forbidIdx %d", st.name, *res.ForbidIdx)
+		}
+		if st.rules && (!bytes.Contains(data, []byte(`"forbid":[]`)) || res.Rules.LimitsVer != "L1" || len(res.Rules.Limits) != 1) {
+			t.Fatalf("%s: rules %s", st.name, data)
+		}
+		if !res.OK && (res.LastSeq == nil || *res.LastSeq != st.lastSeq) {
+			t.Fatalf("%s: lastSeq %v, нужно %d", st.name, res.LastSeq, st.lastSeq)
+		}
+		if st.report && (res.Report.Children[0].Today != nil || res.Report.Phone != "ph1") {
+			t.Fatalf("%s: отчёт %s", st.name, data)
+		}
+	}
+	want := "1:rulesGet:false::false: 2:rulesSet:true:L1:false: 3:rulesSet:true:L1:true:F1 4:rulesSet:false::true:F0 6:rulesGet:false::false:"
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != want {
+		t.Fatalf("применены:\n%v\nнужно\n%v", applied, want)
+	}
+	// До Host дошли все, кроме range (invalid проверяет Host до номера, как служба).
+	if n := g.h.applyEnter.Load(); n != 8 {
+		t.Fatalf("Host вызван %d раз, нужно 8", n)
 	}
 }

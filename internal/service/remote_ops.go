@@ -205,3 +205,10 @@ func (h remoteHost) Pending() ([]remote.PendingReport, int) {
 	}
 	return out, len(list)
 }
+
+// ApplyRules — лимиты и запретные часы с телефона (протокол 5е). Заглушка T2: компьютер ещё не
+// умеет — range без траты номера (как компьютер до 0.8.5); настоящую реализацию даёт T3.
+func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome {
+	defer h.lockRemote()()
+	return remote.RulesOutcome{Code: remote.ErrCodeRange, LastSeq: h.s.rem.st.LastSeq}
+}

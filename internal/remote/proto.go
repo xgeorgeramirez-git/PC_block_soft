@@ -54,6 +54,9 @@ const (
 	OpPromoGen    = "promoGen"    // count, len, charset, min
 	OpPromoDelete = "promoDelete" // code
 	OpDecide      = "decide"      // key, cat (5д), child 0
+	// Протокол 1.6.
+	OpRulesGet = "rulesGet" // прочитать лимиты и запретные часы ребёнка (5е)
+	OpRulesSet = "rulesSet" // сохранить limits и/или forbid с их версиями (5е)
 )
 
 // Состав придуманных кодов (поле charset, раздел 5г) — те же строки, что ipc.Charset*.
@@ -86,6 +89,11 @@ const (
 	MaxPending         = 10  // строк pending в отчёте не больше
 	MaxPathRunes       = 120 // путь в pending не длиннее, знаков
 	pendingKeyBytes    = 16
+	// Раздел 5е: вид частей правил (числа минут и «7 дней» — правила окна, их проверяет служба).
+	MaxRulesVerLen  = 64 // версия части — непустая строка не длиннее
+	MaxForbidPerDay = 6  // промежутков запретных часов у одного дня не больше
+	MaxForbidTotal  = 42 // всего за неделю
+	maxRuleInt      = 999999999
 )
 
 // Запретные часы ребёнка сегодня в отчёте (ChildReport.Forbid, раздел 6).
@@ -120,6 +128,8 @@ const (
 	ErrCodeNotFound    = "not_found"    // кода нет среди действующих / программа уже решена
 	// Протокол 1.6.
 	ErrCodeExpired = "expired" // сообщение пришло позже своего exp (5а, R-3)
+	ErrCodeInvalid = "invalid" // правила не по правилам окна: message и field — как у окна (5е)
+	ErrCodeChanged = "changed" // версия части не совпала: правила поменяли на компьютере (5е)
 )
 
 const (
@@ -200,6 +210,11 @@ type Command struct {
 	CharsetRaw json.RawMessage `json:"charset,omitempty"`
 	KeyRaw     json.RawMessage `json:"key,omitempty"`
 	CatRaw     json.RawMessage `json:"cat,omitempty"`
+	// Поля раздела 5е как пришли (PL-85), в порядке протокола и сборки телефона.
+	LimitsVerRaw json.RawMessage `json:"limitsVer,omitempty"`
+	LimitsRaw    json.RawMessage `json:"limits,omitempty"`
+	ForbidVerRaw json.RawMessage `json:"forbidVer,omitempty"`
+	ForbidRaw    json.RawMessage `json:"forbid,omitempty"`
 	// Разобранные CheckCommand: Code — у promoCreate заглавными (R26), у promoDelete — после
 	// обрезки пробелов; Charset — Charset*; Key — id строки pending; Cat — Cat*.
 	Code    string `json:"-"`
@@ -209,6 +224,54 @@ type Command struct {
 	Min     int    `json:"-"`
 	Count   int    `json:"-"`
 	Len     int    `json:"-"`
+	// Разобранные части rulesSet (5е): HasLimits/HasForbid — часть есть в команде (пустой forbid —
+	// «запретных часов нет», не «часть не меняется»); у каждой своя версия.
+	Limits    []RuleLimit    `json:"-"`
+	LimitsVer string         `json:"-"`
+	HasLimits bool           `json:"-"`
+	Forbid    []RuleInterval `json:"-"`
+	ForbidVer string         `json:"-"`
+	HasForbid bool           `json:"-"`
+}
+
+// RuleLimit — день недели в правилах телефона (протокол 5е): те же поля и JSON, что ipc.WeekdayLimit.
+type RuleLimit struct {
+	Weekday        int  `json:"weekday"`
+	TotalMin       int  `json:"totalMin"`
+	Unlimited      bool `json:"unlimited"`
+	GamesMin       int  `json:"gamesMin"`
+	GamesUnlimited bool `json:"gamesUnlimited"`
+	VideoMin       int  `json:"videoMin"`
+	VideoUnlimited bool `json:"videoUnlimited"`
+}
+
+// RuleInterval — промежуток запретных часов (протокол 5е): как ipc.Interval (день начала, минуты от
+// полуночи, конец меньше начала — через полночь).
+type RuleInterval struct {
+	Weekday  int `json:"weekday"`
+	StartMin int `json:"startMin"`
+	EndMin   int `json:"endMin"`
+}
+
+// Rules — правила ребёнка в ответе cmdr (протокол 5е): limits — 7 дней по порядку, forbid —
+// нормализованные промежутки по дню и началу; пустые — [] (не null).
+type Rules struct {
+	Child     int64          `json:"child"`
+	LimitsVer string         `json:"limitsVer"`
+	Limits    []RuleLimit    `json:"limits"`
+	ForbidVer string         `json:"forbidVer"`
+	Forbid    []RuleInterval `json:"forbid"`
+}
+
+// RulesOutcome — итог Host.ApplyRules (протокол 5е).
+type RulesOutcome struct {
+	Msg, Code string
+	LastSeq   int64
+	Rules     *Rules // rulesGet, rulesSet ok и changed
+	Field     string // invalid: имя поля окна (limits.N, games.N, video.N, start, end)
+	ForbidIdx *int   // invalid у промежутка: номер в forbid (с 0)
+	// WithReport — rulesSet ok: в ответ — отчёт (раздел 6).
+	WithReport bool
 }
 
 // CmdResult — данные ответа cmdr. LastSeq — только в отказе.
@@ -229,6 +292,10 @@ type CmdResult struct {
 	// promo* при ok и при promo_exists, not_found, вместо report (раздел 5г).
 	Codes  []string   `json:"codes,omitempty"`
 	Promos *PromoList `json:"promos,omitempty"`
+	// Rules — правила у rulesGet, у rulesSet при ok и changed; Field и ForbidIdx — у invalid (5е).
+	Rules     *Rules `json:"rules,omitempty"`
+	Field     string `json:"field,omitempty"`
+	ForbidIdx *int   `json:"forbidIdx,omitempty"`
 }
 
 // PromoList — промокоды в ответе (раздел 5г): active по убыванию createdMs, used — usedMs;
@@ -675,6 +742,10 @@ func checkOp(c *Command) bool {
 		return c.Delta == 0
 	case OpBankAdd:
 		return c.Delta >= 1 && c.Delta <= MaxBankAdd
+	case OpRulesGet:
+		return c.Child > 0 && c.Delta == 0 && c.LimitsRaw == nil && c.LimitsVerRaw == nil && c.ForbidRaw == nil && c.ForbidVerRaw == nil
+	case OpRulesSet:
+		return c.Child > 0 && c.Delta == 0 && checkRules(c)
 	}
 	if c.Child != 0 || c.Delta != 0 {
 		return false
@@ -712,6 +783,136 @@ func checkOp(c *Command) bool {
 		return isKey && isCat && err == nil && len(key) == pendingKeyBytes && known
 	}
 	return false
+}
+
+// checkRules — вид частей rulesSet (раздел 5е): хотя бы одна часть; у каждой своя версия (непустая
+// строка ≤ MaxRulesVerLen); limits — массив объектов RuleLimit, forbid — RuleInterval (неверный
+// JSON-тип, null — false); weekday промежутка 1…7, у дня ≤ MaxForbidPerDay, всего ≤ MaxForbidTotal.
+// Версия без своей части не мешает (часть не меняется). Числа минут и «7 дней» — правила окна, их
+// проверяет служба (invalid).
+func checkRules(c *Command) bool {
+	c.HasLimits, c.HasForbid = c.LimitsRaw != nil, c.ForbidRaw != nil
+	if !c.HasLimits && !c.HasForbid {
+		return false
+	}
+	version := func(raw json.RawMessage) (string, bool) {
+		v, ok := rawString(raw)
+		return v, ok && v != "" && utf8.RuneCountInString(v) <= MaxRulesVerLen
+	}
+	if c.HasLimits {
+		var okVer, okRows bool
+		c.LimitsVer, okVer = version(c.LimitsVerRaw)
+		c.Limits, okRows = parseRuleLimits(c.LimitsRaw)
+		if !okVer || !okRows {
+			return false
+		}
+	}
+	if c.HasForbid {
+		var okVer, okRows bool
+		c.ForbidVer, okVer = version(c.ForbidVerRaw)
+		c.Forbid, okRows = parseRuleIntervals(c.ForbidRaw)
+		if !okVer || !okRows || len(c.Forbid) > MaxForbidTotal {
+			return false
+		}
+		perDay := map[int]int{}
+		for _, iv := range c.Forbid {
+			perDay[iv.Weekday]++
+			if iv.Weekday < 1 || iv.Weekday > 7 || perDay[iv.Weekday] > MaxForbidPerDay {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// rawObjects — поле как JSON-массив объектов (каждый — поля как есть); не массив, null, элемент не
+// объект — false. Пустой массив — [] (не nil).
+func rawObjects(raw json.RawMessage) ([]map[string]json.RawMessage, bool) {
+	t := bytes.TrimSpace(raw)
+	var rows []json.RawMessage
+	if len(t) == 0 || t[0] != '[' || json.Unmarshal(t, &rows) != nil {
+		return nil, false
+	}
+	out := make([]map[string]json.RawMessage, 0, len(rows))
+	for _, r := range rows {
+		var m map[string]json.RawMessage
+		if !isObject(r) || json.Unmarshal(r, &m) != nil {
+			return nil, false
+		}
+		out = append(out, m)
+	}
+	return out, true
+}
+
+// ruleFields — разбор полей объекта по именам: целые — rawInt, флаги — rawBool; поля нет — ноль
+// (кроме required). false — неверный вид хотя бы одного поля.
+func ruleFields(m map[string]json.RawMessage, ints map[string]*int, bools map[string]*bool, required string) bool {
+	if _, ok := m[required]; !ok {
+		return false
+	}
+	for name, dst := range ints {
+		if raw, ok := m[name]; ok {
+			n, okN := rawInt(raw, -maxRuleInt, maxRuleInt)
+			if !okN {
+				return false
+			}
+			*dst = n
+		}
+	}
+	for name, dst := range bools {
+		if raw, ok := m[name]; ok {
+			b, okB := rawBool(raw)
+			if !okB {
+				return false
+			}
+			*dst = b
+		}
+	}
+	return true
+}
+
+// parseRuleLimits — limits rulesSet (5е): массив объектов RuleLimit с weekday.
+func parseRuleLimits(raw json.RawMessage) ([]RuleLimit, bool) {
+	rows, ok := rawObjects(raw)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RuleLimit, len(rows))
+	for i, m := range rows {
+		l := &out[i]
+		if !ruleFields(m, map[string]*int{"weekday": &l.Weekday, "totalMin": &l.TotalMin, "gamesMin": &l.GamesMin, "videoMin": &l.VideoMin},
+			map[string]*bool{"unlimited": &l.Unlimited, "gamesUnlimited": &l.GamesUnlimited, "videoUnlimited": &l.VideoUnlimited}, "weekday") {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// parseRuleIntervals — forbid rulesSet (5е): массив объектов RuleInterval с weekday.
+func parseRuleIntervals(raw json.RawMessage) ([]RuleInterval, bool) {
+	rows, ok := rawObjects(raw)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RuleInterval, len(rows))
+	for i, m := range rows {
+		iv := &out[i]
+		if !ruleFields(m, map[string]*int{"weekday": &iv.Weekday, "startMin": &iv.StartMin, "endMin": &iv.EndMin}, nil, "weekday") {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// rawBool — поле как JSON true или false (строка, число, null — false).
+func rawBool(raw json.RawMessage) (bool, bool) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
 }
 
 // rawString — поле как JSON-строка (нет поля, null, число, массив — false).

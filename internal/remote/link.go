@@ -88,6 +88,12 @@ type Host interface {
 	// ApplyDecide — решение о программе с ключом key (раздел 5д), cat — Cat*.
 	// code: "" | replay | range | stale | not_paired | not_found.
 	ApplyDecide(gen, seq int64, key, cat string) (msg, code string, lastSeq int64)
+	// ApplyRules — лимиты и запретные часы (раздел 5е): rulesSet — проверка правил окна до seq
+	// (invalid с Field/ForbidIdx и текстом окна, номер не тратится), затем gen → seq → запись LastSeq →
+	// ребёнок → сверка версий (changed со свежими Rules) → запись теми же функциями, что окно;
+	// rulesGet — gen → seq → ребёнок → Rules. code: "" | replay | no_child | stale | not_paired |
+	// invalid | changed | range.
+	ApplyRules(gen int64, c Command) RulesOutcome
 	// Pending — ждущие решения для отчёта: по убыванию lastMs, не больше MaxPending, и сколько всего.
 	Pending() (rows []PendingReport, total int)
 	// Children — строки детей для отчёта; withToday — со «Статистикой за сегодня» (только отчёт
@@ -1056,6 +1062,15 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 			}
 		case OpDecide:
 			a.msg, a.code, a.lastSeq = w.h.ApplyDecide(w.r.gen, cmd.Seq, cmd.Key, cmd.Cat)
+		case OpRulesGet, OpRulesSet:
+			out := w.h.ApplyRules(w.r.gen, cmd)
+			a.msg, a.code, a.lastSeq, a.noReport = out.Msg, out.Code, out.LastSeq, !out.WithReport
+			if out.Code == "" || out.Code == ErrCodeChanged {
+				a.rules = normalizeRules(out.Rules)
+			}
+			if out.Code == ErrCodeInvalid {
+				a.field, a.forbidIdx = out.Field, out.ForbidIdx
+			}
 		default:
 			a.msg, a.code, a.lastSeq = w.h.ApplyCommand(w.r.gen, cmd.Seq, cmd.Child, cmd.Delta)
 		}
@@ -1104,6 +1119,27 @@ type answer struct {
 	promo     bool
 	promos    *PromoList
 	codes     []string
+	// Раздел 5е: rules — у rulesGet, rulesSet ok и changed; noReport — удачный ответ без отчёта
+	// (rulesGet); field, forbidIdx — у invalid (message тогда тоже уходит: текст окна у поля).
+	rules     *Rules
+	noReport  bool
+	field     string
+	forbidIdx *int
+}
+
+// normalizeRules — копия правил для ответа: пустые списки [] (Go nil ушёл бы телефону как null).
+func normalizeRules(r *Rules) *Rules {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if out.Limits == nil {
+		out.Limits = []RuleLimit{}
+	}
+	if out.Forbid == nil {
+		out.Forbid = []RuleInterval{}
+	}
+	return &out
 }
 
 // reply подписывает и отправляет ответ cmdr или noter: cmd — хэш подписанных данных телефона;
@@ -1121,7 +1157,7 @@ func (w *worker) reply(m Msg, st State, s Signed, now time.Time, a answer) {
 	res := CmdResult{V: ProtoVersion, T: a.typ, PC: st.PCID, Phone: m.From, Seq: a.seq, Cmd: hash, TS: now.UnixMilli(), OK: a.code == ""}
 	if res.OK {
 		res.Message = a.msg
-		if !a.promo {
+		if !a.promo && !a.noReport {
 			if rep, ok := w.buildReport(false); ok {
 				res.Report = &rep
 			}
@@ -1131,9 +1167,12 @@ func (w *worker) reply(m Msg, st State, s Signed, now time.Time, a answer) {
 	} else {
 		res.Error = a.code
 		res.LastSeq = &a.lastSeq
+		if a.code == ErrCodeInvalid {
+			res.Message, res.Field, res.ForbidIdx = a.msg, a.field, a.forbidIdx
+		}
 		w.l.logRate(a.kind+"-"+a.code, "связь с телефоном: %s (%s)", rejected(a.kind), a.code)
 	}
-	res.Promos = a.promos
+	res.Promos, res.Rules = a.promos, a.rules
 	raw, err := fitReply(res, a.kind, m.ID, m.From, MaxReportBody)
 	if err != nil {
 		return
