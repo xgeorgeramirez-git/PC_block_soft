@@ -1083,6 +1083,13 @@ func (w *worker) onNote(m Msg, v any, perr error) {
 	if code == "" {
 		code, lastSeq = w.h.ApplyNote(w.r.gen, note)
 	}
+	if note.ExpRaw != nil && code == ErrCodeStale {
+		// Ждущее сообщение (протокол 1.6, П1-1): временный отказ (поколение, остановка, сбой записи,
+		// часы компьютера отстают) без ответа — сервер выдаст его снова через 60 с. Ответ удалил бы
+		// его с сервера. Окончательные итоги (ok, range, expired, no_child…) отвечаются как обычно.
+		w.l.logRate("note-wait", "связь с телефоном: сообщение не принято, ждёт повтора (%s)", code)
+		return
+	}
 	w.reply(m, st, s, now, answer{kind: KindNoteR, typ: TypeNoteR, seq: note.Seq, code: code, lastSeq: lastSeq})
 }
 

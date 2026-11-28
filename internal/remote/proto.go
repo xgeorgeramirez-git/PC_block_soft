@@ -40,7 +40,7 @@ const (
 	NoteQueued  = "queued"  // ждёт ребёнка на экране
 	NoteShown   = "shown"   // плашка на экране ребёнка («Доставлено»)
 	NoteRead    = "read"    // нажал «Понял» или вышло время показа
-	NoteExpired = "expired" // 10 минут ждало ребёнка и погасло
+	NoteExpired = "expired" // наступил exp (без exp — 10 минут) без показа, или пришло после exp
 )
 
 // Действия команды (поле "op", разделы 5б–5д). Пустое — доп. время (телефон 0.8.0/0.8.1).
@@ -101,6 +101,9 @@ const (
 	MaxNoteRunes = 300 // знаков Unicode после обрезки пробелов по краям
 	MaxNoteLines = 5   // переводов строк
 	maxNoteIDLen = 64
+	// MaxNoteHold — срок сообщения не дальше ts + 26 ч (протокол 1.6, раздел 5а: конец дня по часам
+	// телефона с запасом на смену пояса).
+	MaxNoteHold = 26 * time.Hour
 )
 
 // Коды отказа команды (поле error ответа cmdr, протокол, раздел 5).
@@ -115,6 +118,8 @@ const (
 	ErrCodePromoExists = "promo_exists" // такой код уже есть (действующий или использованный)
 	ErrCodePromoGen    = "promo_gen"    // не хватило разных кодов
 	ErrCodeNotFound    = "not_found"    // кода нет среди действующих / программа уже решена
+	// Протокол 1.6.
+	ErrCodeExpired = "expired" // сообщение пришло позже своего exp (5а, R-3)
 )
 
 const (
@@ -345,16 +350,19 @@ type TodayMore struct {
 
 // Note — данные сообщения телефона ребёнку (data в Signed, раздел 5а).
 type Note struct {
-	V       int    `json:"v"`
-	T       string `json:"t"`
-	PC      string `json:"pc"`
-	Phone   string `json:"phone"`
-	Seq     int64  `json:"seq"`
-	TS      int64  `json:"ts"`
-	Child   int64  `json:"child"`
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	ShowSec int    `json:"showSec"`
+	V     int    `json:"v"`
+	T     string `json:"t"`
+	PC    string `json:"pc"`
+	Phone string `json:"phone"`
+	Seq   int64  `json:"seq"`
+	TS    int64  `json:"ts"`
+	// ExpRaw — срок сообщения (протокол 1.6, D-120) как пришёл, сразу после ts (порядок сборки
+	// телефона): сырым по PL-85, разбирает CheckNote в Exp. Нет поля — сообщение 1.5.
+	ExpRaw  json.RawMessage `json:"exp,omitempty"`
+	Child   int64           `json:"child"`
+	ID      string          `json:"id"`
+	Text    string          `json:"text"`
+	ShowSec int             `json:"showSec"`
 	// StickerRaw и SoundRaw — необязательные поля как пришли (раздел 5а). Сырыми, чтобы неверный
 	// JSON-тип не валил разбор подписанных данных в bad_sig: вид проверяет CheckNote (range).
 	StickerRaw json.RawMessage `json:"sticker,omitempty"`
@@ -363,6 +371,8 @@ type Note struct {
 	// поля sound — 1. Заполняет CheckNote; неизвестный номер не ошибка (подменяет страж).
 	Sticker string `json:"-"`
 	Sound   int    `json:"-"`
+	// Exp — разобранный срок, UTC мс (0 — сообщения без exp, правила 1.5). Заполняет CheckNote.
+	Exp int64 `json:"-"`
 }
 
 // NoteReport — строка сообщения в отчёте: состояние и момент последней смены (часы компьютера).
@@ -481,7 +491,9 @@ type header struct {
 // checkSigned — общая часть проверки команды и сообщения (разделы 5, 5а): подпись ключом
 // привязанного телефона → тип typ и версия → pc/phone/отправитель → ts ±5 мин. Подпись — первой:
 // JSON разбирается только из проверенных байтов (раздел 2). into получает данные целиком.
-func checkSigned(st State, s Signed, from string, now time.Time, typ string, into any) (header, []byte, string) {
+// pastOK (вызывается после разбора into) — окно ts одностороннее: отказ stale только при ts позже
+// часов + 5 мин (сообщение с exp могло ждать на сервере часами, протокол 1.6, П1-10).
+func checkSigned(st State, s Signed, from string, now time.Time, typ string, into any, pastOK func() bool) (header, []byte, string) {
 	var h header
 	if st.Phone == nil {
 		return h, nil, ErrCodeNotPaired
@@ -500,7 +512,8 @@ func checkSigned(st State, s Signed, from string, now time.Time, typ string, int
 	if h.PC != st.PCID || h.Phone != st.Phone.ID || from != st.Phone.ID {
 		return h, data, ErrCodeNotPaired
 	}
-	if d := now.UnixMilli() - h.TS; d > MaxSkew.Milliseconds() || d < -MaxSkew.Milliseconds() {
+	d := now.UnixMilli() - h.TS
+	if d < -MaxSkew.Milliseconds() || d > MaxSkew.Milliseconds() && (pastOK == nil || !pastOK()) {
 		return h, data, ErrCodeStale
 	}
 	return h, data, ""
@@ -515,7 +528,7 @@ func checkSigned(st State, s Signed, from string, now time.Time, typ string, int
 // блокировкой). data — подписанные байты (их хэш идёт в ответ cmdr).
 func CheckCommand(st State, s Signed, from string, now time.Time) (Command, []byte, string) {
 	var c Command
-	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c)
+	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c, nil)
 	if code == ErrCodeBadSig {
 		return Command{}, data, code
 	}
@@ -533,11 +546,16 @@ func CheckCommand(st State, s Signed, from string, now time.Time) (Command, []by
 
 // CheckNote — проверка сообщения (раздел 5а) до показа: как команда (подпись, тип, pc/phone, ts),
 // затем текст (1…300 знаков после обрезки, не больше 5 переводов строк), showSec ∈ {0, 10, 30, 60},
-// id, вид sticker и sound (ошибка range) и только потом seq — общий с командами. Текст в ответе уже
-// очищен (NoteText), Sticker и Sound разобраны (нет поля sound — 1).
+// id, вид sticker, sound и exp (ошибка range) и только потом seq — общий с командами. Текст в ответе
+// уже очищен (NoteText), Sticker, Sound и Exp разобраны (нет поля sound — 1).
+//
+// Сообщение с exp (протокол 1.6, D-120): ts < exp ≤ ts + 26 ч (иначе range); окно ts одностороннее —
+// stale только при ts позже часов + 5 мин; seq с LastSeq не сверяется (повтор служба отсекает по
+// id, R-2); истёкшее (часы позже exp) здесь не отклоняется — состояние expired записывает служба
+// (R-3). Без exp — правила 1.5.
 func CheckNote(st State, s Signed, from string, now time.Time) (Note, []byte, string) {
 	var n Note
-	h, data, code := checkSigned(st, s, from, now, TypeNote, &n)
+	h, data, code := checkSigned(st, s, from, now, TypeNote, &n, func() bool { return n.ExpRaw != nil })
 	if code == ErrCodeBadSig {
 		return Note{}, data, code
 	}
@@ -547,14 +565,42 @@ func CheckNote(st State, s Signed, from string, now time.Time) (Note, []byte, st
 	text, ok := NoteText(n.Text)
 	sticker, okSticker := noteSticker(n.StickerRaw)
 	sound, okSound := noteSound(n.SoundRaw)
-	if !ok || !validShowSec(n.ShowSec) || !validNoteID(n.ID) || !okSticker || !okSound {
+	exp, okExp := noteExp(n.ExpRaw, h.TS)
+	if !ok || !validShowSec(n.ShowSec) || !validNoteID(n.ID) || !okSticker || !okSound || !okExp {
 		return n, data, ErrCodeRange
 	}
-	n.Text, n.Sticker, n.Sound = text, sticker, sound
-	if h.Seq <= st.LastSeq {
+	n.Text, n.Sticker, n.Sound, n.Exp = text, sticker, sound, exp
+	if n.ExpRaw == nil && h.Seq <= st.LastSeq {
 		return n, data, ErrCodeReplay
 	}
 	return n, data, ""
+}
+
+// noteExp — срок сообщения: нет поля — 0 (сообщение 1.5), иначе JSON-число записью целого без
+// знака, дробной части и степени, ts < exp ≤ ts + MaxNoteHold.
+func noteExp(raw json.RawMessage, ts int64) (int64, bool) {
+	if raw == nil {
+		return 0, true
+	}
+	exp, ok := rawUint(raw)
+	return exp, ok && exp > 0 && exp > ts && exp <= ts+MaxNoteHold.Milliseconds()
+}
+
+// rawUint — поле как JSON-число записью неотрицательного целого (до 18 цифр, без ведущих нулей,
+// дробной части и степени; строка, null — false).
+func rawUint(raw json.RawMessage) (int64, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || len(t) > 18 || len(t) > 1 && t[0] == '0' {
+		return 0, false
+	}
+	var n int64
+	for _, c := range t {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, true
 }
 
 // NoteText очищает текст сообщения: переводы строк \r\n и \r — \n, табуляция — пробел, прочие

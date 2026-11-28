@@ -252,6 +252,76 @@ func TestCheckNote(t *testing.T) {
 	}
 }
 
+// Ловит (протокол 1.6, раздел 5а, D-120, П1-10): сообщение с exp, ждавшее на сервере часами,
+// отклоняется как stale (окно ts ±5 мин) или как replay («+15» после него увеличила номер); exp
+// неверного вида валит разбор в bad_sig или проходит; exp вне ts < exp ≤ ts+26 ч принимается;
+// ts из будущего больше 5 мин принимается; CheckNote сам гасит истёкшее (R-3: это делает служба);
+// сообщение без exp перестало проверяться по правилам 1.5.
+func TestCheckNoteExp(t *testing.T) {
+	phone := mustKey(t)
+	st := State{PCID: "pc", Phone: &Phone{ID: "ph", Pub: MarshalPub(&phone.PublicKey)}, LastSeq: 10}
+	now := time.UnixMilli(1763490000000)
+	const nowMs = int64(1763490000000)
+	const h = int64(3600000)
+	note := func(seq, ts int64, exp string) Signed {
+		n := Note{V: 1, T: TypeNote, PC: "pc", Phone: "ph", Seq: seq, TS: ts, Child: 3, ID: "AbC", Text: "Иди ужинать"}
+		if exp != "" {
+			n.ExpRaw = json.RawMessage(exp)
+		}
+		raw, _ := json.Marshal(n)
+		s, err := Sign(phone, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	cases := []struct {
+		name string
+		seq  int64
+		ts   int64
+		exp  string
+		code string
+		got  int64 // Exp после проверки
+	}{
+		{"верный exp через 3 ч", 11, nowMs, "1763500800000", "", 1763500800000},
+		{"exp ровно ts+26 ч", 11, nowMs, "1763583600000", "", 1763583600000},
+		{"exp ts+26 ч+1 мс", 11, nowMs, "1763583600001", ErrCodeRange, 0},
+		{"exp равен ts", 11, nowMs, "1763490000000", ErrCodeRange, 0},
+		{"exp раньше ts", 11, nowMs, "1763480000000", ErrCodeRange, 0},
+		{"exp строкой", 11, nowMs, `"1763500800000"`, ErrCodeRange, 0},
+		{"exp дробью", 11, nowMs, "1763500800000.0", ErrCodeRange, 0},
+		{"exp степенью", 11, nowMs, "1.7635008e12", ErrCodeRange, 0},
+		{"exp null", 11, nowMs, "null", ErrCodeRange, 0},
+		{"exp отрицательный", 11, nowMs, "-1", ErrCodeRange, 0},
+		{"ts на 3 ч в прошлом", 11, nowMs - 3*h, "1763500800000", "", 1763500800000},
+		{"ts на 3 ч в прошлом, exp уже прошёл", 11, nowMs - 3*h, "1763487000000", "", 1763487000000},
+		{"ts на 4 мин в будущем", 11, nowMs + 4*60000, "1763500800000", "", 1763500800000},
+		{"ts на 6 мин в будущем", 11, nowMs + 6*60000, "1763500800000", ErrCodeStale, 0},
+		{"seq меньше LastSeq", 3, nowMs, "1763500800000", "", 1763500800000},
+		{"seq равен LastSeq", 10, nowMs, "1763500800000", "", 1763500800000},
+		{"exp неверный и старый seq", 3, nowMs, `"x"`, ErrCodeRange, 0},
+		{"без exp: ts −6 мин", 11, nowMs - 6*60000, "", ErrCodeStale, 0},
+		{"без exp: ts −3 ч", 11, nowMs - 3*h, "", ErrCodeStale, 0},
+		{"без exp: старый seq", 10, nowMs, "", ErrCodeReplay, 0},
+		{"без exp: верное", 11, nowMs, "", "", 0},
+	}
+	for _, c := range cases {
+		n, _, code := CheckNote(st, note(c.seq, c.ts, c.exp), "ph", now)
+		if code != c.code {
+			t.Errorf("%s: код %q, нужно %q", c.name, code, c.code)
+			continue
+		}
+		if code == "" && n.Exp != c.got {
+			t.Errorf("%s: Exp %d, нужно %d", c.name, n.Exp, c.got)
+		}
+	}
+	// exp идёт в data сразу после ts (порядок протокола и сборки Kotlin); без exp — байты 1.5.
+	raw, _ := json.Marshal(Note{V: 1, T: TypeNote, PC: "pc", Phone: "ph", Seq: 4, TS: 5, ExpRaw: json.RawMessage(`9`), Child: 3, ID: "a", Text: "b", Exp: 9})
+	if string(raw) != `{"v":1,"t":"note","pc":"pc","phone":"ph","seq":4,"ts":5,"exp":9,"child":3,"id":"a","text":"b","showSec":0}` {
+		t.Fatalf("data с exp: %s", raw)
+	}
+}
+
 // Ловит (протокол 5а, FB-28): нет поля sound даёт 0 вместо 1 (у старого телефона пропадает звук);
 // неверный вид (строка вместо числа, дробное, null, не 3 цифры) проходит или валит разбор в bad_sig
 // (телефон увидел бы «чужая подпись»); неизвестный номер (999, 9) отклоняется (подмена — дело

@@ -71,6 +71,7 @@ type fakeHost struct {
 	pending    []PendingReport
 	onApply    func()
 	beforeLock func() // ApplyCommand до блокировки
+	noteCode   string // ApplyNote отвечает этим кодом (временный отказ службы)
 	forceStale atomic.Bool
 	panicOnce  atomic.Bool
 	applyEnter atomic.Int32
@@ -163,6 +164,22 @@ func (h *fakeHost) ApplyNote(gen int64, n Note) (string, int64) {
 	}
 	if h.st.Phone == nil {
 		return ErrCodeNotPaired, h.st.LastSeq
+	}
+	if h.noteCode != "" {
+		return h.noteCode, h.st.LastSeq
+	}
+	if n.Exp > 0 { // как служба 0.8.5 (R-2): seq не сверяется и не пишется, повтор — по id
+		if n.Child != 3 {
+			return ErrCodeNoChild, h.st.LastSeq
+		}
+		for _, r := range h.notes {
+			if r.ID == n.ID {
+				return "", h.st.LastSeq
+			}
+		}
+		h.applied = append(h.applied, fmt.Sprintf("exp:note:%s:%d", n.ID, n.Exp))
+		h.notes = append(h.notes, NoteReport{ID: n.ID, Child: n.Child, State: NoteQueued, AtMs: 1})
+		return "", h.st.LastSeq
 	}
 	if n.Seq <= h.st.LastSeq {
 		return ErrCodeReplay, h.st.LastSeq
@@ -872,6 +889,93 @@ func TestLinkNoteTable(t *testing.T) {
 	}
 	if st, _, _, _ := g.h.get(); st.LastSeq != 10 {
 		t.Fatalf("LastSeq %d", st.LastSeq)
+	}
+}
+
+// Ловит (протокол 1.6, D-120, R-2, П1-1): сообщение с exp, ждавшее на сервере, после «+15» с
+// бо́льшим номером отклоняется как replay; повторная выдача того же id показывается второй раз;
+// временный отказ службы (stale) отвечается телефону и сервер удаляет ждущее сообщение, хотя оно
+// применилось бы через минуту; окончательный отказ (range, no_child, expired) остаётся без ответа.
+func TestLinkNoteExp(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 10) })
+	g.start()
+	now := g.clock.Ms()
+	exp := now + 3*3600000
+	note := func(seq, ts int64, id, expRaw string, child int64) []byte {
+		n := Note{V: 1, T: TypeNote, PC: "pc-x", Phone: "ph1", Seq: seq, TS: ts, Child: child, ID: id, Text: "Иди ужинать"}
+		if expRaw != "" {
+			n.ExpRaw = json.RawMessage(expRaw)
+		}
+		raw, _ := json.Marshal(n)
+		return raw
+	}
+	expS := fmt.Sprint(exp)
+	send := func(raw []byte) (CmdResult, bool) {
+		t.Helper()
+		s, _ := Sign(phone, raw)
+		rep, ok := g.r.sendFrom("ph1", KindNote, s, noReply*2)
+		if !ok {
+			return CmdResult{}, false
+		}
+		var sr Signed
+		json.Unmarshal(rep.Body, &sr)
+		data, err := Verify(&pcKey.PublicKey, sr)
+		if err != nil {
+			t.Fatal("ответ без подписи компьютера")
+		}
+		var res CmdResult
+		json.Unmarshal(data, &res)
+		if res.Cmd != HashData(raw) || res.T != TypeNoteR {
+			t.Fatalf("ответ не на это сообщение: %s", data)
+		}
+		return res, true
+	}
+	if res, _ := g.cmdReply(phone, pcKey, cmdData(11, now, 3, `"delta":15`)); !res.OK {
+		t.Fatalf("+15: %+v", res)
+	}
+	steps := []struct {
+		name   string
+		raw    []byte
+		reply  bool
+		code   string
+		stale  bool // служба отвечает stale
+		before int  // сколько записей применено после шага
+	}{
+		{"после +15, seq 5", note(5, now-2*3600000, "n-1", expS, 3), true, "", false, 2},
+		{"повтор того же id", note(5, now-2*3600000, "n-1", expS, 3), true, "", false, 2},
+		{"служба: stale", note(6, now, "n-2", expS, 3), false, "", true, 2},
+		{"ts через 6 мин", note(6, now+6*60000, "n-2", expS, 3), false, "", false, 2},
+		{"после stale — принято", note(6, now, "n-2", expS, 3), true, "", false, 3},
+		{"exp строкой", note(7, now, "n-3", `"`+expS+`"`, 3), true, ErrCodeRange, false, 3},
+		{"нет ребёнка", note(7, now, "n-3", expS, 99), true, ErrCodeNoChild, false, 3},
+		{"без exp, ts −6 мин: ответ как в 1.5", note(12, now-6*60000, "n-4", "", 3), true, ErrCodeStale, false, 3},
+	}
+	for _, st := range steps {
+		g.h.mu.Lock()
+		g.h.noteCode = ""
+		if st.stale {
+			g.h.noteCode = ErrCodeStale
+		}
+		g.h.mu.Unlock()
+		res, ok := send(st.raw)
+		if ok != st.reply {
+			t.Fatalf("%s: ответ %v, нужно %v (%+v)", st.name, ok, st.reply, res)
+		}
+		if ok && (res.Error != st.code || res.OK != (st.code == "")) {
+			t.Fatalf("%s: %+v, нужно %q", st.name, res, st.code)
+		}
+		if _, applied, _, _ := g.h.get(); len(applied) != st.before {
+			t.Fatalf("%s: применено %v", st.name, applied)
+		}
+	}
+	want := "11:+15 exp:note:n-1:" + expS + " exp:note:n-2:" + expS
+	if st, applied, _, _ := g.h.get(); strings.Join(applied, " ") != want || st.LastSeq != 11 {
+		t.Fatalf("применены %v, LastSeq %d", applied, st.LastSeq)
+	}
+	if g.h.logsWith("сообщение не принято, ждёт повтора") == 0 {
+		t.Fatal("временный отказ не записан в журнал работы")
 	}
 }
 
