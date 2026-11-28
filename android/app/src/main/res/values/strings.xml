@@ -84,6 +84,7 @@
     <string name="note_mark_read">Прочитано</string>
     <string name="note_mark_shown">Показано</string>
     <string name="note_mark_expired">Не доставлено</string>
+    <string name="note_queued">Сообщение ждёт: компьютер не в сети. Оно придёт, когда компьютер включат, до конца дня</string>
 
     <!-- Статистика за сегодня (FR-43) -->
     <string name="btn_stats">Статистика за сегодня</string>

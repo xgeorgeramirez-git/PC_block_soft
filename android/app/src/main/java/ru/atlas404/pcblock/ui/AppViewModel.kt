@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import ru.atlas404.pcblock.crypto.PhoneKey
 import ru.atlas404.pcblock.net.RelayClient
 import ru.atlas404.pcblock.net.RelayException
+import ru.atlas404.pcblock.net.SendResult
 import ru.atlas404.pcblock.proto.B64
 import ru.atlas404.pcblock.proto.BankRules
 import ru.atlas404.pcblock.proto.Crypto
@@ -30,7 +31,9 @@ import ru.atlas404.pcblock.proto.RecentStickers
 import ru.atlas404.pcblock.proto.SoundNames
 import ru.atlas404.pcblock.store.Prefs
 import ru.atlas404.pcblock.store.SavedNote
+import ru.atlas404.pcblock.R
 import java.security.SecureRandom
+import java.time.ZoneId
 
 enum class Screen { CONNECT, COMPARE, MAIN }
 
@@ -606,6 +609,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             noteBusy = false
             if (out.repair) needRepair = true
             if (out.saved != null) {
+                // Сервер держит сообщение до конца дня (раздел 3): это не ошибка, на карточке — «ждёт».
+                if (out.queued) note = CmdNote(childId, true, getApplication<Application>().getString(R.string.note_queued), null)
                 notes = prefs.notes.all()
                 recentStickers = prefs.recentStickers
                 fastUntilMs = System.currentTimeMillis() + FAST_WINDOW_MS
@@ -622,7 +627,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private class NoteOutcome(val saved: SavedNote? = null, val problem: Problem? = null, val repair: Boolean = false)
+    private class NoteOutcome(
+        val saved: SavedNote? = null,
+        val problem: Problem? = null,
+        val repair: Boolean = false,
+        val queued: Boolean = false,
+    )
 
     private fun sendNoteNow(childId: Long, text: String, showSec: Int, sticker: String, sound: Int): NoteOutcome {
         fun fail(p: Problem, repair: Boolean = false) = NoteOutcome(problem = p, repair = repair)
@@ -633,18 +643,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Повтор после обрыва без ответа — тот же id: компьютер не покажет сообщение дважды.
             val id = noteRetry.idFor(childId, text, showSec, sticker, sound) { Proto.newNoteId(rnd) }
             val now = System.currentTimeMillis()
-            val data = Proto.noteData(pr.pcId, pr.phoneId, seq, now, childId, id, text, showSec, sticker, sound)
+            // Сообщение ждёт до конца дня по часам телефона (D-120): exp в подписи и holdUntilMs серверу — одно число.
+            val exp = Format.endOfDay(now, ZoneId.systemDefault())
+            val data = Proto.noteData(pr.pcId, pr.phoneId, seq, now, childId, id, text, showSec, sticker, sound, exp = exp)
             val signed = Crypto.seal(key, data)
-            val m = RelayClient(prefs.url).send(prefs.phoneToken, Proto.KIND_NOTE, Proto.signedToJson(signed))
+            fun accepted(queued: Boolean): NoteOutcome {
+                val n = SavedNote(id, childId, text, showSec, now, expMs = exp)
+                prefs.notes.add(n)
+                // R-15: стикер попадает в «7 последних» только после принятой отправки.
+                if (sticker.isNotEmpty()) prefs.pushRecentSticker(sticker)
+                return NoteOutcome(saved = n, queued = queued)
+            }
+            // Сервер до 1.6 не знает holdUntilMs и отвечает 504, как раньше: «Сообщение не отправлено» (раздел 8).
+            val m = when (val res = RelayClient(prefs.url).sendHeld(prefs.phoneToken, Proto.KIND_NOTE, Proto.signedToJson(signed), exp)) {
+                SendResult.Queued -> {
+                    // Сервер принял и держит: повтор того же текста — уже новое сообщение.
+                    noteRetry.answered()
+                    return accepted(queued = true)
+                }
+                is SendResult.Reply -> res.msg
+            }
             if (m.kind != Proto.KIND_NOTER) throw ProtoException("ожидался noter")
             val reply = Proto.openNoteReply(pr, Proto.signedFromJson(m.body), data)
             noteRetry.answered()
             if (reply.ok) {
-                val n = SavedNote(id, childId, text, showSec, now)
-                prefs.notes.add(n)
-                // R-15: стикер попадает в «7 последних» только после принятой компьютером отправки.
-                if (sticker.isNotEmpty()) prefs.pushRecentSticker(sticker)
-                NoteOutcome(saved = n)
+                accepted(queued = false)
             } else {
                 reply.lastSeq?.let { prefs.raiseSeq(it) }
                 fail(Problem.fromNote(reply.error))
