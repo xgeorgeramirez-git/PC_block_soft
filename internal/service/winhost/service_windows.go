@@ -30,7 +30,9 @@ type serviceHandler struct{}
 
 // Execute запускает службу и отвечает на команды диспетчера служб.
 func (serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, status chan<- svc.Status) (bool, uint32) {
-	const accepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange
+	// PRESHUTDOWN — чтобы при выключении сеть ещё была для последнего отчёта телефону (D-119);
+	// события питания — отчёт «спит» и выход из сна (протокол 1.6, раздел 7).
+	const accepted = svc.AcceptStop | svc.AcceptShutdown | svc.AcceptSessionChange | svc.AcceptPreShutdown | svc.AcceptPowerEvent
 
 	status <- svc.Status{State: svc.StartPending, WaitHint: 20000}
 	h, err := openHost()
@@ -43,7 +45,7 @@ func (serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, sta
 		switch req.Cmd {
 		case svc.Interrogate:
 			status <- req.CurrentStatus
-		case svc.Stop, svc.Shutdown:
+		case svc.Stop, svc.Shutdown, svc.PreShutdown:
 			status <- svc.Status{State: svc.StopPending, WaitHint: 20000}
 			h.stop()
 			return false, 0
@@ -55,6 +57,10 @@ func (serviceHandler) Execute(_ []string, requests <-chan svc.ChangeRequest, sta
 					h.logf("Событие сеанса %v без номера сеанса: служба сверит весь список сеансов", ev)
 				}
 				h.onSession(ev, id)
+			}
+		case svc.PowerEvent:
+			if ev, ok := powerEventOf(req.EventType); ok {
+				h.onPower(ev)
 			}
 		}
 	}

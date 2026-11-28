@@ -78,6 +78,25 @@ func sessionEventOf(eventType uint32) (service.SessionEvent, bool) {
 	return 0, false
 }
 
+// Типы события питания (dwEventType у SERVICE_CONTROL_POWEREVENT).
+const (
+	pbtAPMSuspend         = 0x4  // PBT_APMSUSPEND: уход в сон или гибернацию
+	pbtAPMResumeSuspend   = 0x7  // PBT_APMRESUMESUSPEND: выход из сна по действию пользователя
+	pbtAPMResumeAutomatic = 0x12 // PBT_APMRESUMEAUTOMATIC: выход из сна (всегда, раньше 0x7)
+)
+
+// powerEventOf переводит тип события питания в событие службы; остальные (батарея, питание от
+// сети) служба не разбирает. Повторный выход из сна (0x12, затем 0x7) безвреден.
+func powerEventOf(t uint32) (service.PowerEvent, bool) {
+	switch t {
+	case pbtAPMSuspend:
+		return service.PowerSuspend, true
+	case pbtAPMResumeSuspend, pbtAPMResumeAutomatic:
+		return service.PowerResume, true
+	}
+	return 0, false
+}
+
 // sessionInfos переводит сеансы Windows в список службы (FB-3, R2): в него входят все сеансы
 // с вошедшим пользователем, в том числе отключённые при смене пользователя, с признаком,
 // на экране ли сеанс. Служебный сеанс 0 и экран входа без пользователя не в счёт. Отключённый

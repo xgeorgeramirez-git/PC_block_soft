@@ -22,8 +22,12 @@ type host struct {
 	logf   func(string, ...any)
 	cancel context.CancelFunc
 	wg     sync.WaitGroup
-	sessq  *sessionQueue // события сеанса в службу по порядку (B-22)
+	sessq  *sessionQueue           // события сеанса в службу по порядку (B-22)
+	powerq chan service.PowerEvent // события питания в службу по порядку, своей горутиной (D-119)
 }
+
+// powerQueueLen — сколько событий питания ждут службу; больше не бывает (сон и выход из сна).
+const powerQueueLen = 8
 
 // openHost собирает службу: читает тестовый режим, открывает базу и журнал работы, строит
 // порты, запускает цикл и сервер канала. Ошибка здесь значит, что служба не стартует; текст
@@ -115,8 +119,9 @@ func openHost() (*host, error) {
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
-	h := &host{svc: s, store: res.Store, rlog: rl, logf: logf, cancel: cancel, sessq: newSessionQueue()}
-	h.wg.Add(3)
+	h := &host{svc: s, store: res.Store, rlog: rl, logf: logf, cancel: cancel, sessq: newSessionQueue(),
+		powerq: make(chan service.PowerEvent, powerQueueLen)}
+	h.wg.Add(4)
 	go func() {
 		defer h.wg.Done()
 		s.RunLoop(ctx)
@@ -129,6 +134,18 @@ func openHost() (*host, error) {
 	go func() {
 		defer h.wg.Done()
 		h.serve(ctx)
+	}()
+	go func() {
+		defer h.wg.Done()
+		// Последний отчёт перед сном ждёт до 5 с: не в цикле Execute и не под блокировкой хозяина.
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev := <-h.powerq:
+				s.OnPower(ev, time.Now())
+			}
+		}
 	}()
 	return h, nil
 }
@@ -162,9 +179,22 @@ func (h *host) onSession(ev service.SessionEvent, id uint32) {
 	h.sessq.push(ev, id)
 }
 
-// stop останавливает цикл и канал, сохраняет состояние, завершает значки, стражей и окна во
+// onPower передаёт службе событие питания (сон, выход из сна) через свою очередь: цикл Execute не
+// ждёт последний отчёт. Ruling R-5: диспетчеру служб x/sys/windows/svc уже ответил сам, Windows
+// может уснуть раньше, чем отчёт уйдёт.
+func (h *host) onPower(ev service.PowerEvent) {
+	select {
+	case h.powerq <- ev:
+	default:
+		h.logf("Событие питания %v пропущено: очередь занята", ev)
+	}
+}
+
+// stop сначала сохраняет учёт и шлёт телефону последний отчёт «выключен», пока сеть ещё есть
+// (PrepareShutdown, П1-14), затем останавливает цикл и канал, завершает значки, стражей и окна во
 // всех сеансах (Ruling 15) и закрывает базу.
 func (h *host) stop() {
+	h.svc.PrepareShutdown(time.Now())
 	h.cancel()
 	done := make(chan struct{})
 	go func() {

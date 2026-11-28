@@ -12,6 +12,7 @@ import (
 	"pcblock/internal/core"
 	"pcblock/internal/ipc"
 	"pcblock/internal/programs"
+	"pcblock/internal/remote"
 	"pcblock/internal/sites"
 )
 
@@ -194,7 +195,8 @@ type Service struct {
 	names map[int64]string // имена всех известных детей, в том числе убранных: для журнала
 
 	clockPaused bool
-	stopping    bool
+	stopping    bool // остановка началась (beginStop): тики и команды учёт не меняют
+	halted      bool // остановка закончена (shutdown): связь выключена, части программы завершены
 	started     bool
 	loaded      bool // список детей прочитан из базы
 	verbose     bool // «Подробные логи для диагностики» включены (FR-25, D-42)
@@ -410,9 +412,11 @@ func (s *Service) startRecovered() {
 	s.cfg.Logf("База данных повреждена и заменена новой, копия: %s. Ограничения не применяются", s.cfg.BrokenCopy)
 }
 
-// Shutdown сохраняет состояние, завершает значки, стражей и окна во всех сеансах (Ruling 15)
-// и не даёт тикам дальше менять данные. Базу закрывает тот, кто её открыл.
+// Shutdown сохраняет состояние, шлёт телефону последний отчёт «выключен» (если ещё не ушёл через
+// PrepareShutdown), завершает значки, стражей и окна во всех сеансах (Ruling 15) и не даёт тикам
+// дальше менять данные. Базу закрывает тот, кто её открыл.
 func (s *Service) Shutdown(real time.Time) {
+	s.PrepareShutdown(real)
 	s.shutdown(real)
 	// Идущая проверка автозагрузки могла загрузить ветку реестра ребёнка (withHive): ждём её, иначе
 	// временная ветка остаётся загруженной до перезагрузки (B-71). Не дольше startupStopWait.
@@ -425,15 +429,29 @@ func (s *Service) Shutdown(real time.Time) {
 	}
 }
 
-func (s *Service) shutdown(real time.Time) {
+// PrepareShutdown — первая половина остановки (R-4, П1-14): под s.mu остановка началась и учёт
+// записан (beginStop), затем без блокировки последний отчёт «выключен» не дольше finalReportWait
+// (Host.Children берёт s.mu). Пока он идёт, команды телефона отвечают stale. Хозяин службы зовёт её
+// до медленных ожиданий остановки, чтобы сеть ещё была; повторный вызов ничего не делает.
+func (s *Service) PrepareShutdown(real time.Time) {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	s.real = real
+	var l *remote.Link
+	if s.beginStop(real) {
+		l = s.rem.link
+	}
+	s.mu.Unlock()
+	if l != nil {
+		s.finalReport(l, remote.PowerOff, real, "остановка службы")
+	}
+}
+
+// beginStop — под s.mu: остановка началась, учёт дня и граница часов записаны. false — уже начата.
+func (s *Service) beginStop(real time.Time) bool {
 	if s.stopping {
-		return
+		return false
 	}
 	s.stopping = true
-	s.stopLink()
 	// Остановка службы это выключение или перезагрузка компьютера: то, что успело погибнуть
 	// перед ней, не обход (FB-1).
 	s.cancelAllBypass("остановка службы")
@@ -441,6 +459,19 @@ func (s *Service) shutdown(real time.Time) {
 	for _, id := range s.childOrder() {
 		s.saveDay(s.children[id])
 	}
+	return true
+}
+
+func (s *Service) shutdown(real time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.real = real
+	s.beginStop(real)
+	if s.halted {
+		return
+	}
+	s.halted = true
+	s.stopLink()
 	s.stopAllProcs()
 }
 
