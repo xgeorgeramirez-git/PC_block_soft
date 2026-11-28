@@ -552,18 +552,19 @@ func (s *Service) hSaveLimits(c *callCtx) ipc.Reply {
 	// Только режим «Когда время вышло» (вкладка FR-18) или только «Отдых» (FR-37): лимиты не
 	// присланы и не меняются.
 	saveLimits := len(req.Limits) > 0 || (req.EndMode == "" && req.Break == nil)
-	var week [7]core.DayLimit
 	if saveLimits {
-		var field, text string
-		if week, field, text = weekFromLimits(req.Limits); field != "" {
+		// Неверные лимиты — ничего не записано: режим и отдых пишутся после (как раньше).
+		if _, field, text := weekFromLimits(req.Limits); field != "" {
 			return ipc.FailField(text, field)
 		}
 	}
 	modeChanged := req.EndMode != "" && req.EndMode != cs.rules.EndMode.String()
 	if saveLimits {
-		if err := s.cfg.Store.SetDayLimits(cs.child.ID, week); err != nil {
-			s.logRate("limits", "лимиты не записаны: %v", err)
-			return ipc.Fail(textSaveFailed)
+		// Та же функция, что rulesSet телефона (PL-83): запись и журнал «изменены лимиты времени».
+		if _, field, text, fail := s.saveWeekLimits(cs, req.Limits, extraFromWindow, c.real); field != "" {
+			return ipc.FailField(text, field)
+		} else if fail != "" {
+			return ipc.Fail(fail)
 		}
 	}
 	if modeChanged {
@@ -583,9 +584,6 @@ func (s *Service) hSaveLimits(c *callCtx) ipc.Reply {
 	// берутся из базы целиком (RM3-9): лимиты, игры, расписание и режим.
 	cs.rulesAt = c.real
 	s.applyRules(cs, s.readRules(cs.child.ID))
-	if saveLimits {
-		s.journal.Write(cs.child.ID, evSettingsChanged, map[string]any{"text": "изменены лимиты времени"})
-	}
 	if modeChanged {
 		s.journal.Write(cs.child.ID, evSettingsChanged, map[string]any{"text": "изменён режим, когда время вышло"})
 	}

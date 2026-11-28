@@ -36,26 +36,18 @@ func (s *Service) hSaveSchedule(c *callCtx) ipc.Reply {
 	if cs == nil {
 		return ipc.Fail(textNoSuchChild)
 	}
-	// Проверка полей: конец равен началу — пустой интервал (ТЗ 8.3.3).
-	for _, iv := range req.Intervals {
-		if iv.StartMin == iv.EndMin {
-			return ipc.FailField(textIntervalSame, ipc.FieldEnd)
-		}
-		if iv.StartMin < 0 || iv.StartMin > 1439 || iv.EndMin < 0 || iv.EndMin > 1439 {
-			return ipc.FailField(textIntervalRange, ipc.FieldStart)
-		}
+	// Проверка полей, нормализация (объединение пересекающихся, до 6 на день, R7), запись и журнал —
+	// та же функция, что rulesSet телефона (PL-83); родитель видит итог.
+	norm, _, field, text, fail := s.saveForbid(cs, req.Intervals, extraFromWindow, c.real)
+	if field != "" {
+		return ipc.FailField(text, field)
 	}
-	// Нормализация (объединение пересекающихся, до 6 на день, R7) — родитель видит итог.
-	norm := core.NormalizeIntervals(fromIPCIntervals(req.Intervals))
-	if err := s.cfg.Store.SetSchedule(cs.child.ID, norm); err != nil {
-		s.logRate(fmt.Sprint("savesched", cs.child.ID), "расписание не записано: %v", err)
-		return ipc.Fail(textSaveFailed)
+	if fail != "" {
+		return ipc.Fail(fail)
 	}
-	cs.rulesAt = c.real
 	s.applyRules(cs, s.readRules(cs.child.ID))
-	s.journal.Write(cs.child.ID, evSettingsChanged, map[string]any{"text": "изменены запретные часы"})
 	s.remoteChanged() // запретные часы меняют «заблокирован» в отчёте телефону (FR-40)
-	return ipc.OK(ipc.SaveScheduleReply{Intervals: toIPCIntervals(norm), Card: s.cardOf(cs), Message: textSaved})
+	return ipc.OK(ipc.SaveScheduleReply{Intervals: norm, Card: s.cardOf(cs), Message: textSaved})
 }
 
 // --- пауза (R11, FR-25) -----------------------------------------------------------------
