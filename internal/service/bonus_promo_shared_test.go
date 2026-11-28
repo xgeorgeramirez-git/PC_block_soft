@@ -37,7 +37,7 @@ func TestGrantBonusNoCeiling(t *testing.T) {
 	}
 	var rep ipc.GrantBonusReply
 	h.ok(adminPeer(), tok, ipc.CmdGrantBonus, ipc.GrantBonusRequest{ChildID: id, Minutes: 600, Reason: "за уборку"}, &rep)
-	if rep.BalanceAfter != 1190 || rep.Message != "Начислено 600 минут. Баланс 1190 мин" {
+	if rep.BalanceAfter != 1190 || rep.Message != "Начислено 600 минут. Баланс 19 ч 50 мин" {
 		t.Fatalf("окно +600 при 590: %+v; want баланс 1190", rep)
 	}
 	evs := h.store.eventsOf(evBonusGrant)

@@ -89,7 +89,7 @@ func TestRemoteBankAddClear(t *testing.T) {
 	ph := opsPhone(h, pairPhone(t, h, tok, r))
 
 	res := ph.op(1, id, remote.OpBankAdd, 30, nil)
-	if !res.OK || res.Message != "Положено 30 минут. В копилке 75 мин" {
+	if !res.OK || res.Message != "Положено 30 минут. В копилке 1 ч 15 мин" {
 		t.Fatalf("bankAdd 30: %+v", res)
 	}
 	if c := reportChild(t, res, id); c.BankMin != 75 {
@@ -104,7 +104,7 @@ func TestRemoteBankAddClear(t *testing.T) {
 	if got := h.bonusReasons(id); !reflect.DeepEqual(got, []string{"Начислено родителем", "С телефона"}) {
 		t.Fatalf("история копилки: %q", got)
 	}
-	if res := ph.op(2, id, remote.OpBankAdd, 600, nil); !res.OK || res.Message != "Положено 600 минут. В копилке 675 мин" || h.bonusOf(id) != 675 {
+	if res := ph.op(2, id, remote.OpBankAdd, 600, nil); !res.OK || res.Message != "Положено 600 минут. В копилке 11 ч 15 мин" || h.bonusOf(id) != 675 {
 		t.Fatalf("bankAdd 600: %+v, баланс %d", res, h.bonusOf(id))
 	}
 	if res := ph.op(3, id, remote.OpBankClear, 0, nil); !res.OK || res.Message != "Копилка обнулена" || reportChild(t, res, id).BankMin != 0 {
@@ -453,7 +453,7 @@ func TestChildrenGamesVideoLimits(t *testing.T) {
 	if rep.GamesSec != 2400 || rep.GamesLimSec != 3600 || rep.VideoSec != 600 || rep.VideoLimSec != -1 {
 		t.Fatalf("отчёт: игры %d из %d, видео %d из %d", rep.GamesSec, rep.GamesLimSec, rep.VideoSec, rep.VideoLimSec)
 	}
-	if card.GamesText != ipc.GamesCardText(int(rep.GamesSec), int(rep.GamesLimSec), false) || card.GamesText != "Игры 40 мин из 1 ч" || card.VideoText != "" {
+	if card.GamesText != "Игры: осталось 20 мин из 1 ч" || card.VideoText != "Видео и соцсети 10 мин" {
 		t.Fatalf("карточка: %q %q", card.GamesText, card.VideoText)
 	}
 	if withToday := (remoteHost{h.svc}).Children(true)[0]; withToday.GamesSec != 2400 || withToday.GamesLimSec != 3600 || withToday.VideoLimSec != -1 {

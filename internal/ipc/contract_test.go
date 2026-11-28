@@ -98,12 +98,13 @@ func card(st ChildStatus, extra int, canClear bool) TodayCard {
 	c := TodayCard{ChildID: 1, SID: "S-1-5-21-111-222-333-1001", Name: "Миша", Status: st, ExtraMin: extra, CanClearBlock: canClear}
 	c.GamesLeftS, c.VideoLeftS = -1, -1
 	if st.GamesLimitS > 0 {
-		c.GamesText = GamesCardText(st.GamesLimitS-st.GamesRemainingS, st.GamesLimitS, false)
 		c.GamesLeftS = int64(st.GamesRemainingS)
 	}
 	if st.VideoLimitS > 0 {
 		c.VideoLeftS = int64(st.VideoRemainingS)
 	}
+	c.GamesText, _ = core.CategoryLine(core.LabelGames, c.GamesUsedS, st.GamesLimitS, c.GamesLeftS)
+	c.VideoText, _ = core.CategoryLine(core.LabelVideo, c.VideoUsedS, st.VideoLimitS, c.VideoLeftS)
 	return c
 }
 
