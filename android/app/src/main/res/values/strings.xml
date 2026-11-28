@@ -263,7 +263,7 @@
     <string name="promo_title">Промокоды</string>
     <string name="promo_tab_active">Действующие</string>
     <string name="promo_tab_used">Использованные</string>
-    <string name="promo_min">%1$d мин</string>
+    <string name="promo_min">%1$s</string>
     <string name="promo_created">создан %1$s</string>
     <string name="promo_used">использован %1$s в %2$s, %3$s</string>
     <string name="promo_child_gone">ребёнок удалён</string>

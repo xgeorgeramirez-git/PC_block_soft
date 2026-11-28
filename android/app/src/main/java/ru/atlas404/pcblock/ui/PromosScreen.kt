@@ -212,7 +212,7 @@ private fun ActiveList(list: Proto.PromoList, canAct: Boolean, onDelete: (String
                     CodeText(p.code)
                     if (p.createdMs > 0) MutedText(stringResource(R.string.promo_created, dayText(p.createdMs)))
                 }
-                Text(stringResource(R.string.promo_min, p.min), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Tok.Ink, style = NumStyle)
+                Text(stringResource(R.string.promo_min, limitText(p.min.toLong())), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Tok.Ink, style = NumStyle)
                 IconButton(
                     onClick = { onDelete(p.code) },
                     enabled = canAct,
@@ -254,7 +254,7 @@ private fun UsedList(list: Proto.PromoList) {
                         MutedText(stringResource(R.string.promo_used, dayText(p.usedMs), hmText(p.usedMs), who))
                     }
                 }
-                Text(stringResource(R.string.promo_min, p.min), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Tok.Ink, style = NumStyle)
+                Text(stringResource(R.string.promo_min, limitText(p.min.toLong())), fontSize = 16.sp, fontWeight = FontWeight.Bold, color = Tok.Ink, style = NumStyle)
             }
         }
     }
