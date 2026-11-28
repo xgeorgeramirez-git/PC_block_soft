@@ -183,6 +183,44 @@
     <string name="err_pc_old_rules">Обновите программу на компьютере до версии 0.8.5</string>
     <string name="err_note_expired">День уже закончился. Сообщение не доставлено</string>
 
+    <!-- Лимиты и запретные часы с телефона (FR-48, протокол 1.6, 5е); тексты ошибок — как окно (texts.go) -->
+    <string name="rules_err_over_day">Не больше 24 ч</string>
+    <string name="rules_err_negative">Не меньше 0 мин</string>
+    <string name="rules_err_same">Начало и конец совпадают</string>
+    <string name="rules_err_range">Время должно быть от 00:00 до 23:59</string>
+    <string name="rules_err_day_full">Не больше 6 промежутков в день</string>
+    <string name="card_rules">Лимиты и запретные часы</string>
+    <string name="rules_title">Правила %1$s</string>
+    <string name="rules_loading">Загружаем правила…</string>
+    <string name="rules_none_yet">Правила появятся, когда компьютер будет на связи</string>
+    <string name="rules_reload">Загрузить заново</string>
+    <string name="rules_tab_limits">Лимиты</string>
+    <string name="rules_tab_forbid">Запретные часы</string>
+    <string name="rules_copy_monday">Как в понедельник: на все будни</string>
+    <string name="rules_copy_saturday">Как в субботу: на воскресенье</string>
+    <string name="rules_col_total">Общее</string>
+    <string name="rules_col_games">Игры</string>
+    <string name="rules_col_video">Видео и соцсети</string>
+    <string name="rules_unlimited">Без лимита</string>
+    <string name="rules_hours">Часы</string>
+    <string name="rules_minutes">Минуты</string>
+    <string name="rules_none">Запретных часов нет</string>
+    <string name="rules_interval">с %1$s до %2$s</string>
+    <string name="rules_until_morning">до утра %1$s</string>
+    <string name="rules_add">Добавить</string>
+    <string name="rules_iv_title">%1$s: запретные часы</string>
+    <string name="rules_iv_from">С</string>
+    <string name="rules_iv_to">До</string>
+    <string name="rules_iv_done">Готово</string>
+    <string name="rules_iv_edit_desc">%1$s, изменить: с %2$s до %3$s</string>
+    <string name="rules_iv_delete_desc">%1$s, удалить: с %2$s до %3$s</string>
+    <string name="rules_save">Сохранить</string>
+    <string name="rules_reset">Отменить изменения</string>
+    <string name="rules_save_offline">Сохранить можно, когда компьютер на связи</string>
+    <string name="rules_save_fix">Сначала исправьте значения, отмеченные красным</string>
+    <string name="rules_leave_title">Сохранить изменения?</string>
+    <string name="rules_leave_discard">Не сохранять</string>
+
     <!-- Нижнее меню (FR-45) -->
     <string name="tab_kids">Дети</string>
     <string name="tab_promos">Промокоды</string>
@@ -203,10 +241,6 @@
     <string name="card_left_desc">Осталось %1$s из %2$s</string>
     <string name="card_left_short">осталось %1$s</string>
     <string name="card_open_desc">%1$s, %2$s. Открыть карточку</string>
-    <string name="card_games_of">Игры %1$d из %2$d мин</string>
-    <string name="card_games">Игры %1$d мин</string>
-    <string name="card_video_of">Видео и соцсети %1$d из %2$d мин</string>
-    <string name="card_video">Видео и соцсети %1$d мин</string>
     <string name="card_note">Написать сообщение</string>
     <string name="card_games_label">Игры</string>
     <string name="card_video_label">Видео и соцсети</string>
@@ -284,6 +318,25 @@
     <string name="settings_about">О приложении</string>
     <string name="settings_font">Шрифт Inter: лицензия SIL OFL 1.1</string>
     <string name="settings_close">Закрыть</string>
+
+    <string-array name="weekdays_full">
+        <item>Понедельник</item>
+        <item>Вторник</item>
+        <item>Среда</item>
+        <item>Четверг</item>
+        <item>Пятница</item>
+        <item>Суббота</item>
+        <item>Воскресенье</item>
+    </string-array>
+    <string-array name="weekdays_short">
+        <item>пн</item>
+        <item>вт</item>
+        <item>ср</item>
+        <item>чт</item>
+        <item>пт</item>
+        <item>сб</item>
+        <item>вс</item>
+    </string-array>
 
     <string-array name="months_gen">
         <item>января</item>

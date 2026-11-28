@@ -129,6 +129,7 @@ fun MainScreen(vm: AppViewModel) {
                 )
                 is Sub.Bank -> BankScreen(vm, s.child)
                 is Sub.Pending -> PendingScreen(vm, s.child)
+                is Sub.Rules -> RulesScreen(vm, s.child)
                 null -> when (vm.tab) {
                     Tab.KIDS -> KidsTab(vm, onCustom = { customFor = it }, onRepair = { askUnpair = true })
                     Tab.PROMOS -> PromosScreen(vm)
@@ -229,6 +230,7 @@ private fun KidsTab(vm: AppViewModel, onCustom: (Proto.Child) -> Unit, onRepair:
                                 onStats = { vm.open(Sub.Stats(c.id)) },
                                 onClearForbidden = { vm.clearForbidden(c.id) },
                                 onEndBreak = { vm.endBreak(c.id) },
+                                onRules = { vm.open(Sub.Rules(c.id)) },
                             ),
                         )
                     } else {

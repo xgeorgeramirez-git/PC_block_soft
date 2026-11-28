@@ -28,6 +28,7 @@ import ru.atlas404.pcblock.proto.PromoRules
 import ru.atlas404.pcblock.proto.Proto
 import ru.atlas404.pcblock.proto.ProtoException
 import ru.atlas404.pcblock.proto.RecentStickers
+import ru.atlas404.pcblock.proto.RulesModel
 import ru.atlas404.pcblock.proto.SoundNames
 import ru.atlas404.pcblock.store.Prefs
 import ru.atlas404.pcblock.store.SavedNote
@@ -49,7 +50,11 @@ sealed interface Sub {
     data class Pending(val child: Long) : Sub
     data class Note(val child: Long) : Sub
     data class Stats(val child: Long) : Sub
+    data class Rules(val child: Long) : Sub
 }
+
+/** Итог на экране правил: текст компьютера («Сохранено. Новые правила уже действуют») или ошибка. */
+data class RulesNote(val ok: Boolean, val message: String, val problem: Problem?)
 
 /** Что делали на экране «Промокоды». */
 enum class PromoAct { LIST, CREATE, GEN, DELETE }
@@ -187,6 +192,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var decideNote by mutableStateOf<DecideNote?>(null)
         private set
 
+    // ---------- лимиты и запретные часы (FR-48) ----------
+    /** Экран правил открытого ребёнка; null — не открыт. */
+    var rules by mutableStateOf<RulesModel.State?>(null)
+        private set
+    var rulesBusy by mutableStateOf(false)
+        private set
+    var rulesNote by mutableStateOf<RulesNote?>(null)
+        private set
+
+    /** Правила загружены с компьютера в этот раз (rulesGet): до этого видны сохранённые, только для чтения. */
+    var rulesFresh by mutableStateOf(false)
+        private set
+
+    /** Править можно: компьютер на связи, свежие правила загружены, команда не идёт. */
+    val rulesEditable: Boolean get() = pcOnline && rulesFresh && !rulesBusy && rules?.base != null
+
     /** Компьютер на связи, выключен или спит: последний отчёт с power главнее связи (раздел 6, D-119). */
     val pcState: Format.PcState get() = Format.pcState(link, report)
 
@@ -194,7 +215,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val pcOnline: Boolean get() = pcState.online
 
     /** Идёт любая отправка: одна команда за раз (общий счёт seq). */
-    val isBusy: Boolean get() = busyChild != null || noteBusy || promoBusy != null || decideBusy != null
+    val isBusy: Boolean get() = busyChild != null || noteBusy || promoBusy != null || decideBusy != null || rulesBusy
 
     private var peer: Proto.Peer? = null
     private var pollJob: Job? = null
@@ -384,8 +405,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Sub.Pending -> decideNote = null
             is Sub.Note -> startNote()
             is Sub.Stats -> {}
+            is Sub.Rules -> {
+                rules = RulesModel.open(s.child, prefs.rules.get(s.child))
+                rulesFresh = false
+                rulesNote = null
+            }
         }
         sub = s
+        if (s is Sub.Rules) loadRules()
     }
 
     /** Закрыть вложенный экран; only — закрыть, только если открыт именно он. */
@@ -439,6 +466,65 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (out.repair) needRepair = true
             note = CmdNote(childId, out.problem == null, out.reply?.message.orEmpty(), out.problem)
             refresh()
+        }
+    }
+
+    // ---------- лимиты и запретные часы (протокол, раздел 5е) ----------
+
+    /** Загрузить правила с компьютера (экран открыт, «Обновить»). Не на связи — остаются сохранённые. */
+    fun loadRules() {
+        val st = rules ?: return
+        if (!pcOnline) return
+        runRules(Proto.OP_RULES_GET, null) { pr, seq, ts -> Proto.rulesGetData(pr.pcId, pr.phoneId, seq, ts, st.child) }
+    }
+
+    /** Правка черновика (поля, «Без лимита», «Как в понедельник», промежутки, «Отменить изменения»). */
+    fun editRules(f: (RulesModel.State) -> RulesModel.State) {
+        val st = rules ?: return
+        if (!rulesEditable) return
+        rules = f(st)
+        rulesNote = null
+    }
+
+    /** «Загрузить заново» после «Правила изменились на компьютере». */
+    fun reloadRules() {
+        val st = rules ?: return
+        if (rulesBusy) return
+        rules = RulesModel.reload(st)
+        rulesNote = null
+        if (st.fresh == null) loadRules()
+    }
+
+    /** «Сохранить»: только изменённые части с их версиями; onSaved — после ok (уход с экрана из «Сохранить изменения?»). */
+    fun saveRules(onSaved: (() -> Unit)? = null) {
+        val st = rules ?: return
+        if (!rulesEditable) return
+        val req = RulesModel.request(st) ?: return
+        runRules(Proto.OP_RULES_SET, onSaved) { pr, seq, ts ->
+            Proto.rulesSetData(pr.pcId, pr.phoneId, seq, ts, st.child, limits = req.limits, forbid = req.forbid)
+        }
+    }
+
+    private fun runRules(op: String, onOk: (() -> Unit)?, build: (Proto.Peer, Long, Long) -> ByteArray) {
+        val child = rules?.child ?: return
+        if (isBusy || peer == null) return
+        rulesBusy = true
+        rulesNote = null
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.IO) { sendCommand(op, build) }
+            rulesBusy = false
+            if (out.repair) needRepair = true
+            val reply = out.reply
+            reply?.report?.let { report = Proto.keepToday(it, report) }
+            // Правила ответа (ok и changed) — последние известные: хранятся для показа без связи.
+            reply?.rules?.takeIf { it.child == child }?.let { prefs.rules.save(it, if (reply.ts > 0) reply.ts else System.currentTimeMillis()) }
+            val cur = rules
+            if (cur != null && cur.child == child && reply != null) {
+                rules = RulesModel.onReply(cur, reply)
+                if (reply.ok && reply.rules != null) rulesFresh = true
+            }
+            rulesNote = RulesNote(out.problem == null, if (op == Proto.OP_RULES_SET) reply?.message.orEmpty() else "", out.problem)
+            if (out.problem == null && onOk != null) onOk()
         }
     }
 
@@ -728,6 +814,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genCodes = emptyList()
         decideBusy = null
         decideNote = null
+        rules = null
+        rulesBusy = false
+        rulesNote = null
+        rulesFresh = false
         recentStickers = prefs.recentStickers
     }
 

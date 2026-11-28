@@ -38,6 +38,9 @@ class Prefs(context: Context) {
 
     fun pushRecentSticker(id: String) = stickers.push(id)
 
+    /** Последние правила детей с компьютера (FR-48): без связи — только для чтения. */
+    val rules = RulesBook(kv)
+
     companion object {
         const val DEFAULT_URL = "https://pcblock.atlas404.ru"
         private const val URL = "url"
@@ -80,6 +83,7 @@ class Prefs(context: Context) {
             .remove(NoteBook.NOTES)
             .remove(PromoCache.KEY)
             .remove(StickerRecents.KEY)
+            .remove(RulesBook.KEY)
             .commit()
     }
 
@@ -112,6 +116,7 @@ class Prefs(context: Context) {
             .remove(NoteBook.NOTES)
             .remove(PromoCache.KEY)
             .remove(StickerRecents.KEY)
+            .remove(RulesBook.KEY)
             .commit()
     }
 }

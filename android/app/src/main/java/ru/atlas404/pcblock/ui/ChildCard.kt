@@ -53,6 +53,7 @@ class CardActions(
     val onStats: () -> Unit,
     val onClearForbidden: () -> Unit,
     val onEndBreak: () -> Unit,
+    val onRules: () -> Unit,
 )
 
 /** «За компьютером с 18:20» / «Не за компьютером с 17:05»; статистики нет — «Данные на HH:MM». */
@@ -207,6 +208,8 @@ fun ChildCard(
             LinkRow(AppIcons.Msg, stringResource(R.string.card_note), onClick = actions.onNote, enabled = !locked)
             // Статистика только читается: доступна и пока идёт команда.
             if (child.today != null) LinkRow(AppIcons.Chart, stringResource(R.string.btn_stats), onClick = actions.onStats)
+            // Компьютер 0.8.5 и новее (gamesLeftSec в отчёте); без связи экран открывается только для чтения (FR-48).
+            if (child.hasRules) LinkRow(AppIcons.Clock, stringResource(R.string.card_rules), onClick = actions.onRules)
         }
         // Кнопки во всю ширину (D-117, D-123): под ссылками, «Закончить перерыв» — под «Снять запрет».
         when (child.forbidView) {

@@ -734,6 +734,33 @@ object Proto {
         }
     }
 
+    /** Правила в JSON того же вида, что поле rules (хранение на телефоне, RulesBook). */
+    fun rulesJson(r: Rules): String {
+        val limits = JSONArray()
+        for (l in r.limits) {
+            limits.put(
+                JSONObject().put("weekday", l.weekday).put("totalMin", l.totalMin).put("unlimited", l.unlimited)
+                    .put("gamesMin", l.gamesMin).put("gamesUnlimited", l.gamesUnlimited)
+                    .put("videoMin", l.videoMin).put("videoUnlimited", l.videoUnlimited),
+            )
+        }
+        val forbid = JSONArray()
+        for (iv in r.forbid) forbid.put(JSONObject().put("weekday", iv.weekday).put("startMin", iv.startMin).put("endMin", iv.endMin))
+        return JSONObject().put("child", r.child).put("limitsVer", r.limitsVer).put("limits", limits)
+            .put("forbidVer", r.forbidVer).put("forbid", forbid).toString()
+    }
+
+    /** Правила из хранения; кривое — null. */
+    fun parseRulesJson(raw: String): Rules? {
+        val t = raw.trim()
+        if (!t.startsWith("{")) return null
+        return try {
+            parseRules(JSONObject(t))
+        } catch (e: JSONException) {
+            null
+        }
+    }
+
     /**
      * Поле rules (раздел 5е): не 7 дней по одному, кривой день или промежуток — null (правила не показываются
      * и не сохраняются частично: rulesSet шлёт список целиком, потерянный промежуток удалился бы). forbid null — [].
