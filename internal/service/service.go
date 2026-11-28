@@ -871,7 +871,19 @@ func (s *Service) cardOf(cs *childState) ipc.TodayCard {
 		PendingPrograms: s.pendingCount(),
 		PresenceNow:     presenceNow, PresenceText: presenceText,
 		GamesUsedS: gamesS, VideoUsedS: videoS,
+		GamesLeftS: categoryLeftS(st.GamesRemainingS, st.GamesUnlimited),
+		VideoLeftS: categoryLeftS(st.VideoRemainingS, st.VideoUnlimited),
 	}
+}
+
+// categoryLeftS — остаток игр или видео карточки «Сегодня» и отчёта телефону (D-121, П1-2): остаток
+// решения ядра (с доп. временем и промокодами, не меньше 0) — то же число, что экран и плашки
+// ребёнка; −1 — отдельного лимита нет. Своего «лимит − потрачено» нет (PL-92).
+func categoryLeftS(remainingS int, unlimited bool) int64 {
+	if unlimited {
+		return -1
+	}
+	return int64(max(remainingS, 0))
 }
 
 // dayGamesVideo — игры и видео за день ядра для карточки «Сегодня» и отчёта телефону (одна истина,
