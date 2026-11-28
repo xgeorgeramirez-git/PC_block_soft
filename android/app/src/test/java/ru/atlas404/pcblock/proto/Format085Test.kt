@@ -35,6 +35,10 @@ class Format085Test {
         assertEquals("Обнулить копилку Миши? Пропадут все 2 ч 30 мин", Strings["bank_clear_confirm"].format("Миши", lim(150)))
         assertEquals("45 мин", Strings["card_bank_min"].format(lim(45)))
         assertEquals("1 ч", Strings["bank_min"].format(lim(60)))
+        assertEquals(
+            "В копилке 2 ч 30 мин, всё пропадёт. Телефон спросит ещё раз, прежде чем обнулить.",
+            Strings["bank_clear_text"].format(lim(150)),
+        )
     }
 
     private val tpl by lazy {

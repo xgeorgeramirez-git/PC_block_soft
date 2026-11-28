@@ -105,14 +105,15 @@ fun ChildCard(
                 MutedText(presence(child, report.ts))
             }
             child.bankMin?.let { min ->
-                val desc = stringResource(R.string.card_bank_min_desc, min)
+                val bank = limitText(min.toLong())
+                val desc = stringResource(R.string.card_bank_min_desc, bank)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.clearAndSetSemantics { contentDescription = desc },
                 ) {
                     CoinIcon(20.dp)
-                    Text(stringResource(R.string.card_bank_min, min), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink, style = NumStyle)
+                    Text(stringResource(R.string.card_bank_min, bank), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink, style = NumStyle)
                 }
             }
         }

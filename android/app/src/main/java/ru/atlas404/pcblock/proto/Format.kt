@@ -24,6 +24,28 @@ object Format {
         }
     }
 
+    /**
+     * Лимит или копилка в целых минутах (ТЗ 8.0 п. 10, D-118, Ruling R-7): «45 мин», «1 ч», «2 ч 30 мин» —
+     * как core.FormatLimit (Go) и formatLimit (окно). Отрицательное — «0 мин». Шаблоны — strings.xml
+     * (dur_min, dur_h, dur_hm).
+     */
+    fun limit(minutes: Long, minTpl: String, hTpl: String, hmTpl: String): String {
+        val m = maxOf(0L, minutes)
+        return when {
+            m < 60 -> String.format(Locale.ROOT, minTpl, m)
+            m % 60 == 0L -> String.format(Locale.ROOT, hTpl, m / 60)
+            else -> String.format(Locale.ROOT, hmTpl, m / 60, m % 60)
+        }
+    }
+
+    /**
+     * Срок сообщения (протокол 1.6, раздел 5а, D-120): ближайшая местная полночь строго после nowMs
+     * (ровно в полночь — следующая). День перевода часов длиннее 24 ч, но не длиннее 25 ч: срок всегда
+     * в пределах ts + 26 ч, которые принимает компьютер.
+     */
+    fun endOfDay(nowMs: Long, zone: ZoneId): Long =
+        Instant.ofEpochMilli(nowMs).atZone(zone).toLocalDate().plusDays(1).atStartOfDay(zone).toInstant().toEpochMilli()
+
     /** Время в статистике: «1 ч 20 мин», «15 мин», «меньше минуты» (1…59 с), «0 мин» (ни секунды). */
     fun spent(seconds: Long, minTpl: String, hmTpl: String, lessTpl: String): String =
         if (seconds in 1..59) lessTpl else duration(seconds, minTpl, hmTpl)
@@ -54,6 +76,37 @@ object Format {
         data object Online : Link
         /** sinceMs = 0 — компьютер ещё ни разу не выходил на связь. */
         data class Offline(val sinceMs: Long) : Link
+    }
+
+    /**
+     * Что писать про компьютер (протокол, раздел 6, D-119): последний отчёт с power главнее связи —
+     * «Компьютер выключен в 21:05» / «Компьютер спит с 21:05» (powerMs, нет — время отчёта), пока не
+     * придёт отчёт без power; иначе «На связи» / «Не на связи с …» по ответу phone/status.
+     */
+    sealed interface PcState {
+        /** Команды можно слать: компьютер на связи и не уходил в сон и не выключался. */
+        val online: Boolean get() = false
+
+        data object Checking : PcState
+        data object Online : PcState {
+            override val online: Boolean get() = true
+        }
+        data class Offline(val sinceMs: Long) : PcState
+        data class Off(val atMs: Long) : PcState
+        data class Sleep(val atMs: Long) : PcState
+    }
+
+    fun pcState(link: Link?, report: Proto.Report?): PcState {
+        val power = report?.power
+        if (power != null) {
+            val at = if (report.powerMs > 0) report.powerMs else report.ts
+            return if (power == Proto.Power.OFF) PcState.Off(at) else PcState.Sleep(at)
+        }
+        return when (link) {
+            null -> PcState.Checking
+            Link.Online -> PcState.Online
+            is Link.Offline -> PcState.Offline(link.sinceMs)
+        }
     }
 
     fun link(serverNowMs: Long, pcLastSeenMs: Long): Link =

@@ -44,6 +44,10 @@ fun Problem.res(): Int = when (this) {
     Problem.PROMO_LEN -> R.string.err_promo_len
     Problem.PROMO_RANGE -> R.string.err_promo_range
     Problem.DECIDE_RANGE -> R.string.err_decide_range
+    Problem.RULES_CHANGED -> R.string.err_rules_changed
+    Problem.RULES_INVALID -> R.string.err_rules_invalid
+    Problem.PC_OLD_RULES -> R.string.err_pc_old_rules
+    Problem.NOTE_EXPIRED -> R.string.err_note_expired
 }
 
 /** «19:05» или «17.11 19:05» по местному времени телефона. */
@@ -88,6 +92,11 @@ fun showSecRes(sec: Int): Int = when (sec) {
     60 -> R.string.note_show_60
     else -> R.string.note_show_until
 }
+
+/** Лимит или копилка в целых минутах: «45 мин», «1 ч», «2 ч 30 мин» (ТЗ 8.0 п. 10, R-7). */
+@Composable
+fun limitText(minutes: Long): String =
+    Format.limit(minutes, stringResource(R.string.dur_min), stringResource(R.string.dur_h), stringResource(R.string.dur_hm))
 
 @Composable
 fun durationText(seconds: Long): String =
