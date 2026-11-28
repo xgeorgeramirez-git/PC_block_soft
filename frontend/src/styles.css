@@ -981,14 +981,36 @@ input[type="radio"]:disabled {
   background: var(--remain-red-bar);
 }
 
+/* «Без общего лимита» вместо крупного остатка (8.3.2 п. 3, D-121): крупно, но мельче числа (как на телефоне). */
+.cc-nototal {
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 800;
+  line-height: 1.15;
+  letter-spacing: -0.3px;
+}
+
+/* Строки игр и видео под остатком (8.3.2 п. 3): каждая своей строкой, как на телефоне. */
 .cc-limits {
   display: flex;
-  flex-wrap: wrap;
-  column-gap: 20px;
+  flex-direction: column;
   row-gap: 2px;
   color: var(--text-muted);
   font-size: 14px;
   font-weight: 500;
+}
+
+/* Общего лимита нет — строки игр и видео главные на карточке: крупнее и цветом основного текста. */
+.cc-limits.cat-lines--big {
+  row-gap: 4px;
+  color: var(--text);
+  font-size: 17px;
+}
+
+/* «Игры: время вышло» — красным (8.0 п. 3, D-121), хотя общее время ещё есть. */
+.cc-cat-over {
+  color: var(--remain-red);
+  font-weight: 700;
 }
 
 .cc-nolimits {

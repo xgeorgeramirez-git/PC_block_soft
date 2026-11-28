@@ -21,9 +21,9 @@ import PauseToggle from "../components/PauseToggle";
 import ServiceNotices from "../components/ServiceNotices";
 import UndoLine from "../components/UndoLine";
 import { CallError, errorText } from "../lib/errors";
-import { formatDateLong, formatEventTime, formatTimeOfDay, localOffsetMin, sameLocalDay } from "../lib/format";
+import { formatDateLong, formatEventTime, formatLimit, formatTimeOfDay, localOffsetMin, sameLocalDay } from "../lib/format";
 import { isViolation, startOfDayMs } from "../lib/journal";
-import { formatHM, keepUnits, limitLine, pendingLead, programsWaitText, remainMinutes, remainShare, remainTone } from "../lib/remain";
+import { categoryLine, formatHM, keepUnits, pendingLead, programsWaitText, remainMinutes, remainShare, remainTone } from "../lib/remain";
 import { canAddTime, hasTimeLimits, statusTone } from "../lib/status";
 import type { ChildStatus, JournalEntry, PausePreset, TodayCard } from "../types";
 
@@ -385,6 +385,12 @@ function forbidLine(s: ChildStatus): string {
   }
 }
 
+/** Подписи строк игр и видео (8.3.2 п. 3). */
+const GAMES_LABEL = "Игры";
+const VIDEO_LABEL = "Видео и соцсети";
+/** Вместо крупного остатка, когда общего лимита нет (8.3.2 п. 3, D-121). */
+const NO_TOTAL_LIMIT = "Без общего лимита";
+
 /** Статус словами в середине карточки: число и цвет уже говорят «можно» и «осталось мало». */
 const STATUS_BY_NUMBER = new Set(["ok", "low", "unlimited"]);
 
@@ -424,9 +430,10 @@ function ChildCard({
   const showStatusChip = presence !== "" && !STATUS_BY_NUMBER.has(s.status);
   const forbid = forbidLine(s);
   const canLift = !card.noForbiddenToday && (s.forbidState === "ahead" || s.forbidState === "active");
-  // Потрачено — из карточки службы (то же число, что отчёт телефону), не «лимит − остаток».
-  const games = limitLine("Игры", card.gamesUsedS, s.gamesLimitS, s.gamesUnlimited);
-  const video = limitLine("Видео и соцсети", card.videoUsedS, s.videoLimitS ?? 0, s.videoUnlimited ?? true);
+  // Остаток игр и видео — число службы (TodayCard.gamesLeftS, оно же в отчёте телефону), окно только
+  // форматирует (D-121, REVIEW.md п. 1); потрачено — тоже из карточки, не «лимит − остаток».
+  const games = categoryLine(GAMES_LABEL, card.gamesUsedS, s.gamesLimitS, card.gamesLeftS);
+  const video = categoryLine(VIDEO_LABEL, card.videoUsedS, s.videoLimitS ?? 0, card.videoLeftS);
   const share = remainShare(s.remainingS, s.limitS, s.unlimited);
   const paused = s.status === "paused";
 
@@ -457,7 +464,7 @@ function ChildCard({
         </p>
         <p className="cc-coin num">
           <Coin size={18} />
-          {`В копилке ${card.bonusBalance} мин`}
+          {`В копилке ${formatLimit(card.bonusBalance)}`}
         </p>
         {forbid ? (
           <p className="cc-forbid">
@@ -471,23 +478,33 @@ function ChildCard({
         {limited ? (
           <>
             <div className="cc-remain">
-              <span className={`remain-num remain-${tone} num`}>{s.unlimited ? "Без лимита" : formatHM(remainMinutes(s.remainingS))}</span>
-              {s.unlimited ? null : <span className="cc-of num">{`осталось из ${formatHM(Math.floor(s.limitS / 60))}`}</span>}
+              {s.unlimited ? (
+                <span className={`cc-nototal remain-${tone}`}>{NO_TOTAL_LIMIT}</span>
+              ) : (
+                <>
+                  <span className={`remain-num remain-${tone} num`}>{formatHM(remainMinutes(s.remainingS))}</span>
+                  <span className="cc-of num">{`осталось из ${formatHM(Math.floor(s.limitS / 60))}`}</span>
+                </>
+              )}
               {showStatusChip ? (
                 <span className={`status status-${statusTone(s.status)}`} data-status={s.status}>
                   {statusWord}
                 </span>
               ) : null}
             </div>
-            <div className="remain-bar" aria-hidden="true">
-              <div className={`remain-bar-fill remain-bar-${tone}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
-            </div>
-            {games || video ? (
-              <p className="cc-limits num">
-                {games ? <span>{games}</span> : null}
-                {video ? <span>{video}</span> : null}
-              </p>
-            ) : null}
+            {s.unlimited ? null : (
+              <div className="remain-bar" aria-hidden="true">
+                <div className={`remain-bar-fill remain-bar-${tone}`} style={{ width: `${Math.round(share * 1000) / 10}%` }} />
+              </div>
+            )}
+            {/* Без общего лимита строки игр и видео — главное на карточке: крупнее (8.3.2 п. 3). */}
+            <p className={s.unlimited ? "cc-limits cat-lines--big num" : "cc-limits num"}>
+              {[games, video].map((l) => (
+                <span key={l.text} className={l.over ? "cc-cat-over" : undefined}>
+                  {keepUnits(l.text)}
+                </span>
+              ))}
+            </p>
           </>
         ) : presence !== "" ? (
           // Учёта нет (администратор, правила не прочитаны): статус словами вместо числа (FR-15).
@@ -497,8 +514,8 @@ function ChildCard({
             </span>
           </p>
         ) : null}
-        {card.extraMin > 0 ? <p className="child-meta">{`Добавлено сегодня: ${card.extraMin} мин`}</p> : null}
-        {card.extraMin < 0 ? <p className="child-meta">{`Убрано сегодня: ${-card.extraMin} мин`}</p> : null}
+        {card.extraMin > 0 ? <p className="child-meta">{`Добавлено сегодня: ${formatLimit(card.extraMin)}`}</p> : null}
+        {card.extraMin < 0 ? <p className="child-meta">{`Убрано сегодня: ${formatLimit(-card.extraMin)}`}</p> : null}
         {s.lock !== "none" && s.until ? <p className="child-meta">{s.until}</p> : null}
       </div>
 

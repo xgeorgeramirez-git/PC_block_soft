@@ -329,13 +329,13 @@ export function spendChoices(balance: number): SpendChoice[] {
     return [];
   }
   const out: SpendChoice[] = SPEND_PRESETS.filter((m) => m < balance).map((m) => ({ minutes: m, label: `${m} мин` }));
-  out.push({ minutes: balance, label: `Всё: ${balance} мин` });
+  out.push({ minutes: balance, label: `Всё: ${formatLimit(balance)}` });
   return out;
 }
 
 /** Подтверждение перед списанием (FR-11): «Взять из копилки 30 мин? Останется 15 мин». */
 export function spendConfirmText(minutes: number, balance: number): string {
-  return `Взять из копилки ${minutes} мин? Останется ${Math.max(0, balance - minutes)} мин`;
+  return `Взять из копилки ${formatLimit(minutes)}? Останется ${formatLimit(Math.max(0, balance - minutes))}`;
 }
 
 /**

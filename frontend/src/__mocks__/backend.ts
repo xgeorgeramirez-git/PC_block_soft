@@ -670,6 +670,10 @@ function statusCore(child: MockChild, nowMs: number): ChildStatus {
 }
 
 function cardOf(child: MockChild, nowMs: number, pendingPrograms = 0): TodayCard {
+  // Остаток игр и видео — из того же расчёта, что статус (как служба: Status.GamesRemainingS, П1-2);
+  // −1 — отдельного лимита нет.
+  const games = gamesOf(child, nowMs);
+  const video = videoOf(child, nowMs);
   return {
     childId: child.childId,
     sid: child.sid,
@@ -686,6 +690,8 @@ function cardOf(child: MockChild, nowMs: number, pendingPrograms = 0): TodayCard
     presenceText: child.presenceText ?? "",
     gamesUsedS: child.gamesUsedS ?? 0,
     videoUsedS: child.videoUsedS ?? 0,
+    gamesLeftS: games.gamesUnlimited ? -1 : games.gamesRemainingS,
+    videoLeftS: video.videoUnlimited ? -1 : video.videoRemainingS,
   };
 }
 
@@ -1397,7 +1403,7 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
       const bonusId = `b-${state.nextExtraId++}`;
       state.bonusUndo.set(bonusId, { childId: child.childId, minutes: m, undoUntilMs: now + UNDO_WINDOW_MS });
       addEvent(now, child, "bonus_grant", `${child.name}: начислено +${m} мин: ${req.reason}`);
-      return okReply({ balanceAfter: child.bonusBalance, message: `Начислено ${m} ${minutesWord(m)}. Баланс ${child.bonusBalance} мин`, bonusId, undoUntilMs: now + UNDO_WINDOW_MS });
+      return okReply({ balanceAfter: child.bonusBalance, message: `Начислено ${m} ${minutesWord(m)}. Баланс ${formatLimit(after)}`, bonusId, undoUntilMs: now + UNDO_WINDOW_MS });
     },
 
     UndoBonus: (req, now) => {
@@ -1638,7 +1644,7 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
       child.bonusBalance = after;
       child.bonusLedger = [{ atMs: now, tzOffsetMin: localOffsetMin(new Date(now)), deltaMin: -take, reason: "Убавлено родителем", balanceAfter: after }, ...(child.bonusLedger ?? [])];
       addEvent(now, child, "bonus_reduce", `Копилка убавлена родителем на ${take} мин`);
-      return okReply({ balanceAfter: after, message: `Убавлено ${take} ${minutesWord(take)}. Баланс ${after} мин` });
+      return okReply({ balanceAfter: after, message: `Убавлено ${take} ${minutesWord(take)}. Баланс ${formatLimit(after)}` });
     },
 
     CreatePromo: (req, now) => {
@@ -1762,7 +1768,7 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
         return fail(`Из копилки можно взять с ${at}`, "minutes");
       }
       const cur = child.bonusBalance ?? 0;
-      if (m > cur) return fail(`В копилке ${cur} мин, столько взять нельзя`, "minutes");
+      if (m > cur) return fail(`В копилке ${formatLimit(cur)}, столько взять нельзя`, "minutes");
       const after = cur - m;
       child.bonusBalance = after;
       child.extraMin += m;
