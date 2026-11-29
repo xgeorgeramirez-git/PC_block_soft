@@ -79,8 +79,6 @@ Invoke-Scenario "S67" "Последний отчёт телефону: «Ком�
       Assert-That ($null -ne $ch) "Ребёнка $($script:ChildId) нет в последнем отчёте"
       Assert-That ([int64]$ch.leftSec -eq $script:LeftS) "Остаток в последнем отчёте $($ch.leftSec) с, у службы было $($script:LeftS) с (1 ч 10 мин)"
       Assert-That ([math]::Floor([int64]$ch.leftSec / 60) -eq 70) "Остаток в последнем отчёте $($ch.leftSec) с, ждали 1 ч 10 мин"
-      $h = Invoke-Phone @("status", "-human")
-      Write-Log "Телефон видит: код $($h.Code)"
     }
 
     Step "Сервер связи принимает соединения, но молчит: остановка службы не дольше обычной + 5,5 с" {

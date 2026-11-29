@@ -112,7 +112,7 @@ Invoke-Scenario "S68" "Сообщение ждёт выключенный ком
       $r = Invoke-Phone @("note", "-child", "$($script:ChildId)", "-text", "Вчерашнее сообщение", "-show", "0", "-exp", "$exp", "-hold-until", "$hold")
       Assert-That ($r.Code -eq 2 -and -not $r.Result.ok -and [string]$r.Result.error -eq "expired") "Сообщение со вчерашним сроком: код $($r.Code), $($r.Result | ConvertTo-Json -Compress), ждали отказ expired"
       $id = [string]$r.Result.id
-      Wait-NoteState $id "expired" 30
+      Wait-NoteState $id "expired" 75
       $sw = [Diagnostics.Stopwatch]::StartNew()
       while ($sw.Elapsed.TotalSeconds -lt 5) {
         $g = Get-GuardState

@@ -59,7 +59,6 @@ Invoke-Scenario "S72" "Остаток игр и видео: «Игры: врем
       Assert-That ([int64]$ch.gamesLeftSec -eq 0) "gamesLeftSec в отчёте $($ch.gamesLeftSec), ждали 0 («Игры: время вышло»)"
       Assert-That ([int64]$ch.videoLeftSec -eq 1800) "videoLeftSec в отчёте $($ch.videoLeftSec), ждали 1800"
       Assert-That ([int64]$ch.leftSec -eq [int64]$card.status.remainingS) "Общий остаток: в отчёте $($ch.leftSec) с, в окне $($card.status.remainingS) с (одно число)"
-      $h = Invoke-Phone @("status", "-human")
       Save-ParentWindow "s72-today" ""
     }
 
