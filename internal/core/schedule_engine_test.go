@@ -40,7 +40,7 @@ func itoa(n int) string {
 }
 
 // Ловит: блокировка по запретному интервалу не ставится, не та причина, или остаток
-// лимита мешает (R7, G6).
+// лимита мешает (R7, G6); строка использования читается как остаток (D-124).
 func TestEngineForbiddenInterval(t *testing.T) {
 	// Лимит 180 мин, интервал пн 21:00–07:00. Остаток в интервале не важен.
 	r := rulesMon(180)
@@ -51,8 +51,11 @@ func TestEngineForbiddenInterval(t *testing.T) {
 	if d.Lock != LockForbidden {
 		t.Fatalf("Lock = %v, want LockForbidden", d.Lock)
 	}
-	if d.Reason != "Сейчас нельзя пользоваться компьютером" {
-		t.Fatalf("Reason = %q", d.Reason)
+	if d.Reason != "Запретные часы" {
+		t.Fatalf("Reason = %q, want «Запретные часы» (D-124)", d.Reason)
+	}
+	if d.Used != "Использовано сегодня: 2 ч 10 мин из 3 ч" {
+		t.Fatalf("Used = %q, want «Использовано сегодня: 2 ч 10 мин из 3 ч» (D-124)", d.Used)
 	}
 	if !contains(d.Until, "07:00") {
 		t.Fatalf("Until = %q, want содержит 07:00", d.Until)
