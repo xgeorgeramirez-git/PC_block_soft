@@ -176,7 +176,8 @@ func TestPowerSuspendResume(t *testing.T) {
 }
 
 // Ловит (R-10, быстрый запуск Windows 11): «Завершение работы» приходит службе событием сна —
-// без вошедших пользователей телефон должен увидеть «выключен», а не «спит».
+// без вошедших пользователей телефон должен увидеть «выключен», а не «спит»; после включения
+// (событие выхода из сна) обычные отчёты не возвращаются — телефон весь день пишет «выключен».
 func TestPowerSuspendNoUsersIsOff(t *testing.T) {
 	r := newTestRelay(t)
 	h, tok := remoteHarness(t)
@@ -185,6 +186,14 @@ func TestPowerSuspendNoUsersIsOff(t *testing.T) {
 	if reps := powerReports(t, r, ph); len(reps) != 1 || reps[0].Power != remote.PowerOff {
 		t.Fatalf("отчёты с power: %+v; ждали «off» (никто не вошёл)", reps)
 	}
+	if h.remoteLink() == nil {
+		t.Fatal("связь выключена после сна без вошедших пользователей")
+	}
+	before := r.reportCount()
+	h.svc.OnPower(PowerResume, h.real.Now())
+	waitRemoteCond(t, "обычный отчёт после включения из быстрого запуска", 5*time.Second, func() bool {
+		return r.reportCount() > before && r.lastReport(t, ph).Power == ""
+	})
 }
 
 // Ловит (S67): тестовое событие TestPower не доходит до того же пути, что событие диспетчера служб,

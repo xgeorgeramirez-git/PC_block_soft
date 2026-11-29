@@ -125,9 +125,10 @@ func TestFinalReportNotSent(t *testing.T) {
 	}
 }
 
-// Ловит (П1-6): после последнего отчёта обычный отчёт (по расписанию или после изменения) стирает
-// на сервере power — телефон пишет «На связи» про спящий компьютер; Resume не возвращает обычные
-// отчёты после сна; после «выключен» Resume отчёты возвращает.
+// Ловит (П1-6, R-10): после последнего отчёта обычный отчёт (по расписанию или после изменения)
+// стирает на сервере power — телефон пишет «На связи» про спящий компьютер; Resume не возвращает
+// обычные отчёты ни после «спит», ни после «выключен» (сон без вошедших пользователей — быстрый
+// запуск Windows 11: связь не выключается, и без Resume телефон весь день видел бы «выключен»).
 func TestFinalReportSilencesWorker(t *testing.T) {
 	for _, power := range []string{PowerSleep, PowerOff} {
 		t.Run(power, func(t *testing.T) {
@@ -147,13 +148,6 @@ func TestFinalReportSilencesWorker(t *testing.T) {
 				t.Fatalf("на сервере отчёт без power: %+v", rep)
 			}
 			g.l.Resume()
-			if power == PowerOff {
-				time.Sleep(20 * g.tick)
-				if n := reportCount(g); n != 2 {
-					t.Fatal("после «выключен» Resume вернул обычные отчёты")
-				}
-				return
-			}
 			waitFor(t, "отчёт после выхода из сна", func() bool { return reportCount(g) == 3 })
 			if rep := lastReport(t, g, pcKey); rep.Power != "" || rep.PowerMs != 0 {
 				t.Fatalf("отчёт после сна с power: %+v", rep)
