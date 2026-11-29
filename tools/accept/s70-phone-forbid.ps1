@@ -84,8 +84,11 @@ Invoke-Scenario "S70" "Запретные часы с телефона: пт 21:
         Write-Log "Окно после объединения: $(Format-Ivs $ivs); записей «с телефона»: $(@(Find-Events 'запретные часы изменены с телефона').Count)"
         Assert-That (Test-OneFriday $ivs) "В окне после объединения: $(Format-Ivs $ivs), ждали один 5:21:00-07:00"
       }
-      $g2 = Get-GuardState
-      Assert-That ($g2.lockShown -and $g2.lockKind -eq "forbidden") "После объединения экран запретных часов снят: $(Format-GuardState $g2)"
+      # Сессия родителя в сеансе ребёнка прячет экран, пока она открыта (Use-Parent): после выхода страж
+      # показывает его снова со следующим опросом — ждём, а не берём снимок в ту же секунду.
+      [void](Wait-LockShown 10 "forbidden")
+      $st = Get-Status
+      Assert-That ($st.lock -eq "forbidden") "После объединения экран службы '$($st.lock)', ждали forbidden"
     }
 
     Step "«сб с 10:00 до 10:00»: отказ «Начало и конец совпадают», как у окна; ничего не изменено" {
