@@ -142,3 +142,32 @@ func TestExtraText(t *testing.T) {
 		t.Fatalf("ExtraText(15) = %q, want %q", got, want)
 	}
 }
+
+// Ловит (D-118, D-121, 8.3.2 п. 3, R-7): строка игр и видео карточки родителя расходится с окном и
+// телефоном (та же таблица — remain.test.ts categoryLine, Kotlin categoryLine): минуты вместо часов,
+// «время вышло» не красным, без отдельного лимита — пусто вместо сыгранного.
+func TestCategoryLine(t *testing.T) {
+	cases := []struct {
+		label         string
+		usedS, limitS int
+		leftS         int64
+		want          string
+		over          bool
+	}{
+		{LabelGames, 193 * 60, 0, -1, "Игры 3 ч 13 мин", false},
+		{LabelGames, 0, 0, -1, "Игры 0 мин", false},
+		{LabelGames, 3600, 3600, 0, "Игры: время вышло", true},
+		{LabelGames, 4200, 3600, 0, "Игры: время вышло", true},
+		{LabelGames, 2400, 3600, 1200, "Игры: осталось 20 мин из 1 ч", false},
+		{LabelGames, 600, 9000, 8400, "Игры: осталось 2 ч 20 мин из 2 ч 30 мин", false},
+		{LabelVideo, 0, 1800, 1800, "Видео и соцсети: осталось 30 мин из 30 мин", false},
+		{LabelVideo, 1800, 1800, 0, "Видео и соцсети: время вышло", true},
+		{LabelVideo, 300, 0, -1, "Видео и соцсети 5 мин", false},
+	}
+	for _, tc := range cases {
+		got, over := CategoryLine(tc.label, tc.usedS, tc.limitS, tc.leftS)
+		if got != tc.want || over != tc.over {
+			t.Errorf("CategoryLine(%q, %d, %d, %d) = %q %v, want %q %v", tc.label, tc.usedS, tc.limitS, tc.leftS, got, over, tc.want, tc.over)
+		}
+	}
+}

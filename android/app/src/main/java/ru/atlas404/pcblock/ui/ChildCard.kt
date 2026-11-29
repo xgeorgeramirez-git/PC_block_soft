@@ -13,7 +13,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
@@ -38,6 +37,7 @@ import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.atlas404.pcblock.R
+import ru.atlas404.pcblock.proto.Category
 import ru.atlas404.pcblock.proto.Format
 import ru.atlas404.pcblock.proto.PendingView
 import ru.atlas404.pcblock.proto.Proto
@@ -52,6 +52,8 @@ class CardActions(
     val onNote: () -> Unit,
     val onStats: () -> Unit,
     val onClearForbidden: () -> Unit,
+    val onEndBreak: () -> Unit,
+    val onRules: () -> Unit,
 )
 
 /** «За компьютером с 18:20» / «Не за компьютером с 17:05»; статистики нет — «Данные на HH:MM». */
@@ -105,20 +107,28 @@ fun ChildCard(
                 MutedText(presence(child, report.ts))
             }
             child.bankMin?.let { min ->
-                val desc = stringResource(R.string.card_bank_min_desc, min)
+                val bank = limitText(min.toLong())
+                val desc = stringResource(R.string.card_bank_min_desc, bank)
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     modifier = Modifier.clearAndSetSemantics { contentDescription = desc },
                 ) {
                     CoinIcon(20.dp)
-                    Text(stringResource(R.string.card_bank_min, min), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink, style = NumStyle)
+                    Text(stringResource(R.string.card_bank_min, bank), fontSize = 14.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink, style = NumStyle)
                 }
             }
         }
 
         // ---------- остаток ----------
         RemainBlock(child)
+        if (child.restButton) {
+            val until = child.activeRestUntilMs
+            MutedText(
+                if (until != null) stringResource(R.string.rest_until, clockText(until)) else stringResource(R.string.rest_now),
+                size = 14,
+            )
+        }
         if (child.blocked) MutedText(stringResource(R.string.child_blocked), size = 14)
         if (child.extraMin != 0) MutedText(stringResource(R.string.child_extra, durationText(child.extraMin * 60L)), size = 14)
         LimitsLine(child)
@@ -172,7 +182,7 @@ fun ChildCard(
                     enabled = true,
                     onClick = actions.onBank,
                     modifier = Modifier.weight(1f),
-                    fontSize = 13.sp,
+                    fontSize = 14.sp,
                     coin = true,
                 )
             } else {
@@ -198,17 +208,29 @@ fun ChildCard(
             LinkRow(AppIcons.Msg, stringResource(R.string.card_note), onClick = actions.onNote, enabled = !locked)
             // Статистика только читается: доступна и пока идёт команда.
             if (child.today != null) LinkRow(AppIcons.Chart, stringResource(R.string.btn_stats), onClick = actions.onStats)
-            when (child.forbidView) {
-                Proto.ForbidView.BUTTON -> LinkRow(
-                    AppIcons.Unlock,
-                    stringResource(R.string.btn_no_forbidden),
-                    onClick = actions.onClearForbidden,
-                    sub = child.activeForbidUntilMs?.let { stringResource(R.string.forbid_until, clockText(it)) },
-                    enabled = !locked,
-                )
-                Proto.ForbidView.CLEARED -> MutedText(stringResource(R.string.forbid_cleared), Modifier.padding(top = 8.dp), size = 14)
-                Proto.ForbidView.HIDDEN -> {}
-            }
+            // Компьютер 0.8.5 и новее (gamesLeftSec в отчёте); без связи экран открывается только для чтения (FR-48).
+            if (child.hasRules) LinkRow(AppIcons.Clock, stringResource(R.string.card_rules), onClick = actions.onRules)
+        }
+        // Кнопки во всю ширину (D-117, D-123): под ссылками, «Закончить перерыв» — под «Снять запрет».
+        when (child.forbidView) {
+            Proto.ForbidView.BUTTON -> WideAction(
+                AppIcons.Unlock,
+                stringResource(R.string.btn_no_forbidden),
+                sub = child.activeForbidUntilMs?.let { stringResource(R.string.forbid_until, clockText(it)) },
+                onClick = actions.onClearForbidden,
+                enabled = !locked,
+            )
+            Proto.ForbidView.CLEARED -> MutedText(stringResource(R.string.forbid_cleared), size = 14)
+            Proto.ForbidView.HIDDEN -> {}
+        }
+        if (child.restButton) {
+            WideAction(
+                AppIcons.Cup,
+                stringResource(R.string.btn_end_break),
+                sub = child.activeRestUntilMs?.let { stringResource(R.string.rest_until, clockText(it)) },
+                onClick = actions.onEndBreak,
+                enabled = !locked,
+            )
         }
 
         // Постоянная область итога команды: TalkBack зачитывает её сам.
@@ -221,14 +243,14 @@ fun ChildCard(
     }
 }
 
-/** «1:25» 40 sp цветом тона + «осталось из 2:00» и полоса 10 dp; без лимита — «Без лимита». */
+/** «1:25» 40 sp цветом тона + «осталось из 2:00» и полоса 10 dp; без общего лимита — «Без общего лимита» (D-121). */
 @Composable
 private fun RemainBlock(child: Proto.Child) {
     val tone = Remain.tone(child.leftSec)
     if (child.leftSec < 0) {
         Text(
-            stringResource(R.string.child_unlimited),
-            fontSize = 28.sp,
+            stringResource(R.string.child_no_total_limit),
+            fontSize = 26.sp,
             fontWeight = FontWeight.ExtraBold,
             color = Tok.remainText(tone, large = true),
         )
@@ -261,21 +283,44 @@ private fun RemainBlock(child: Proto.Child) {
     }
 }
 
-/** «Игры 40 из 60 мин», «Видео и соцсети 10 из 30 мин»; лимит −1 — «Игры 40 мин»; поля нет — строки нет. */
+/**
+ * Строки игр и видео (8.3.2 п. 3, D-121): «Игры: время вышло» красным, «Видео и соцсети: осталось 20 мин
+ * из 30 мин», без отдельного лимита — «Игры 3 ч 13 мин». Остаток — число компьютера (Child.gamesLeft);
+ * без общего лимита строки крупнее. Полей нет (компьютер старше 0.8.4) — строк нет.
+ */
 @Composable
 private fun LimitsLine(child: Proto.Child) {
+    val tpl = Category.Tpl(
+        used = stringResource(R.string.card_cat_used),
+        over = stringResource(R.string.card_cat_over),
+        left = stringResource(R.string.card_cat_left),
+        min = stringResource(R.string.dur_min),
+        h = stringResource(R.string.dur_h),
+        hm = stringResource(R.string.dur_hm),
+    )
     val games = child.gamesSec?.let { used ->
-        val lim = child.gamesLimSec ?: -1
-        if (lim < 0) stringResource(R.string.card_games, used / 60) else stringResource(R.string.card_games_of, used / 60, lim / 60)
+        child.gamesLeft?.let { left -> Category.line(stringResource(R.string.card_games_label), used, child.gamesLimSec ?: -1, left, tpl) }
     }
     val video = child.videoSec?.let { used ->
-        val lim = child.videoLimSec ?: -1
-        if (lim < 0) stringResource(R.string.card_video, used / 60) else stringResource(R.string.card_video_of, used / 60, lim / 60)
+        child.videoLeft?.let { left -> Category.line(stringResource(R.string.card_video_label), used, child.videoLimSec ?: -1, left, tpl) }
     }
-    if (games == null && video == null) return
-    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-        games?.let { Text(it, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Tok.Muted, style = NumStyle) }
-        video?.let { Text(it, fontSize = 13.sp, fontWeight = FontWeight.Medium, color = Tok.Muted, style = NumStyle) }
+    val lines = listOfNotNull(games, video)
+    if (lines.isEmpty()) return
+    val big = child.leftSec < 0
+    Column(verticalArrangement = Arrangement.spacedBy(if (big) 4.dp else 2.dp)) {
+        for (l in lines) {
+            Text(
+                l.text,
+                fontSize = if (big) 17.sp else 14.sp,
+                fontWeight = if (l.over) FontWeight.Bold else FontWeight.Medium,
+                color = when {
+                    l.over -> Tok.RemainRed
+                    big -> Tok.Ink
+                    else -> Tok.Muted
+                },
+                style = NumStyle,
+            )
+        }
     }
 }
 
@@ -308,26 +353,33 @@ private fun Chip(
                 role = Role.Button
             },
     ) {
+        // Подпись в одну строку при любом системном шрифте (D-116, FB-40): шрифт меньше по ширине,
+        // монета убирается, если с ней не помещается при 11 sp.
         Row(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.Center,
             modifier = Modifier.padding(PaddingValues(horizontal = 4.dp, vertical = 6.dp)),
         ) {
             if (coin) {
-                CoinIcon(16.dp)
-                Spacer(Modifier.width(4.dp))
+                AutoSizeIconText(
+                    label,
+                    fontSize,
+                    iconSize = 16.dp,
+                    gap = IconGap,
+                    icon = { CoinIcon(16.dp) },
+                    color = fg,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
+            } else {
+                AutoSizeText(
+                    label,
+                    fontSize,
+                    color = fg,
+                    textAlign = TextAlign.Center,
+                    align = Alignment.Center,
+                    modifier = Modifier.clearAndSetSemantics { },
+                )
             }
-            Text(
-                label,
-                fontSize = fontSize,
-                fontWeight = FontWeight.SemiBold,
-                color = fg,
-                textAlign = TextAlign.Center,
-                style = NumStyle,
-                maxLines = 2,
-                lineHeight = fontSize * 1.1f,
-                modifier = Modifier.clearAndSetSemantics { },
-            )
         }
     }
 }

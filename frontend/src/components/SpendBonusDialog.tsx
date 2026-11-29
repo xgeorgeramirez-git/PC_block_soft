@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { spendBonus } from "../api";
 import { childErrorText } from "../lib/errors";
+import { formatLimit } from "../lib/format";
 import { spendChoices, spendConfirmText } from "../lib/mytoday";
 import Dialog from "./Dialog";
 import Notice from "./Notice";
@@ -45,7 +46,7 @@ export default function SpendBonusDialog({ balance, onDone, onClose }: Props) {
   if (minutes === null) {
     return (
       <Dialog title="Взять из копилки" onClose={onClose} actions={cancel}>
-        <p className="panel-text">{`В копилке ${balance} мин. Сколько взять?`}</p>
+        <p className="panel-text">{`В копилке ${formatLimit(balance)}. Сколько взять?`}</p>
         <div className="action-row" role="group" aria-label="Сколько взять">
           {spendChoices(balance).map((c) => (
             <button key={c.minutes} type="button" className="btn" onClick={() => setMinutes(c.minutes)}>

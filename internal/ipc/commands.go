@@ -115,6 +115,7 @@ var AllCommands = []string{
 	CmdGeneratePromos, CmdClearPromoHistory, // M5 (FR-35, commands_m5.go)
 	CmdListStartup, CmdSetStartup, // M5b (FR-39, commands_m5b.go)
 	CmdGetRemote, CmdSetRemote, CmdRemotePairStart, CmdRemotePairCancel, CmdRemotePairConfirm, CmdRemoteUnpair, // M7 (FR-40, commands_m7.go)
+	CmdTestPower, // раунд 0.8.5: тестовое событие питания (S67, commands_0_8_5.go)
 }
 
 // Имена полей, к которым служба привязывает ошибку (Reply.Field, L-121).
@@ -392,9 +393,9 @@ type TodayCard struct {
 	BonusBalance     int         `json:"bonusBalance"`     // баланс копилки, мин (M2)
 	CanClearBlock    bool        `json:"canClearBlock"`    // есть блокировка за обход, кнопка «Снять блокировку»
 	NoForbiddenToday bool        `json:"noForbiddenToday"` // запретные часы сняты на сегодня (R24, D-51): показать «Вернуть»
-	GamesText        string      `json:"gamesText"`        // «Игры 40 мин из 1 ч» (8.3.2 п.3); «» — отдельного лимита игр нет
+	GamesText        string      `json:"gamesText"`        // «Игры: осталось 20 мин из 1 ч» / «Игры: время вышло» / «Игры 3 ч 13 мин» (core.CategoryLine, 8.3.2 п. 3)
 	PendingPrograms  int         `json:"pendingPrograms"`  // сколько программ ждут решения: ссылка «Ждут решения: N» (8.3.2 п.5)
-	VideoText        string      `json:"videoText"`        // «Видео 10 мин из 20 мин» (M4, R6); «» — отдельного лимита видео нет
+	VideoText        string      `json:"videoText"`        // то же для «Видео и соцсети» (R6, core.CategoryLine)
 	PresenceNow      bool        `json:"presenceNow"`      // ребёнок сейчас за компьютером (точка зелёная), 8.3.2
 	PresenceText     string      `json:"presenceText"`     // «За компьютером с 18:20» / «Не за компьютером с 17:05»; «» — неизвестно
 	// GamesUsedS, VideoUsedS — потрачено сегодня на игры и на видео и соцсети, с: то же число, что
@@ -402,6 +403,11 @@ type TodayCard struct {
 	// лимит ниже сыгранного) — строка «Игры 70 из 60 мин» окна и телефона одна.
 	GamesUsedS int `json:"gamesUsedS"`
 	VideoUsedS int `json:"videoUsedS"`
+	// GamesLeftS, VideoLeftS — сколько осталось на игры и на видео и соцсети сегодня, с (D-121):
+	// остаток ядра (с доп. временем и промокодами, не меньше 0); 0 — «время вышло», −1 — отдельного
+	// лимита нет. То же число, что gamesLeftSec/videoLeftSec отчёта телефону (протокол 1.6, раздел 6).
+	GamesLeftS int64 `json:"gamesLeftS"`
+	VideoLeftS int64 `json:"videoLeftS"`
 }
 
 // GetTodayReply — ответ GetToday. Notices — важные сообщения при входе, например

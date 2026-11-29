@@ -377,6 +377,14 @@ func (h remoteHost) Children(withToday bool) []remote.ChildReport {
 			ExtraMin: c.ExtraMin, Blocked: c.Status.Lock != "" && c.Status.Lock != ipc.LockNone,
 			BankMin: c.BonusBalance, GamesSec: int64(c.GamesUsedS), GamesLimSec: limitSec(c.Status.GamesLimitS, c.Status.GamesUnlimited),
 			VideoSec: int64(c.VideoUsedS), VideoLimSec: limitSec(c.Status.VideoLimitS, c.Status.VideoUnlimited),
+			// Остаток игр и видео — те же поля карточки окна (D-121, REVIEW.md п. 1).
+			GamesLeftSec: c.GamesLeftS, VideoLeftSec: c.VideoLeftS,
+		}
+		// Перерыв — по решению карточки (П1-12): «идёт», только когда экран ребёнка — перерыв
+		// (LockRest, тот же источник, что экран стража); запрет поверх перерыва — «нет».
+		rep.Rest = remote.RestNone
+		if c.Status.Lock == ipc.LockRest && c.Status.RestUntilMs > 0 {
+			rep.Rest, rep.RestUntilMs = remote.RestActive, c.Status.RestUntilMs
 		}
 		var until time.Time
 		rep.Forbid, until = s.forbidToday(s.children[id])

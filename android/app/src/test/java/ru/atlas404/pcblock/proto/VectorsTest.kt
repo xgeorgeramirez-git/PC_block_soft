@@ -213,4 +213,121 @@ class VectorsTest {
         val other = Vectors.s("cmdPromoListJson").toByteArray(Charsets.UTF_8)
         Proto.openCmdReply(Vectors.peer(), Vectors.signed("cmdrPromos"), other, lastShownTs = 0)
     }
+
+    // ---------- протокол 1.6: exp, endBreak, rulesGet, rulesSet, отчёт с power (разделы 5а, 5б, 5е, 6) ----------
+
+    /**
+     * Сообщение с exp (5а): подпись Go проверяется ключом телефона; exp — сразу после ts, как пишет телефон.
+     * В векторе Go нет sound (нет поля — звук 1), телефон шлёт sound всегда: байты совпадают до него.
+     */
+    @Test
+    fun goNoteExpVectorMatches() {
+        val goJson = Vectors.s("noteExpJson")
+        assertArrayEquals(goJson.toByteArray(Charsets.UTF_8), Crypto.open(Crypto.parsePublicB64(Vectors.s("phonePub")), Vectors.signed("noteExp")))
+        assertEquals(Vectors.s("noteExpHash"), Crypto.hashData(goJson.toByteArray(Charsets.UTF_8)))
+        val o = org.json.JSONObject(goJson)
+        val ours = String(
+            Proto.noteData(
+                o.getString("pc"), o.getString("phone"), o.getLong("seq"), o.getLong("ts"), o.getLong("child"),
+                o.getString("id"), o.getString("text"), o.getInt("showSec"), o.getString("sticker"), Proto.DEFAULT_SOUND,
+                exp = o.getLong("exp"),
+            ),
+            Charsets.UTF_8,
+        )
+        assertEquals(goJson, ours) // байты целиком: телефон пишет sound всегда, вектор Go тоже
+        // Срок — ближайшая полночь по Москве после ts (D-120).
+        assertEquals(o.getLong("exp"), Format.endOfDay(o.getLong("ts"), java.time.ZoneId.of("Europe/Moscow")))
+    }
+
+    @Test
+    fun rulesGetMatchesGo() {
+        sameAsGo("cmdRulesGet", Proto.rulesGetData(Vectors.PC, Vectors.PHONE, seq = 28, ts = 1763490014000, child = 3))
+    }
+
+    @Test
+    fun endBreakMatchesGo() {
+        sameAsGo("cmdEndBreak", Proto.endBreakData(Vectors.PC, Vectors.PHONE, seq = 30, ts = 1763490017000, child = 3))
+    }
+
+    /** rulesSet с обеими частями (5е): 7 дней по порядку, промежутки, версии — байт в байт с Go. */
+    @Test
+    fun rulesSetMatchesGo() {
+        val o = org.json.JSONObject(Vectors.s("cmdRulesSetJson"))
+        val la = o.getJSONArray("limits")
+        val limits = (0 until la.length()).map { i ->
+            val l = la.getJSONObject(i)
+            Proto.RuleLimit(
+                l.getInt("weekday"), l.getInt("totalMin"), l.getBoolean("unlimited"), l.getInt("gamesMin"),
+                l.getBoolean("gamesUnlimited"), l.getInt("videoMin"), l.getBoolean("videoUnlimited"),
+            )
+        }
+        val fa = o.getJSONArray("forbid")
+        val forbid = (0 until fa.length()).map { i ->
+            val f = fa.getJSONObject(i)
+            Proto.RuleInterval(f.getInt("weekday"), f.getInt("startMin"), f.getInt("endMin"))
+        }
+        sameAsGo(
+            "cmdRulesSet",
+            Proto.rulesSetData(
+                Vectors.PC, Vectors.PHONE, seq = 29, ts = 1763490015000, child = 3,
+                limits = Proto.RulesPart(o.getString("limitsVer"), limits),
+                forbid = Proto.RulesPart(o.getString("forbidVer"), forbid),
+            ),
+        )
+    }
+
+    /** Ответ на rulesSet (5е): rules и отчёт без today; отчёт несёт остаток игр и перерыв. */
+    @Test
+    fun goRulesReplyOpens() {
+        val cmd = Vectors.s("cmdRulesSetJson").toByteArray(Charsets.UTF_8)
+        val r = Proto.openCmdReply(Vectors.peer(), Vectors.signed("cmdrRules"), cmd, lastShownTs = 0)
+        assertTrue(r.ok)
+        assertEquals("Сохранено. Новые правила уже действуют", r.message)
+        val rules = r.rules!!
+        assertEquals(3L, rules.child)
+        assertEquals("Lw8mZK2c0yJ4m1vX9aQd1g", rules.limitsVer)
+        assertEquals("Fq2Hc7Yb0Rk5Xn3Ws8Ue4A", rules.forbidVer)
+        assertEquals(Proto.RuleLimit(6, 0, true, 180, false, 90, false), rules.limits[5])
+        assertEquals(listOf(Proto.RuleInterval(5, 1260, 420), Proto.RuleInterval(6, 780, 900)), rules.forbid)
+        val misha = r.report!!.children[0]
+        assertEquals(0L, misha.gamesLeft)
+        assertEquals(Proto.Rest.ACTIVE, misha.rest)
+        assertEquals(1763491200000, misha.activeRestUntilMs)
+        assertEquals(null, r.report!!.power)
+        assertEquals(1763490015500, r.ts)
+    }
+
+    /** invalid (5е): текст окна у поля end промежутка 1, lastSeq; без правил. */
+    @Test
+    fun goRulesInvalidReplyOpens() {
+        val cmd = Vectors.s("cmdRulesSetJson").toByteArray(Charsets.UTF_8)
+        val r = Proto.openCmdReply(Vectors.peer(), Vectors.signed("cmdrRulesInvalid"), cmd, lastShownTs = 0)
+        assertTrue(!r.ok)
+        assertEquals("invalid", r.error)
+        assertEquals("end", r.field)
+        assertEquals(1, r.forbidIdx)
+        assertEquals(28L, r.lastSeq)
+        assertEquals("Начало и конец совпадают", r.message)
+        assertEquals(null, r.rules)
+        assertEquals(Problem.RULES_INVALID, Problem.fromCmd(r.error, Proto.OP_RULES_SET))
+    }
+
+    /** Отчёт 1.6 (6): остаток игр и видео, −1 без лимита, перерыв, последний отчёт power:"off". */
+    @Test
+    fun goReportV16Opens() {
+        val rep = Proto.openReport(Vectors.peer(), Vectors.signed("reportV16"), lastShownTs = 0)
+        assertEquals(Proto.Power.OFF, rep.power)
+        assertEquals(1763490016000, rep.powerMs)
+        assertEquals(Format.PcState.Off(1763490016000), Format.pcState(Format.Link.Online, rep))
+        val (misha, kolya) = rep.children
+        assertEquals(0L, misha.gamesLeftSec)
+        assertEquals(1200L, misha.videoLeftSec)
+        assertTrue(misha.hasRules)
+        assertTrue(misha.restButton)
+        assertEquals(-1L, kolya.gamesLeftSec)
+        assertEquals(-1L, kolya.videoLeftSec)
+        assertEquals(Proto.Rest.NONE, kolya.rest)
+        assertTrue(!kolya.restButton)
+        assertEquals(11580L, kolya.gamesSec)
+    }
 }

@@ -21,8 +21,8 @@ func TestVideoInCardStatusAndMyToday(t *testing.T) {
 	if len(today.Children) != 2 {
 		t.Fatalf("карточек %d", len(today.Children))
 	}
-	if m, d := today.Children[0], today.Children[1]; m.VideoText != "Видео 10 мин из 20 мин" || d.VideoText != "" {
-		t.Errorf("карточки: Миша %q, Даша %q; want «Видео 10 мин из 20 мин» и пусто", m.VideoText, d.VideoText)
+	if m, d := today.Children[0], today.Children[1]; m.VideoText != "Видео и соцсети: осталось 10 мин из 20 мин" || d.VideoText != "Видео и соцсети 0 мин" {
+		t.Errorf("карточки: Миша %q, Даша %q; want «Видео и соцсети: осталось 10 мин из 20 мин» и «Видео и соцсети 0 мин»", m.VideoText, d.VideoText)
 	}
 	st := h.status()
 	if st.VideoRemainingS != 600 || st.VideoLimitS != 1200 || st.VideoUnlimited || st.Tooltip != "Осталось 1 ч 40 мин\nВидео: 10 мин" {

@@ -37,6 +37,23 @@ func TestSessionEventOf(t *testing.T) {
 	}
 }
 
+// Ловит (D-119): тип события питания переведён не в то событие — уход в сон не шлёт телефону
+// «спит», выход из сна (PBT_APMRESUMEAUTOMATIC приходит и без пользователя) не сбрасывает паузу
+// опроса; события батареи и питания от сети уходят службе как сон.
+func TestPowerEventOf(t *testing.T) {
+	cases := map[uint32]service.PowerEvent{4: service.PowerSuspend, 7: service.PowerResume, 0x12: service.PowerResume}
+	for code, want := range cases {
+		if got, ok := powerEventOf(code); !ok || got != want {
+			t.Errorf("код %#x: %v %v, ждали %v", code, got, ok, want)
+		}
+	}
+	for _, code := range []uint32{0, 0xa, 0x8, 0x9, 0x13, 0x8013} {
+		if _, ok := powerEventOf(code); ok {
+			t.Errorf("код %#x не должен давать событие", code)
+		}
+	}
+}
+
 // Ловит: отключённый сеанс (смена пользователя) пропадает из списка службы или выглядит
 // подключённым: тогда служба не знает, что ребёнок не за компьютером (FB-3, D-52). Сеансы без
 // пользователя (служебный, экран входа) в список не попадают.

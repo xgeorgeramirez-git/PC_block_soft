@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -45,6 +46,17 @@ type fakePC struct {
 	promos     []remote.PromoActive   // действующие промокоды (раздел 5г)
 	pending    []remote.PendingReport // ждущие решения (раздел 5д)
 	ops        []string               // применённые команды 1.5: op и разобранные поля
+	// Протокол 1.6.
+	offline   bool             // компьютер не на связи: сообщение с holdUntilMs — queued, иначе 504
+	holdUntil *int64           // holdUntilMs последнего phone/send
+	power     string           // последний отчёт перед выключением или сном
+	powerMs   int64            //
+	rest      string           // перерыв Миши (none/active)
+	restUntil int64            //
+	gamesLeft int64            // остаток игр и видео в отчёте
+	videoLeft int64            //
+	rules     remote.Rules     // правила Миши (5е)
+	rulesCmds []remote.Command // принятые rulesSet
 }
 
 func newFakePC(t *testing.T) *fakePC {
@@ -111,9 +123,10 @@ func (f *fakePC) signed(v any) json.RawMessage {
 
 func (f *fakePC) report() remote.Report {
 	return remote.Report{V: 1, T: remote.TypeReport, PC: "pc1", Phone: "ph1", TS: time.Now().UnixMilli(),
-		Children: []remote.ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: int64(1800 + f.extra*60), ExtraMin: f.extra, Forbid: f.forbid, ForbidUntilMs: f.forbidEnd, Today: f.today, BankMin: f.bank}},
-		Notes:    append([]remote.NoteReport(nil), f.notes...),
-		Pending:  append([]remote.PendingReport{}, f.pending...), PendingCount: len(f.pending)}
+		Children: []remote.ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: int64(1800 + f.extra*60), ExtraMin: f.extra, Forbid: f.forbid, ForbidUntilMs: f.forbidEnd,
+			Rest: f.rest, RestUntilMs: f.restUntil, Today: f.today, BankMin: f.bank, GamesLeftSec: f.gamesLeft, VideoLeftSec: f.videoLeft}},
+		Notes:   append([]remote.NoteReport(nil), f.notes...),
+		Pending: append([]remote.PendingReport{}, f.pending...), PendingCount: len(f.pending), Power: f.power, PowerMs: f.powerMs}
 }
 
 func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
@@ -122,12 +135,26 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var in struct {
-		Kind string          `json:"kind"`
-		Body json.RawMessage `json:"body"`
+		Kind        string          `json:"kind"`
+		Body        json.RawMessage `json:"body"`
+		HoldUntilMs *int64          `json:"holdUntilMs"`
 	}
 	json.NewDecoder(r.Body).Decode(&in)
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.holdUntil = in.HoldUntilMs
+	if f.offline && in.Kind == remote.KindNote {
+		var s remote.Signed
+		json.Unmarshal(in.Body, &s)
+		data, _ := unb64(s.Data)
+		f.noteData = string(data)
+		if in.HoldUntilMs != nil {
+			f.reply(w, 200, map[string]any{"queued": true})
+		} else {
+			f.reply(w, 504, map[string]any{"error": "pc_offline"})
+		}
+		return
+	}
 	switch in.Kind {
 	case remote.KindPair2:
 		var p remote.Pair2
@@ -154,10 +181,17 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 				f.extra += c.Delta
 			case remote.OpNoForbidden:
 				f.forbid, f.forbidEnd, msg = remote.ForbidCleared, 0, "Запрет на сегодня снят"
+			case remote.OpEndBreak:
+				msg = "Перерыва сейчас нет"
+				if f.rest == remote.RestActive {
+					f.rest, f.restUntil, msg = remote.RestNone, 0, "Перерыв закончен"
+				}
+			case remote.OpRulesGet, remote.OpRulesSet:
+				msg = f.applyRules(c, &res)
 			default:
 				msg = f.applyOp(c, &res)
 			}
-			if res.Error == "" && res.Promos == nil {
+			if res.Error == "" && res.Promos == nil && c.Op != remote.OpRulesGet {
 				rep := f.report()
 				res.Report = &rep
 			}
@@ -176,7 +210,10 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 		f.noteData = string(data)
 		res := remote.CmdResult{V: 1, T: remote.TypeNoteR, PC: "pc1", Phone: "ph1", Seq: n.Seq, Cmd: remote.HashData(data), TS: time.Now().UnixMilli()}
 		if code == "" {
-			f.lastSeq, f.note = n.Seq, n
+			if n.Exp == 0 { // сообщение 1.6 номер команд не трогает (R-2)
+				f.lastSeq = n.Seq
+			}
+			f.note = n
 			f.notes = append(f.notes, remote.NoteReport{ID: n.ID, Child: n.Child, State: remote.NoteQueued, AtMs: 1})
 			rep := f.report()
 			res.OK, res.Report = true, &rep
@@ -188,6 +225,44 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 	default:
 		f.reply(w, 400, map[string]any{"error": "bad_request"})
 	}
+}
+
+// applyRules — rulesGet/rulesSet фейка компьютера (под f.mu): как служба — invalid с полем окна,
+// changed при чужой версии, иначе запись и новые версии.
+func (f *fakePC) applyRules(c remote.Command, res *remote.CmdResult) string {
+	if c.Op == remote.OpRulesGet {
+		r := f.rules
+		res.Rules = &r
+		return ""
+	}
+	f.rulesCmds = append(f.rulesCmds, c)
+	for i, l := range c.Limits {
+		if l.TotalMin > 1440 {
+			res.Error, res.Field = remote.ErrCodeInvalid, fmt.Sprintf("limits.%d", i)
+			return "Не больше 24 ч"
+		}
+	}
+	for i, iv := range c.Forbid {
+		if iv.StartMin == iv.EndMin {
+			idx := i
+			res.Error, res.Field, res.ForbidIdx = remote.ErrCodeInvalid, "end", &idx
+			return "Начало и конец совпадают"
+		}
+	}
+	if c.HasLimits && c.LimitsVer != f.rules.LimitsVer || c.HasForbid && c.ForbidVer != f.rules.ForbidVer {
+		r := f.rules
+		res.Error, res.Rules = remote.ErrCodeChanged, &r
+		return ""
+	}
+	if c.HasLimits {
+		f.rules.Limits, f.rules.LimitsVer = c.Limits, f.rules.LimitsVer+"+"
+	}
+	if c.HasForbid {
+		f.rules.Forbid, f.rules.ForbidVer = c.Forbid, f.rules.ForbidVer+"+"
+	}
+	r := f.rules
+	res.Rules = &r
+	return "Сохранено. Новые правила уже действуют"
 }
 
 // applyOp — команды 1.5 фейка компьютера (под f.mu): копилка, промокоды (ответ со списком), решение.
@@ -536,6 +611,11 @@ func TestOpCommandVectors(t *testing.T) {
 		{"decide", "cmdDecideJson", 26, 1763490011000, opArgs{key: key, cat: "games"}},
 		{"forbid-off", "cmdNoForbiddenJson", 19, 1763490004000, opArgs{child: 3}},
 		{"cmd", "cmdJson", 17, 1763490000000, opArgs{child: 3, delta: 15}},
+		// Протокол 1.6 (5б, 5е): правила вектора — 7 дней (будни 2 ч, игры 1 ч, видео без лимита;
+		// выходные без общего, игры 3 ч, видео 1 ч 30 мин) и два промежутка.
+		{"rules-get", "cmdRulesGetJson", 28, 1763490014000, opArgs{child: 3}},
+		{"rules-set", "cmdRulesSetJson", 29, 1763490015000, vectorRulesSet()},
+		{"end-break", "cmdEndBreakJson", 30, 1763490017000, opArgs{child: 3}},
 	}
 	for _, c := range cases {
 		cmd, err := opCommand(c.sub, "pc-vector", "phone-vector", c.seq, c.ts, c.op)
@@ -564,6 +644,20 @@ func TestOpCommandVectors(t *testing.T) {
 	if _, err := opCommand("decide", "pc", "ph", 1, 1, opArgs{cat: "games"}); err == nil {
 		t.Error("decide без -key принят")
 	}
+}
+
+// vectorRulesSet — части rulesSet вектора cmdRulesSetJson (testdata/remote/vectors.json).
+func vectorRulesSet() opArgs {
+	op := opArgs{child: 3, hasLimits: true, hasForbid: true, limitsVer: "Lw8mZK2c0yJ4m1vX9aQd1g", forbidVer: "Fq2Hc7Yb0Rk5Xn3Ws8Ue4A",
+		forbid: []remote.RuleInterval{{Weekday: 5, StartMin: 1260, EndMin: 420}, {Weekday: 6, StartMin: 780, EndMin: 900}}}
+	for d := 1; d <= 7; d++ {
+		l := remote.RuleLimit{Weekday: d, TotalMin: 120, GamesMin: 60, VideoUnlimited: true}
+		if d >= 6 {
+			l = remote.RuleLimit{Weekday: d, Unlimited: true, GamesMin: 180, VideoMin: 90}
+		}
+		op.limits = append(op.limits, l)
+	}
+	return op
 }
 
 // Ловит: подкоманды 1.5 не доходят до компьютера, вывод без promos, codes, bankMin и отчёта;
@@ -629,5 +723,285 @@ func TestPhoneBankPromoDecide(t *testing.T) {
 		"promoDelete:0:NOSUCH:0:0:0::: decide:0::0:0:0::" + key + ":games decide:0::0:0:0::" + key + ":games"
 	if ops != want {
 		t.Fatalf("применены:\n%s\nждали\n%s", ops, want)
+	}
+}
+
+// runLines — запуск подкоманды с выводом в несколько строк: код выхода, строки, последняя — JSON.
+func runLines(t *testing.T, args ...string) (int, []string, map[string]any) {
+	t.Helper()
+	var buf bytes.Buffer
+	a := &app{out: &buf, http: &http.Client{Timeout: 10 * time.Second}, now: time.Now}
+	code := a.run(args)
+	lines := strings.Split(strings.TrimRight(buf.String(), "\n"), "\n")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(lines[len(lines)-1]), &out); err != nil {
+		t.Fatalf("%v: последняя строка не JSON: %q", args, buf.String())
+	}
+	return code, lines[:len(lines)-1], out
+}
+
+// pairedPhone — тестовый телефон привязан к фейку компьютера.
+func pairedPhone(t *testing.T, f *fakePC) string {
+	t.Helper()
+	state := filepath.Join(t.TempDir(), "phone.json")
+	if code, out := runJSON(t, "pair", "-state", state, "-url", f.srv.URL, "-code", "123456"); code != 0 {
+		t.Fatalf("pair: %v", out)
+	}
+	runJSON(t, "confirm", "-state", state)
+	return state
+}
+
+// Ловит (D-120, П1-3): exp — полночь по UTC или по часам компьютера вместо местной; полночь в
+// 00:00 ровно — та же секунда (сообщение истекло бы сразу); holdUntilMs не равен exp; -exp в
+// прошлом без -ts даёт ts позже exp (компьютер ответил бы range вместо expired); -no-exp шлёт exp.
+func TestNoteTimes(t *testing.T) {
+	msk := time.FixedZone("MSK", 3*3600)
+	ny := time.FixedZone("EST", -5*3600)
+	at := func(loc *time.Location, y int, mo time.Month, d, h, m int) int64 {
+		return time.Date(y, mo, d, h, m, 0, 0, loc).UnixMilli()
+	}
+	now := time.UnixMilli(at(msk, 2026, 11, 28, 18, 0))
+	cases := []struct {
+		name          string
+		f             noteFlags
+		loc           *time.Location
+		ts, exp, hold int64
+	}{
+		{"по умолчанию: до местной полуночи", noteFlags{hold: true}, msk, now.UnixMilli(), at(msk, 2026, 11, 29, 0, 0), at(msk, 2026, 11, 29, 0, 0)},
+		{"другой пояс — своя полночь", noteFlags{hold: true}, ny, now.UnixMilli(), at(ny, 2026, 11, 28, 0, 0) + 24*3600000, at(ny, 2026, 11, 29, 0, 0)},
+		{"ts ровно в полночь — следующая", noteFlags{hold: true, ts: at(msk, 2026, 11, 29, 0, 0)}, msk, at(msk, 2026, 11, 29, 0, 0), at(msk, 2026, 11, 30, 0, 0), at(msk, 2026, 11, 30, 0, 0)},
+		{"без -hold", noteFlags{}, msk, now.UnixMilli(), at(msk, 2026, 11, 29, 0, 0), 0},
+		{"-exp вчера, -hold-until завтра", noteFlags{hold: true, exp: at(msk, 2026, 11, 28, 0, 0), holdUntil: at(msk, 2026, 11, 29, 12, 0)}, msk,
+			at(msk, 2026, 11, 27, 23, 0), at(msk, 2026, 11, 28, 0, 0), at(msk, 2026, 11, 29, 12, 0)},
+		{"-exp вчера и свой -ts", noteFlags{hold: true, exp: at(msk, 2026, 11, 28, 0, 0), ts: at(msk, 2026, 11, 27, 10, 0)}, msk,
+			at(msk, 2026, 11, 27, 10, 0), at(msk, 2026, 11, 28, 0, 0), at(msk, 2026, 11, 28, 0, 0)},
+		{"-exp впереди — ts сейчас", noteFlags{hold: true, exp: at(msk, 2026, 11, 28, 22, 0)}, msk, now.UnixMilli(), at(msk, 2026, 11, 28, 22, 0), at(msk, 2026, 11, 28, 22, 0)},
+		{"-no-exp", noteFlags{hold: true, noExp: true}, msk, now.UnixMilli(), 0, 0},
+		{"-no-exp и -hold-until", noteFlags{hold: true, noExp: true, holdUntil: 5}, msk, now.UnixMilli(), 0, 5},
+	}
+	for _, c := range cases {
+		ts, exp, hold := noteTimes(c.f, now, c.loc)
+		if ts != c.ts || exp != c.exp || hold != c.hold {
+			t.Errorf("%s: ts=%d exp=%d hold=%d, нужно %d %d %d", c.name, ts, exp, hold, c.ts, c.exp, c.hold)
+		}
+	}
+}
+
+// Ловит (D-120, R-2, П1-4): сообщение уходит без exp или exp не сразу после ts (байты не как у
+// телефона); holdUntilMs не уходит; ответ сервера «ждёт» — ошибка вместо queued с кодом 0; -no-exp
+// у старого сервера не даёт pc_offline; -seq меняет счётчик телефона; сообщение 1.6 тратит номер.
+func TestPhoneNoteHold(t *testing.T) {
+	f := newFakePC(t)
+	state := pairedPhone(t, f)
+	last := func() (string, *int64) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.noteData, f.holdUntil
+	}
+	runJSON(t, "cmd", "-state", state, "-child", "3", "-delta", "1") // seq 1
+	code, out := runJSON(t, "note", "-state", state, "-child", "3", "-text", "Иди ужинать")
+	exp, _ := out["exp"].(float64)
+	ts, _ := out["ts"].(float64)
+	if code != 0 || out["ok"] != true || out["seq"] != float64(2) || exp <= ts || exp > ts+26*3600000 {
+		t.Fatalf("note: %d %v", code, out)
+	}
+	data, hold := last()
+	if want := fmt.Sprintf(`"ts":%d,"exp":%d,"child":3,`, int64(ts), int64(exp)); !strings.Contains(data, want) || hold == nil || *hold != int64(exp) {
+		t.Fatalf("note: %s, holdUntilMs %v, нужно %s", data, hold, want)
+	}
+	// Компьютер не на связи: сервер держит сообщение.
+	f.mu.Lock()
+	f.offline = true
+	f.mu.Unlock()
+	code, out = runJSON(t, "note", "-state", state, "-child", "3", "-text", "Иди ужинать")
+	if code != 0 || out["queued"] != true || out["ok"] != false || out["id"] == "" {
+		t.Fatalf("note без связи: %d %v", code, out)
+	}
+	code, out = runJSON(t, "note", "-state", state, "-child", "3", "-text", "Иди", "-no-exp")
+	if data, hold := last(); code != 1 || out["error"] != "pc_offline" || strings.Contains(data, `"exp"`) || hold != nil {
+		t.Fatalf("note 1.5 без связи: %d %v %s %v", code, out, data, hold)
+	}
+	f.mu.Lock()
+	f.offline = false
+	f.mu.Unlock()
+	// -seq: свой номер, счётчик телефона не меняется (шаг R-2 приёмки S68).
+	code, out = runJSON(t, "note", "-state", state, "-child", "3", "-text", "Иди", "-seq", "1")
+	if data, _ := last(); code != 0 || out["ok"] != true || out["seq"] != float64(1) || !strings.Contains(data, `"seq":1,`) {
+		t.Fatalf("note -seq 1: %d %v", code, out)
+	}
+	// Счётчик: 1 cmd + 4 note без -seq (последнее 1.5 не ушло, но номер записан до отправки) = 5.
+	if code, out := runJSON(t, "cmd", "-state", state, "-child", "3", "-delta", "1"); code != 0 || out["seq"] != float64(5) {
+		t.Fatalf("команда после сообщений: %d %v", code, out)
+	}
+	// -exp в прошлом без -ts: ts за час до exp, компьютер принимает (истечение решает служба, R-3).
+	past := time.Now().Add(-3 * time.Hour).UnixMilli()
+	code, out = runJSON(t, "note", "-state", state, "-child", "3", "-text", "Вчера", "-exp", strconv.FormatInt(past, 10), "-hold-until", strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10))
+	if data, _ := last(); code != 0 || out["ts"] != float64(past-3600000) || !strings.Contains(data, fmt.Sprintf(`"exp":%d,`, past)) {
+		t.Fatalf("note -exp в прошлом: %d %v %s", code, out, data)
+	}
+}
+
+// Ловит: правки -limit и промежутков разбираются не в те поля, «unlimited» не ставит флаг, число
+// не снимает его, неверный вид уходит на компьютер вместо ошибки вызова.
+func TestRulesFlags(t *testing.T) {
+	base := func() []remote.RuleLimit {
+		return []remote.RuleLimit{{Weekday: 1, TotalMin: 60, GamesUnlimited: true}, {Weekday: 2, TotalMin: 60}}
+	}
+	ls := base()
+	for _, spec := range []string{"1:total=90", "1:games=45,video=unlimited", "2:total=unlimited"} {
+		if err := applyLimit(ls, spec); err != nil {
+			t.Fatalf("%s: %v", spec, err)
+		}
+	}
+	want := []remote.RuleLimit{{Weekday: 1, TotalMin: 90, GamesMin: 45, VideoUnlimited: true}, {Weekday: 2, TotalMin: 60, Unlimited: true}}
+	if fmt.Sprint(ls) != fmt.Sprint(want) {
+		t.Fatalf("лимиты %+v, нужно %+v", ls, want)
+	}
+	for _, bad := range []string{"1", "8:total=1", "1:total", "1:sum=5", "1:total=час", "x:total=1"} {
+		if err := applyLimit(base(), bad); err == nil {
+			t.Errorf("-limit %q принят", bad)
+		}
+	}
+	ivs := map[string]remote.RuleInterval{
+		"5:21:00-07:00": {Weekday: 5, StartMin: 1260, EndMin: 420},
+		"1:10:00-10:00": {Weekday: 1, StartMin: 600, EndMin: 600},
+		"7:00:00-23:59": {Weekday: 7, StartMin: 0, EndMin: 1439},
+	}
+	for spec, w := range ivs {
+		if iv, err := parseInterval(spec); err != nil || iv != w {
+			t.Errorf("%s: %+v %v", spec, iv, err)
+		}
+	}
+	for _, bad := range []string{"5:21:00", "5-21:00-07:00", "5:21:0-07:00", "5:21:60-07:00", "x:21:00-07:00"} {
+		if _, err := parseInterval(bad); err == nil {
+			t.Errorf("промежуток %q принят", bad)
+		}
+	}
+	if got := rulesText(remote.Rules{LimitsVer: "L", ForbidVer: "F",
+		Limits: []remote.RuleLimit{{Weekday: 1, TotalMin: 90, GamesUnlimited: true, VideoMin: 30}},
+		Forbid: []remote.RuleInterval{{Weekday: 5, StartMin: 1260, EndMin: 420}}}); strings.Join(got, "|") != "limitsVer=L forbidVer=F|пн общее=1:30 игры=без лимита видео=0:30|пт 21:00-07:00" {
+		t.Fatalf("правила для человека: %q", got)
+	}
+}
+
+// Ловит (FR-48, 5е): rules-set шлёт не изменённую часть или без версии, теряет правки при чтении
+// сохранённых правил, rules-get не сохраняет ответ; invalid печатается без поля и номера; отказ
+// компьютера даёт код выхода 2 (план: 0 при любом ответе); rules-set без rules-get уходит на компьютер.
+func TestPhoneRules(t *testing.T) {
+	f := newFakePC(t)
+	f.rules = remote.Rules{Child: 3, LimitsVer: "L1", ForbidVer: "F1", Forbid: []remote.RuleInterval{{Weekday: 5, StartMin: 1260, EndMin: 420}}}
+	for d := 1; d <= 7; d++ {
+		f.rules.Limits = append(f.rules.Limits, remote.RuleLimit{Weekday: d, TotalMin: 120, GamesUnlimited: true, VideoMin: 30})
+	}
+	state := pairedPhone(t, f)
+	if code, _, out := runLines(t, "rules-set", "-state", state, "-child", "3", "-limit", "1:total=90"); code != 1 || out["error"] != errNoState {
+		t.Fatalf("rules-set до rules-get: %d %v", code, out)
+	}
+	code, lines, out := runLines(t, "rules-get", "-state", state, "-child", "3")
+	text := strings.Join(lines, "\n")
+	if code != 0 || out["ok"] != true || !strings.Contains(text, "limitsVer=L1 forbidVer=F1") || !strings.Contains(text, "пн общее=2:00 игры=без лимита видео=0:30") ||
+		!strings.Contains(text, "пт 21:00-07:00") || out["report"] != nil {
+		t.Fatalf("rules-get: %d\n%s\n%v", code, text, out)
+	}
+	if _, err := os.Stat(filepath.Join(filepath.Dir(state), "rules.3.json")); err != nil {
+		t.Fatalf("ответ rules-get не сохранён: %v", err)
+	}
+	sets := func() []remote.Command {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return append([]remote.Command(nil), f.rulesCmds...)
+	}
+	code, lines, out = runLines(t, "rules-set", "-state", state, "-child", "3", "-limit", "1:total=90")
+	if c := sets(); code != 0 || out["ok"] != true || lines[0] != "ok: Сохранено. Новые правила уже действуют" || out["report"] == nil ||
+		len(c) != 1 || !c[0].HasLimits || c[0].HasForbid || c[0].LimitsVer != "L1" || c[0].Limits[0].TotalMin != 90 || c[0].Limits[1].TotalMin != 120 {
+		t.Fatalf("rules-set лимиты: %d %q %v", code, lines, out)
+	}
+	if !strings.Contains(strings.Join(lines, "\n"), "пн общее=1:30") {
+		t.Fatalf("новые правила не напечатаны: %q", lines)
+	}
+	// Ответ ok сохранён: следующая правка — с новой версией и с прежней правкой пн.
+	code, lines, _ = runLines(t, "rules-set", "-state", state, "-child", "3", "-forbid-add", "6:22:00-08:00", "-forbid-del", "5:21:00-07:00")
+	if c := sets(); code != 0 || lines[0] != "ok: Сохранено. Новые правила уже действуют" || len(c) != 2 || c[1].HasLimits || !c[1].HasForbid || c[1].ForbidVer != "F1" ||
+		len(c[1].Forbid) != 1 || c[1].Forbid[0] != (remote.RuleInterval{Weekday: 6, StartMin: 1320, EndMin: 480}) {
+		t.Fatalf("rules-set промежутки: %d %q %+v", code, lines, c)
+	}
+	code, lines, out = runLines(t, "rules-set", "-state", state, "-child", "3", "-limit", "2:total=1500")
+	if code != 0 || out["ok"] != false || lines[0] != "error: invalid limits.1 Не больше 24 ч" {
+		t.Fatalf("rules-set 25 ч: %d %q %v", code, lines, out)
+	}
+	code, lines, _ = runLines(t, "rules-set", "-state", state, "-child", "3", "-forbid-add", "1:10:00-10:00")
+	if code != 0 || lines[0] != "error: invalid end forbidIdx=1 Начало и конец совпадают" {
+		t.Fatalf("rules-set 10:00-10:00: %d %q", code, lines)
+	}
+	// Правила поменяли на компьютере: changed со свежими правилами.
+	f.mu.Lock()
+	f.rules.LimitsVer = "L9"
+	f.mu.Unlock()
+	code, lines, out = runLines(t, "rules-set", "-state", state, "-child", "3", "-only", "limits")
+	if c := sets(); code != 0 || lines[0] != "error: changed" || out["rules"] == nil || !c[len(c)-1].HasLimits || c[len(c)-1].HasForbid {
+		t.Fatalf("rules-set changed: %d %q %v", code, lines, out)
+	}
+	if code, _, out := runLines(t, "rules-set", "-state", state, "-child", "3", "-only", "limits"); code != 0 || out["ok"] != true {
+		t.Fatalf("после changed свежие правила не сохранены: %v", out)
+	}
+	// Без правок и без -only — обе части.
+	if code, _, _ := runLines(t, "rules-set", "-state", state, "-child", "3"); code != 0 {
+		t.Fatal("rules-set без правок")
+	}
+	if c := sets(); !c[len(c)-1].HasLimits || !c[len(c)-1].HasForbid {
+		t.Fatalf("rules-set без правок: %+v", c[len(c)-1])
+	}
+	for _, bad := range [][]string{{"-limit", "9:total=1"}, {"-forbid-del", "1:01:00-02:00"}, {"-only", "all"}} {
+		args := append([]string{"rules-set", "-state", state, "-child", "3"}, bad...)
+		if code, out := runJSON(t, args...); code != 1 || out["error"] != errUsage {
+			t.Errorf("%v: %d %v", bad, code, out)
+		}
+	}
+}
+
+// Ловит (D-119, D-121, D-123): status теряет power и время по местным часам, не показывает остаток
+// игр и видео и перерыв; end-break уходит без op или не печатает ответ; подделка тратит номер.
+func TestPhoneStatusPowerAndEndBreak(t *testing.T) {
+	f := newFakePC(t)
+	restEnd := time.Date(2026, 11, 28, 16, 20, 0, 0, time.Local).UnixMilli()
+	pwr := time.Date(2026, 11, 28, 21, 5, 0, 0, time.Local).UnixMilli()
+	f.power, f.powerMs, f.rest, f.restUntil, f.gamesLeft, f.videoLeft = remote.PowerOff, pwr, remote.RestActive, restEnd, 1200, -1
+	state := pairedPhone(t, f)
+	code, out := runJSON(t, "status", "-state", state)
+	ch, _ := out["children"].([]any)
+	if code != 0 || out["power"] != "off" || out["powerAt"] != "21:05" || len(ch) != 1 || ch[0].(map[string]any)["gamesLeftSec"] != float64(1200) ||
+		ch[0].(map[string]any)["rest"] != "active" {
+		t.Fatalf("status: %d %v", code, out)
+	}
+	var buf bytes.Buffer
+	a := &app{out: &buf, http: &http.Client{Timeout: 10 * time.Second}, now: time.Now}
+	if a.run([]string{"status", "-state", state, "-human"}) != 0 {
+		t.Fatalf("status -human: %s", buf.String())
+	}
+	for _, want := range []string{"power: off 21:05", "games-left=1200 video-left=-1 rest=active rest-until=16:20"} {
+		if !strings.Contains(buf.String(), want) {
+			t.Errorf("status -human без %q:\n%s", want, buf.String())
+		}
+	}
+	f.mu.Lock()
+	f.power, f.powerMs = "", 0
+	f.mu.Unlock()
+	if _, out := runJSON(t, "status", "-state", state); out["power"] != nil || out["powerAt"] != nil {
+		t.Fatalf("обычный отчёт с power: %v", out)
+	}
+
+	code, lines, out := runLines(t, "forge-end-break", "-state", state, "-child", "3")
+	if code != 2 || len(lines) != 1 || lines[0] != "error: bad_sig" {
+		t.Fatalf("forge-end-break: %d %q %v", code, lines, out)
+	}
+	code, lines, out = runLines(t, "end-break", "-state", state, "-child", "3")
+	if code != 0 || lines[0] != "ok: Перерыв закончен" || out["rest"] != remote.RestNone || out["seq"] != float64(1) {
+		t.Fatalf("end-break: %d %q %v", code, lines, out)
+	}
+	if code, lines, _ := runLines(t, "end-break", "-state", state, "-child", "3"); code != 0 || lines[0] != "ok: Перерыва сейчас нет" {
+		t.Fatalf("end-break второй раз: %d %q", code, lines)
+	}
+	if code, out := runJSON(t, "end-break", "-state", state); code != 1 || out["error"] != errUsage {
+		t.Fatalf("end-break без -child: %d %v", code, out)
 	}
 }

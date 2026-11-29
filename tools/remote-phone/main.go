@@ -28,9 +28,25 @@
 //	remote-phone promo-delete -state f.json -code SUMMER
 //	remote-phone decide  -state f.json -key <id из pending> -cat games   (решение о программе, FR-47)
 //
-// Вывод — одна строка JSON (с -human у status и today — строки для человека). Код выхода: 0 —
-// удалось, 2 — компьютер ответил отказом (ответ проверен подписью), 1 — любая другая ошибка
-// ({"error":"<код>"}).
+// Протокол 1.6 (0.8.5):
+//
+//	remote-phone note … [-exp <UTC мс>] [-hold=false] [-hold-until <UTC мс>] [-no-exp] [-ts <UTC мс>] [-seq N]
+//	                                          (сообщение ждёт до exp: по умолчанию exp — ближайшая местная
+//	                                          полночь после ts, holdUntilMs = exp; -no-exp — сообщение 1.5;
+//	                                          -exp в прошлом без -ts — ts = exp − 1 ч; -seq — свой номер,
+//	                                          счётчик телефона не меняется; ответ сервера «ждёт» — queued, код 0)
+//	remote-phone rules-get -state f.json -child 3   (лимиты и запретные часы, 5е; ответ — в rules.3.json рядом с -state)
+//	remote-phone rules-set -state f.json -child 3 [-limit "1:total=90"] [-limit "2:games=unlimited"]
+//	                       [-forbid-add "5:21:00-07:00"] [-forbid-del "5:21:00-07:00"] [-only limits|forbid]
+//	                                          (правит правила из rules-get и шлёт изменённые части с их версиями;
+//	                                          без правок и без -only — обе части)
+//	remote-phone end-break -state f.json -child 3          (закончить перерыв на отдых, D-123)
+//	remote-phone forge-end-break -state f.json -child 3    (подпись чужим ключом)
+//
+// Вывод — одна строка JSON (с -human у status и today — строки для человека; у rules-get, rules-set,
+// end-break сначала строки для человека, последняя — JSON). Код выхода: 0 — удалось, 2 — компьютер
+// ответил отказом (ответ проверен подписью; у rules-get и rules-set — тоже 0), 1 — любая другая
+// ошибка ({"error":"<код>"}).
 package main
 
 import (
@@ -45,6 +61,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -96,7 +113,21 @@ type app struct {
 	out  io.Writer
 	http *http.Client
 	now  func() time.Time
+	loc  *time.Location // местное время (полночь для exp, HH:MM); nil — time.Local
 }
+
+func (a *app) local() *time.Location {
+	if a.loc != nil {
+		return a.loc
+	}
+	return time.Local
+}
+
+// strList — повторяемый флаг (-limit, -forbid-add, -forbid-del).
+type strList []string
+
+func (l *strList) String() string     { return strings.Join(*l, " ") }
+func (l *strList) Set(v string) error { *l = append(*l, v); return nil }
 
 func main() {
 	a := &app{
@@ -110,7 +141,7 @@ func main() {
 func (a *app) run(args []string) int {
 	if len(args) == 0 {
 		return a.emitErr(fail(errUsage, "нужна подкоманда: pair, confirm, cmd, status, today, forge-cmd, replay, note, forge-note, notes, forbid-off, forge-forbid-off, "+
-			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide"))
+			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide, rules-get, rules-set, end-break, forge-end-break"))
 	}
 	sub, rest := args[0], args[1:]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
@@ -134,6 +165,18 @@ func (a *app) run(args []string) int {
 	fs.StringVar(&op.charset, "charset", "", "состав: digits, letters, mixed (promo-gen)")
 	fs.StringVar(&op.key, "key", "", "id строки pending (decide)")
 	fs.StringVar(&op.cat, "cat", "", "категория: games, study, other, blocked (decide)")
+	var nf noteFlags
+	fs.Int64Var(&nf.exp, "exp", 0, "срок сообщения, UTC мс; 0: ближайшая местная полночь после ts (note)")
+	fs.BoolVar(&nf.hold, "hold", true, "слать holdUntilMs, чтобы сервер держал сообщение (note)")
+	fs.Int64Var(&nf.holdUntil, "hold-until", 0, "holdUntilMs отдельно от exp, UTC мс (note)")
+	fs.BoolVar(&nf.noExp, "no-exp", false, "сообщение 1.5: без exp и holdUntilMs (note)")
+	fs.Int64Var(&nf.ts, "ts", 0, "ts сообщения, UTC мс; 0: сейчас (note)")
+	fs.Int64Var(&nf.seq, "seq", 0, "свой номер seq; счётчик телефона не меняется (note)")
+	var limits, forbidAdd, forbidDel strList
+	fs.Var(&limits, "limit", `правка лимита "день:total|games|video=минуты|unlimited", день 1…7 (rules-set)`)
+	fs.Var(&forbidAdd, "forbid-add", `добавить промежуток "день:ЧЧ:ММ-ЧЧ:ММ" (rules-set)`)
+	fs.Var(&forbidDel, "forbid-del", `убрать промежуток "день:ЧЧ:ММ-ЧЧ:ММ" (rules-set)`)
+	only := fs.String("only", "", "слать только часть: limits или forbid (rules-set)")
 	if err := fs.Parse(rest); err != nil {
 		return a.emitErr(fail(errUsage, "%v", err))
 	}
@@ -146,11 +189,28 @@ func (a *app) run(args []string) int {
 	case "confirm":
 		res, err = a.confirm(*statePath)
 	case "cmd", "forge-cmd", "replay", "forbid-off", "forge-forbid-off",
-		"bank", "bank-clear", "forge-bank", "promos", "promo-create", "promo-gen", "promo-delete", "decide":
+		"bank", "bank-clear", "forge-bank", "promos", "promo-create", "promo-gen", "promo-delete", "decide",
+		"end-break", "forge-end-break":
 		var r cmdOut
 		op.child, op.delta, op.code = *child, *delta, *code
 		r, err = a.command(*statePath, sub, op)
 		res, rejected = r, err == nil && !r.OK
+		if err == nil && (sub == "end-break" || sub == "forge-end-break") {
+			a.printAnswer(r)
+		}
+	case "rules-get", "rules-set":
+		var r cmdOut
+		op.child = *child
+		if sub == "rules-set" {
+			err = a.prepareRulesSet(*statePath, &op, limits, forbidAdd, forbidDel, *only)
+		}
+		if err == nil {
+			r, err = a.command(*statePath, sub, op)
+		}
+		if err == nil {
+			err = a.rulesAnswer(*statePath, *child, r)
+		}
+		res = r
 	case "status":
 		var r statusOut
 		r, err = a.status(*statePath)
@@ -184,8 +244,8 @@ func (a *app) run(args []string) int {
 		}
 	case "note", "forge-note":
 		var r noteOut
-		r, err = a.note(*statePath, sub, *child, *text, *show, *sticker, *sound)
-		res, rejected = r, err == nil && !r.OK
+		r, err = a.note(*statePath, sub, *child, *text, *show, *sticker, *sound, nf)
+		res, rejected = r, err == nil && !r.OK && !r.Queued // «ждёт» — не отказ (код 0)
 	case "notes":
 		var r statusOut
 		r, err = a.status(*statePath)
@@ -439,6 +499,13 @@ type cmdOut struct {
 	Promos *remote.PromoList `json:"promos,omitempty"`
 	Codes  []string          `json:"codes,omitempty"`
 	Report *remote.Report    `json:"report,omitempty"`
+	// Rest, RestUntilMs — перерыв на отдых ребёнка из отчёта в ответе (D-123).
+	Rest        string `json:"rest,omitempty"`
+	RestUntilMs int64  `json:"restUntilMs,omitempty"`
+	// Rules — правила у rulesGet, rulesSet ok и changed; Field, ForbidIdx — у invalid (5е).
+	Rules     *remote.Rules `json:"rules,omitempty"`
+	Field     string        `json:"field,omitempty"`
+	ForbidIdx *int          `json:"forbidIdx,omitempty"`
 }
 
 // opArgs — поля команды из флагов: child и delta (cmd, forbid-off) и поля разделов 5в–5д.
@@ -448,6 +515,11 @@ type opArgs struct {
 	rawMin, code      string
 	count, length     int
 	charset, key, cat string
+	// rulesSet (5е): части с их версиями; has* — часть уходит в команде.
+	limits               []remote.RuleLimit
+	forbid               []remote.RuleInterval
+	limitsVer, forbidVer string
+	hasLimits, hasForbid bool
 }
 
 // opCommand — данные команды подкоманды sub (без подписи): seq и ts — следующего номера и сейчас.
@@ -495,10 +567,44 @@ func opCommand(sub, pc, phone string, seq, ts int64, op opArgs) (remote.Command,
 			return c, fail(errUsage, "decide: нужны -key и -cat")
 		}
 		c.Child, c.Op, c.KeyRaw, c.CatRaw = 0, remote.OpDecide, str(op.key), str(op.cat)
+	case "end-break", "forge-end-break":
+		if op.child <= 0 {
+			return c, fail(errUsage, "%s: нужен -child", sub)
+		}
+		c.Op = remote.OpEndBreak
+	case "rules-get":
+		if op.child <= 0 {
+			return c, fail(errUsage, "%s: нужен -child", sub)
+		}
+		c.Op = remote.OpRulesGet
+	case "rules-set":
+		if op.child <= 0 {
+			return c, fail(errUsage, "%s: нужен -child", sub)
+		}
+		c.Op = remote.OpRulesSet
+		if op.hasLimits {
+			c.LimitsVerRaw, c.LimitsRaw = str(op.limitsVer), mustJSON(nonNil(op.limits))
+		}
+		if op.hasForbid {
+			c.ForbidVerRaw, c.ForbidRaw = str(op.forbidVer), mustJSON(nonNil(op.forbid))
+		}
 	default:
 		return c, fail(errUsage, "неизвестная подкоманда %q", sub)
 	}
 	return c, nil
+}
+
+func mustJSON(v any) json.RawMessage {
+	raw, _ := json.Marshal(v)
+	return raw
+}
+
+// nonNil — пустой список уходит [] (forbid [] — «запретных часов нет»), не null.
+func nonNil[T any](v []T) []T {
+	if v == nil {
+		return []T{}
+	}
+	return v
 }
 
 // command — cmd: новая команда со следующим seq, подписанная ключом телефона; forge-cmd — та же
@@ -592,13 +698,14 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 		return cmdOut{}, fail(errBadSig, "cmdr не на нашу команду (t=%q, cmd совпал: %v)", res.T, res.Cmd == remote.HashData(data))
 	}
 	out := cmdOut{OK: res.OK, Message: res.Message, Error: res.Error, Ms: ms, Seq: sent.Seq, LastSeq: res.LastSeq,
-		Promos: res.Promos, Codes: res.Codes, Report: res.Report}
+		Promos: res.Promos, Codes: res.Codes, Report: res.Report, Rules: res.Rules, Field: res.Field, ForbidIdx: res.ForbidIdx}
 	if res.Report != nil {
 		for _, ch := range res.Report.Children {
 			if ch.ID == sent.Child {
 				left, bank := ch.LeftSec, ch.BankMin
 				out.LeftSec, out.BankMin = &left, &bank
 				out.Forbid, out.ForbidUntilMs = ch.Forbid, ch.ForbidUntilMs
+				out.Rest, out.RestUntilMs = ch.Rest, ch.RestUntilMs
 			}
 		}
 	}
@@ -623,6 +730,11 @@ type statusOut struct {
 	// Pending, PendingCount — ждущие решения программы (раздел 6); у детей — bankMin.
 	Pending      []remote.PendingReport `json:"pending"`
 	PendingCount int                    `json:"pendingCount"`
+	// Power, PowerMs — последний отчёт перед выключением или сном (раздел 6, 7); PowerAt — PowerMs
+	// по местным часам этого компьютера, ЧЧ:ММ.
+	Power   string `json:"power,omitempty"`
+	PowerMs int64  `json:"powerMs,omitempty"`
+	PowerAt string `json:"powerAt,omitempty"`
 }
 
 // status — GET /v1/phone/status: доступность по pcLastSeenMs и отчёт, проверенный подписью
@@ -681,13 +793,19 @@ func (a *app) status(statePath string) (statusOut, error) {
 		out.Pending = rep.Pending
 	}
 	out.PendingCount = rep.PendingCount
+	if rep.Power != "" {
+		out.Power, out.PowerMs, out.PowerAt = rep.Power, rep.PowerMs, a.hm(rep.PowerMs)
+	}
 	return out, nil
 }
+
+// hm — момент UTC мс по местным часам, ЧЧ:ММ.
+func (a *app) hm(ms int64) string { return time.UnixMilli(ms).In(a.local()).Format("15:04") }
 
 // printText — отчёт для человека: строка ребёнка и «Статистика за сегодня» (FR-43), время — по
 // местным часам этого компьютера. only > 0 — только этот ребёнок.
 func (a *app) printText(r statusOut, only int64) {
-	hm := func(ms int64) string { return time.UnixMilli(ms).Format("15:04") }
+	hm := a.hm
 	online := "Компьютер не на связи"
 	if r.Online {
 		online = "На связи"
@@ -697,6 +815,9 @@ func (a *app) printText(r statusOut, only int64) {
 		return
 	}
 	fmt.Fprintf(a.out, "%s, данные на %s\n", online, hm(r.ReportTS))
+	if r.Power != "" {
+		fmt.Fprintf(a.out, "power: %s %s\n", r.Power, r.PowerAt)
+	}
 	for _, c := range r.Children {
 		if only > 0 && c.ID != only {
 			continue
@@ -706,6 +827,7 @@ func (a *app) printText(r statusOut, only int64) {
 			left = "осталось " + dur(c.LeftSec)
 		}
 		fmt.Fprintf(a.out, "%s (id %d): использовано %s, %s, доп. время %d мин\n", c.Name, c.ID, dur(c.UsedSec), left, c.ExtraMin)
+		fmt.Fprintf(a.out, "  %s\n", childLine(a, c))
 		t := c.Today
 		if t == nil {
 			fmt.Fprintln(a.out, "  статистики за сегодня нет (компьютер старой версии)")
@@ -760,6 +882,50 @@ type noteOut struct {
 	Ms      int64  `json:"ms"`
 	Seq     int64  `json:"seq"`
 	LastSeq *int64 `json:"lastSeq,omitempty"`
+	// Queued — сервер держит сообщение: компьютер не ответил за 10 с (протокол 1.6, раздел 3).
+	Queued bool  `json:"queued,omitempty"`
+	TS     int64 `json:"ts"`
+	Exp    int64 `json:"exp,omitempty"`
+}
+
+// noteFlags — поля сообщения протокола 1.6 (раздел 5а) из флагов note.
+type noteFlags struct {
+	exp, holdUntil, ts, seq int64
+	hold, noExp             bool
+}
+
+// noteTimes — ts, exp и holdUntilMs сообщения: ts — -ts или сейчас (-exp в прошлом без -ts —
+// exp − 1 ч, чтобы сообщение было «вчерашним» целиком); exp — -exp или ближайшая местная полночь
+// после ts; holdUntilMs — -hold-until или exp (без -hold — 0). -no-exp: exp 0, holdUntilMs —
+// только -hold-until.
+func noteTimes(f noteFlags, now time.Time, loc *time.Location) (ts, exp, hold int64) {
+	ts = f.ts
+	if ts == 0 {
+		ts = now.UnixMilli()
+		if !f.noExp && f.exp > 0 && f.exp <= ts {
+			ts = f.exp - time.Hour.Milliseconds()
+		}
+	}
+	if f.noExp {
+		return ts, 0, f.holdUntil
+	}
+	exp = f.exp
+	if exp == 0 {
+		exp = nextMidnight(ts, loc)
+	}
+	switch {
+	case f.holdUntil > 0:
+		hold = f.holdUntil
+	case f.hold:
+		hold = exp
+	}
+	return ts, exp, hold
+}
+
+// nextMidnight — ближайшая местная полночь строго после ts (D-120: сообщение ждёт до конца дня).
+func nextMidnight(ts int64, loc *time.Location) int64 {
+	t := time.UnixMilli(ts).In(loc)
+	return time.Date(t.Year(), t.Month(), t.Day()+1, 0, 0, 0, 0, loc).UnixMilli()
 }
 
 // note — сообщение ребёнку (протокол, раздел 5а): следующий seq (общий с командами), случайный id
@@ -767,7 +933,7 @@ type noteOut struct {
 // noter принимается, только если подпись компьютера верна и cmd — хэш нашего сообщения.
 // sticker и sound уходят как есть (неверные — для проверки отказа range): sticker — JSON-строкой,
 // sound — JSON-числом (не целое — ошибка вызова); пустые — поля нет.
-func (a *app) note(statePath, sub string, child int64, text string, show int, sticker, sound string) (noteOut, error) {
+func (a *app) note(statePath, sub string, child int64, text string, show int, sticker, sound string, nf noteFlags) (noteOut, error) {
 	st, err := loadState(statePath)
 	if err != nil {
 		return noteOut{}, err
@@ -782,8 +948,16 @@ func (a *app) note(statePath, sub string, child int64, text string, show int, st
 	if _, err := rand.Read(idRaw); err != nil {
 		return noteOut{}, err
 	}
-	n := remote.Note{V: remote.ProtoVersion, T: remote.TypeNote, PC: st.PCID, Phone: st.PhoneID, Seq: st.Seq + 1,
-		TS: a.now().UnixMilli(), Child: child, ID: b64(idRaw), Text: text, ShowSec: show}
+	ts, exp, hold := noteTimes(nf, a.now(), a.local())
+	seq := st.Seq + 1
+	if nf.seq != 0 {
+		seq = nf.seq
+	}
+	n := remote.Note{V: remote.ProtoVersion, T: remote.TypeNote, PC: st.PCID, Phone: st.PhoneID, Seq: seq,
+		TS: ts, Child: child, ID: b64(idRaw), Text: text, ShowSec: show}
+	if exp > 0 {
+		n.ExpRaw = json.RawMessage(strconv.FormatInt(exp, 10))
+	}
 	if sticker != "" {
 		if n.StickerRaw, err = json.Marshal(sticker); err != nil {
 			return noteOut{}, err
@@ -808,7 +982,7 @@ func (a *app) note(statePath, sub string, child int64, text string, show int, st
 		if key, err = remote.NewKey(); err != nil {
 			return noteOut{}, err
 		}
-	} else {
+	} else if nf.seq == 0 {
 		st.Seq = n.Seq // номер записан до отправки, как у команды
 		if err := saveState(statePath, st); err != nil {
 			return noteOut{}, err
@@ -819,13 +993,21 @@ func (a *app) note(statePath, sub string, child int64, text string, show int, st
 		return noteOut{}, err
 	}
 	var resp struct {
-		Reply remote.Msg `json:"reply"`
+		Reply  remote.Msg `json:"reply"`
+		Queued bool       `json:"queued"`
+	}
+	in := map[string]any{"kind": remote.KindNote, "body": signed}
+	if hold > 0 {
+		in["holdUntilMs"] = hold
 	}
 	start := time.Now()
-	err = a.call(http.MethodPost, st.URL, "/v1/phone/send", st.PhoneToken, map[string]any{"kind": remote.KindNote, "body": signed}, &resp)
+	err = a.call(http.MethodPost, st.URL, "/v1/phone/send", st.PhoneToken, in, &resp)
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
 		return noteOut{}, err
+	}
+	if resp.Queued && resp.Reply.Kind == "" {
+		return noteOut{ID: n.ID, Ms: ms, Seq: n.Seq, Queued: true, TS: ts, Exp: exp}, nil
 	}
 	if resp.Reply.Kind != remote.KindNoteR {
 		return noteOut{}, fail(errBadAnswer, "ответ не noter (%q)", resp.Reply.Kind)
@@ -849,10 +1031,252 @@ func (a *app) note(statePath, sub string, child int64, text string, show int, st
 	if res.T != remote.TypeNoteR || res.PC != st.PCID || res.Phone != st.PhoneID || res.Cmd != remote.HashData(data) {
 		return noteOut{}, fail(errBadSig, "noter не на наше сообщение (t=%q)", res.T)
 	}
-	out := noteOut{OK: res.OK, ID: n.ID, Error: res.Error, Ms: ms, Seq: n.Seq, LastSeq: res.LastSeq}
-	if !res.OK && res.LastSeq != nil && *res.LastSeq > st.Seq && sub == "note" {
+	out := noteOut{OK: res.OK, ID: n.ID, Error: res.Error, Ms: ms, Seq: n.Seq, LastSeq: res.LastSeq, TS: ts, Exp: exp}
+	if !res.OK && res.LastSeq != nil && *res.LastSeq > st.Seq && sub == "note" && nf.seq == 0 {
 		st.Seq = *res.LastSeq
 		_ = saveState(statePath, st)
 	}
 	return out, nil
+}
+
+// ---------- протокол 1.6: остаток, перерыв, правила ----------
+
+// childLine — остаток игр и видео и перерыв ребёнка из отчёта (D-121, D-123), для status -human.
+func childLine(a *app, c remote.ChildReport) string {
+	line := fmt.Sprintf("games-left=%d video-left=%d rest=%s", c.GamesLeftSec, c.VideoLeftSec, c.Rest)
+	if c.RestUntilMs > 0 {
+		line += " rest-until=" + a.hm(c.RestUntilMs)
+	}
+	return line
+}
+
+// printAnswer — строка для человека об ответе компьютера: «ok: <message>» или «error: <code>
+// [<field>] [forbidIdx=N] [<message>]».
+func (a *app) printAnswer(r cmdOut) {
+	if r.OK {
+		fmt.Fprintf(a.out, "ok: %s\n", r.Message)
+		return
+	}
+	parts := []string{r.Error}
+	if r.Field != "" {
+		parts = append(parts, r.Field)
+	}
+	if r.ForbidIdx != nil {
+		parts = append(parts, fmt.Sprintf("forbidIdx=%d", *r.ForbidIdx))
+	}
+	if r.Message != "" {
+		parts = append(parts, r.Message)
+	}
+	fmt.Fprintf(a.out, "error: %s\n", strings.Join(parts, " "))
+}
+
+// savedRules — ответ rules-get (или rules-set с rules) в файле rules.<child>.json рядом с -state.
+type savedRules struct {
+	TS    int64        `json:"ts"`
+	Rules remote.Rules `json:"rules"`
+}
+
+func rulesPath(statePath string, child int64) string {
+	return filepath.Join(filepath.Dir(statePath), fmt.Sprintf("rules.%d.json", child))
+}
+
+var weekdayNames = [8]string{"", "пн", "вт", "ср", "чт", "пт", "сб", "вс"}
+
+// hhmm — минуты как Ч:ММ («1:30», «0:00»).
+func hhmm(min int) string { return fmt.Sprintf("%d:%02d", min/60, min%60) }
+
+// clock — минуты от полуночи как ЧЧ:ММ («21:00», «07:00»).
+func clock(min int) string { return fmt.Sprintf("%02d:%02d", min/60, min%60) }
+
+// rulesText — правила для человека: версии, строка на день лимитов, строка на промежуток.
+func rulesText(r remote.Rules) []string {
+	out := []string{fmt.Sprintf("limitsVer=%s forbidVer=%s", r.LimitsVer, r.ForbidVer)}
+	part := func(min int, unlimited bool) string {
+		if unlimited {
+			return "без лимита"
+		}
+		return hhmm(min)
+	}
+	day := func(d int) string {
+		if d >= 1 && d <= 7 {
+			return weekdayNames[d]
+		}
+		return fmt.Sprintf("день%d", d)
+	}
+	for _, l := range r.Limits {
+		out = append(out, fmt.Sprintf("%s общее=%s игры=%s видео=%s", day(l.Weekday), part(l.TotalMin, l.Unlimited),
+			part(l.GamesMin, l.GamesUnlimited), part(l.VideoMin, l.VideoUnlimited)))
+	}
+	if len(r.Forbid) == 0 {
+		out = append(out, "запретных часов нет")
+	}
+	for _, iv := range r.Forbid {
+		out = append(out, fmt.Sprintf("%s %s-%s", day(iv.Weekday), clock(iv.StartMin), clock(iv.EndMin)))
+	}
+	return out
+}
+
+// rulesAnswer — после rules-get/rules-set: строка ответа, правила (если пришли) — в файл и на экран.
+func (a *app) rulesAnswer(statePath string, child int64, r cmdOut) error {
+	if r.OK && r.Message == "" {
+		fmt.Fprintln(a.out, "ok")
+	} else {
+		a.printAnswer(r)
+	}
+	if r.Rules == nil {
+		return nil
+	}
+	for _, line := range rulesText(*r.Rules) {
+		fmt.Fprintln(a.out, line)
+	}
+	raw, err := json.MarshalIndent(savedRules{TS: a.now().UnixMilli(), Rules: *r.Rules}, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(rulesPath(statePath, child), raw, 0o600); err != nil {
+		return fail(errNoState, "%v", err)
+	}
+	return nil
+}
+
+// prepareRulesSet — части rulesSet из сохранённых правил rules-get и правок флагов. Шлются
+// изменённые флагами части; -only — ровно эта часть; без правок и без -only — обе.
+func (a *app) prepareRulesSet(statePath string, op *opArgs, limits, add, del []string, only string) error {
+	if op.child <= 0 {
+		return fail(errUsage, "rules-set: нужен -child")
+	}
+	raw, err := os.ReadFile(rulesPath(statePath, op.child))
+	if err != nil {
+		return fail(errNoState, "сначала rules-get: %v", err)
+	}
+	var saved savedRules
+	if err := json.Unmarshal(raw, &saved); err != nil {
+		return fail(errNoState, "правила: %v", err)
+	}
+	r := saved.Rules
+	r.Limits = append([]remote.RuleLimit{}, r.Limits...)
+	r.Forbid = append([]remote.RuleInterval{}, r.Forbid...)
+	for _, spec := range limits {
+		if err := applyLimit(r.Limits, spec); err != nil {
+			return err
+		}
+	}
+	for _, spec := range add {
+		iv, err := parseInterval(spec)
+		if err != nil {
+			return err
+		}
+		r.Forbid = append(r.Forbid, iv)
+	}
+	for _, spec := range del {
+		iv, err := parseInterval(spec)
+		if err != nil {
+			return err
+		}
+		i := indexInterval(r.Forbid, iv)
+		if i < 0 {
+			return fail(errUsage, "-forbid-del %q: такого промежутка нет", spec)
+		}
+		r.Forbid = append(r.Forbid[:i], r.Forbid[i+1:]...)
+	}
+	switch only {
+	case "":
+		op.hasLimits, op.hasForbid = len(limits) > 0, len(add)+len(del) > 0
+		if !op.hasLimits && !op.hasForbid {
+			op.hasLimits, op.hasForbid = true, true
+		}
+	case "limits":
+		op.hasLimits = true
+	case "forbid":
+		op.hasForbid = true
+	default:
+		return fail(errUsage, "-only: limits или forbid")
+	}
+	op.limits, op.limitsVer, op.forbid, op.forbidVer = r.Limits, r.LimitsVer, r.Forbid, r.ForbidVer
+	return nil
+}
+
+// applyLimit — правка "день:ключ=значение[,ключ=значение]": ключ total|games|video, значение —
+// целые минуты (уходят как есть, пределы проверяет компьютер) или unlimited.
+func applyLimit(ls []remote.RuleLimit, spec string) error {
+	bad := fail(errUsage, `-limit %q: нужно "день:total|games|video=минуты|unlimited"`, spec)
+	dayS, rest, ok := strings.Cut(spec, ":")
+	day, err := strconv.Atoi(dayS)
+	if !ok || err != nil || rest == "" {
+		return bad
+	}
+	var l *remote.RuleLimit
+	for i := range ls {
+		if ls[i].Weekday == day {
+			l = &ls[i]
+		}
+	}
+	if l == nil {
+		return fail(errUsage, "-limit %q: дня %d нет в правилах", spec, day)
+	}
+	for _, kv := range strings.Split(rest, ",") {
+		key, val, ok := strings.Cut(kv, "=")
+		if !ok {
+			return bad
+		}
+		var min *int
+		var unl *bool
+		switch key {
+		case "total":
+			min, unl = &l.TotalMin, &l.Unlimited
+		case "games":
+			min, unl = &l.GamesMin, &l.GamesUnlimited
+		case "video":
+			min, unl = &l.VideoMin, &l.VideoUnlimited
+		default:
+			return bad
+		}
+		if val == "unlimited" {
+			*unl = true
+			continue
+		}
+		n, err := strconv.Atoi(val)
+		if err != nil {
+			return bad
+		}
+		*min, *unl = n, false
+	}
+	return nil
+}
+
+// parseInterval — "день:ЧЧ:ММ-ЧЧ:ММ" (день 1…7). Часы и минуты уходят как есть (10:00-10:00 —
+// проверка invalid на компьютере).
+func parseInterval(spec string) (remote.RuleInterval, error) {
+	bad := fail(errUsage, `промежуток %q: нужно "день:ЧЧ:ММ-ЧЧ:ММ"`, spec)
+	dayS, rest, ok := strings.Cut(spec, ":")
+	day, err := strconv.Atoi(dayS)
+	if !ok || err != nil {
+		return remote.RuleInterval{}, bad
+	}
+	startS, endS, ok := strings.Cut(rest, "-")
+	start, err1 := parseClock(startS)
+	end, err2 := parseClock(endS)
+	if !ok || err1 != nil || err2 != nil {
+		return remote.RuleInterval{}, bad
+	}
+	return remote.RuleInterval{Weekday: day, StartMin: start, EndMin: end}, nil
+}
+
+func parseClock(s string) (int, error) {
+	hS, mS, ok := strings.Cut(s, ":")
+	h, err1 := strconv.Atoi(hS)
+	m, err2 := strconv.Atoi(mS)
+	if !ok || err1 != nil || err2 != nil || len(mS) != 2 || h < 0 || m < 0 || m > 59 {
+		return 0, errors.New("время")
+	}
+	return h*60 + m, nil
+}
+
+func indexInterval(ivs []remote.RuleInterval, iv remote.RuleInterval) int {
+	for i, x := range ivs {
+		if x == iv {
+			return i
+		}
+	}
+	return -1
 }

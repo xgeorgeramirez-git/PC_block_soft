@@ -58,6 +58,20 @@ object Proto {
 
     const val OP_NO_FORBIDDEN = "noForbidden"
 
+    /** Команды протокола 1.6: закончить перерыв (5б), правила (5е). */
+    const val OP_END_BREAK = "endBreak"
+    const val OP_RULES_GET = "rulesGet"
+    const val OP_RULES_SET = "rulesSet"
+
+    /** Срок сообщения (раздел 5а): ts < exp ≤ ts + 26 ч. */
+    const val MAX_NOTE_AHEAD_MS = 26 * 3600_000L
+
+    /** Правила (раздел 5е): промежутков у дня не больше 6, всего не больше 42; версия не длиннее 64. */
+    const val MAX_FORBID_PER_DAY = 6
+    const val MAX_FORBID = 42
+    const val MAX_RULES_VER = 64
+    const val DAY_MIN = 1440
+
     /** Команды протокола 1.5 (разделы 5в–5д): копилка, промокоды, решения о программах. */
     const val OP_BANK_ADD = "bankAdd"
     const val OP_BANK_CLEAR = "bankClear"
@@ -106,6 +120,54 @@ object Proto {
             fun of(s: String): Forbid? = values().firstOrNull { it.wire == s }
         }
     }
+
+    /** Перерыв на отдых (раздел 6, поле rest; D-123). */
+    enum class Rest(val wire: String) {
+        NONE("none"),
+        ACTIVE("active"),
+        ;
+
+        companion object {
+            fun of(s: String): Rest? = values().firstOrNull { it.wire == s }
+        }
+    }
+
+    /** Последний отчёт перед выключением или сном (раздел 6, поле power; D-119). */
+    enum class Power(val wire: String) {
+        OFF("off"),
+        SLEEP("sleep"),
+        ;
+
+        companion object {
+            fun of(s: String): Power? = values().firstOrNull { it.wire == s }
+        }
+    }
+
+    /** День недели правил (раздел 5е): те же поля, что WeekdayLimit окна; 1 = пн … 7 = вс. */
+    data class RuleLimit(
+        val weekday: Int,
+        val totalMin: Int,
+        val unlimited: Boolean,
+        val gamesMin: Int,
+        val gamesUnlimited: Boolean,
+        val videoMin: Int,
+        val videoUnlimited: Boolean,
+    )
+
+    /** Промежуток запретных часов (раздел 5е): день начала, минуты от полуночи; конец меньше начала — через полночь. */
+    data class RuleInterval(val weekday: Int, val startMin: Int, val endMin: Int)
+
+    /** Часть правил для rulesSet: версия из rulesGet и новые значения. */
+    data class RulesPart<T>(val ver: String, val items: List<T>)
+
+    /** Правила ребёнка из ответа cmdr (раздел 5е): 7 дней по порядку и нормализованные промежутки. */
+    data class Rules(
+        val child: Long,
+        val limitsVer: String,
+        val limits: List<RuleLimit>,
+        val forbidVer: String,
+        val forbid: List<RuleInterval>,
+    )
 
     /** Что показать на карточке про запрет: ничего, кнопку «Снять запрет на сегодня» или «Запрет на сегодня снят». */
     enum class ForbidView { HIDDEN, BUTTON, CLEARED }
@@ -156,7 +218,30 @@ object Proto {
         val gamesLimSec: Long? = null,
         val videoSec: Long? = null,
         val videoLimSec: Long? = null,
+        val gamesLeftSec: Long? = null,
+        val videoLeftSec: Long? = null,
+        val rest: Rest? = null,
+        val restUntilMs: Long = 0,
     ) {
+        /**
+         * Остаток игр (D-121, PL-92): число компьютера (gamesLeftSec). Компьютер старше 0.8.5 его не шлёт —
+         * тогда лимит − потрачено, не меньше 0 (раздел 8); −1 — отдельного лимита нет; null — полей нет совсем.
+         */
+        val gamesLeft: Long? get() = categoryLeft(gamesLeftSec, gamesSec, gamesLimSec)
+
+        /** Остаток видео и соцсетей — по тому же правилу, что gamesLeft. */
+        val videoLeft: Long? get() = categoryLeft(videoLeftSec, videoSec, videoLimSec)
+
+        /** Компьютер 0.8.5 и новее (в отчёте есть gamesLeftSec): на карточке строка «Лимиты и запретные часы». */
+        val hasRules: Boolean get() = gamesLeftSec != null
+
+        /** Кнопка «Закончить перерыв» (FR-42, D-123): только при rest:"active". */
+        val restButton: Boolean get() = rest == Rest.ACTIVE
+
+        /** Конец идущего перерыва («Перерыв на отдых до HH:MM»), null — перерыва нет или конец неизвестен. */
+        val activeRestUntilMs: Long?
+            get() = if (rest == Rest.ACTIVE && restUntilMs > 0) restUntilMs else null
+
         val forbidView: ForbidView
             get() = when (forbid) {
                 Forbid.AHEAD, Forbid.ACTIVE -> ForbidView.BUTTON
@@ -212,6 +297,8 @@ object Proto {
         val pending: List<Pending> = emptyList(),
         val pendingCount: Int = 0,
         val newPc: Boolean = false,
+        val power: Power? = null,
+        val powerMs: Long = 0,
     ) {
         /**
          * Компьютер 0.8.4 и новее: копилка, «Промокоды» и ждущие программы на телефоне есть.
@@ -248,7 +335,17 @@ object Proto {
         val ts: Long = 0,
         val promos: PromoList? = null,
         val codes: List<String> = emptyList(),
+        val rules: Rules? = null,
+        val field: String = "",
+        val forbidIdx: Int? = null,
     )
+
+    private fun categoryLeft(left: Long?, used: Long?, lim: Long?): Long? = when {
+        left != null -> left
+        lim == null -> null
+        lim < 0 -> -1
+        else -> maxOf(0L, lim - (used ?: 0))
+    }
 
     // ---------- команда (раздел 5) ----------
 
@@ -318,6 +415,60 @@ object Proto {
         return (cmdHead(pc, phone, seq, ts, 0) + ",\"op\":\"$OP_PROMO_DELETE\",\"code\":${goQuote(code)}}").toByteArray(Charsets.UTF_8)
     }
 
+    /** «Закончить перерыв» (раздел 5б, D-123): как noForbidden, op endBreak. */
+    fun endBreakData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child) + ",\"op\":\"$OP_END_BREAK\"}").toByteArray(Charsets.UTF_8)
+
+    /** Прочитать правила ребёнка (раздел 5е); номер тратится, как у promoList. */
+    fun rulesGetData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child) + ",\"op\":\"$OP_RULES_GET\"}").toByteArray(Charsets.UTF_8)
+
+    /**
+     * Сохранить правила (раздел 5е): только переданные части, каждая со своей версией. Вид проверяется здесь
+     * (как range у компьютера): лимиты — ровно 7 дней по одному, промежутки — день 1…7, минуты 0…1439,
+     * у дня не больше 6, всего не больше 42. Числа минут лимитов (0…1440) проверяет RulesModel теми же
+     * текстами, что окно; компьютер проверяет ещё раз (invalid).
+     */
+    fun rulesSetData(
+        pc: String,
+        phone: String,
+        seq: Long,
+        ts: Long,
+        child: Long,
+        limits: RulesPart<RuleLimit>? = null,
+        forbid: RulesPart<RuleInterval>? = null,
+    ): ByteArray {
+        require(limits != null || forbid != null) { "нет ни одной части правил" }
+        val sb = StringBuilder(cmdHead(pc, phone, seq, ts, child)).append(",\"op\":\"$OP_RULES_SET\"")
+        if (limits != null) {
+            require(verOk(limits.ver)) { "версия лимитов пустая или длиннее 64" }
+            require(limits.items.map { it.weekday }.sorted() == (1..7).toList()) { "лимиты не на 7 дней" }
+            sb.append(",\"limitsVer\":").append(goQuote(limits.ver)).append(",\"limits\":[")
+            limits.items.sortedBy { it.weekday }.joinTo(sb, ",") { l ->
+                "{\"weekday\":${l.weekday},\"totalMin\":${l.totalMin},\"unlimited\":${l.unlimited}," +
+                    "\"gamesMin\":${l.gamesMin},\"gamesUnlimited\":${l.gamesUnlimited}," +
+                    "\"videoMin\":${l.videoMin},\"videoUnlimited\":${l.videoUnlimited}}"
+            }
+            sb.append(']')
+        }
+        if (forbid != null) {
+            require(verOk(forbid.ver)) { "версия запретных часов пустая или длиннее 64" }
+            require(forbidShapeOk(forbid.items)) { "промежутки не по виду раздела 5е" }
+            sb.append(",\"forbidVer\":").append(goQuote(forbid.ver)).append(",\"forbid\":[")
+            forbid.items.joinTo(sb, ",") { iv -> "{\"weekday\":${iv.weekday},\"startMin\":${iv.startMin},\"endMin\":${iv.endMin}}" }
+            sb.append(']')
+        }
+        return sb.append('}').toString().toByteArray(Charsets.UTF_8)
+    }
+
+    private fun verOk(v: String): Boolean = v.isNotEmpty() && v.length <= MAX_RULES_VER
+
+    /** Вид промежутков (раздел 5е): день 1…7, минуты 0…1439, у дня ≤ 6, всего ≤ 42. */
+    fun forbidShapeOk(items: List<RuleInterval>): Boolean =
+        items.size <= MAX_FORBID &&
+            items.all { it.weekday in 1..7 && it.startMin in 0 until DAY_MIN && it.endMin in 0 until DAY_MIN } &&
+            items.groupingBy { it.weekday }.eachCount().values.all { it <= MAX_FORBID_PER_DAY }
+
     /** Решение о программе (раздел 5д): key — id строки pending, cat — games, study, other, blocked. */
     fun decideData(pc: String, phone: String, seq: Long, ts: Long, key: String, cat: String): ByteArray {
         require(key.isNotEmpty()) { "пустой key" }
@@ -371,6 +522,10 @@ object Proto {
                 gamesLimSec = optLongOrNull(c, "gamesLimSec"),
                 videoSec = optLongOrNull(c, "videoSec"),
                 videoLimSec = optLongOrNull(c, "videoLimSec"),
+                gamesLeftSec = optLongOrNull(c, "gamesLeftSec"),
+                videoLeftSec = optLongOrNull(c, "videoLeftSec"),
+                rest = Rest.of(c.optString("rest", "")),
+                restUntilMs = c.optLong("restUntilMs", 0),
             )
         }
         Report(
@@ -380,6 +535,8 @@ object Proto {
             pending = parsePending(o.optJSONArray("pending")),
             pendingCount = maxOf(0, o.optInt("pendingCount", 0)),
             newPc = o.has("pendingCount"),
+            power = Power.of(o.optString("power", "")),
+            powerMs = o.optLong("powerMs", 0),
         )
     }
 
@@ -570,8 +727,81 @@ object Proto {
                 ts = o.optLong("ts", 0),
                 promos = parsePromoList(o.optJSONObject("promos")),
                 codes = parseCodes(o.optJSONArray("codes")),
+                rules = parseRules(o.optJSONObject("rules")),
+                field = o.optString("field", ""),
+                forbidIdx = if (o.has("forbidIdx") && !o.isNull("forbidIdx")) o.optInt("forbidIdx", -1).takeIf { it >= 0 } else null,
             )
         }
+    }
+
+    /** Правила в JSON того же вида, что поле rules (хранение на телефоне, RulesBook). */
+    fun rulesJson(r: Rules): String {
+        val limits = JSONArray()
+        for (l in r.limits) {
+            limits.put(
+                JSONObject().put("weekday", l.weekday).put("totalMin", l.totalMin).put("unlimited", l.unlimited)
+                    .put("gamesMin", l.gamesMin).put("gamesUnlimited", l.gamesUnlimited)
+                    .put("videoMin", l.videoMin).put("videoUnlimited", l.videoUnlimited),
+            )
+        }
+        val forbid = JSONArray()
+        for (iv in r.forbid) forbid.put(JSONObject().put("weekday", iv.weekday).put("startMin", iv.startMin).put("endMin", iv.endMin))
+        return JSONObject().put("child", r.child).put("limitsVer", r.limitsVer).put("limits", limits)
+            .put("forbidVer", r.forbidVer).put("forbid", forbid).toString()
+    }
+
+    /** Правила из хранения; кривое — null. */
+    fun parseRulesJson(raw: String): Rules? {
+        val t = raw.trim()
+        if (!t.startsWith("{")) return null
+        return try {
+            parseRules(JSONObject(t))
+        } catch (e: JSONException) {
+            null
+        }
+    }
+
+    /**
+     * Поле rules (раздел 5е): не 7 дней по одному, кривой день или промежуток — null (правила не показываются
+     * и не сохраняются частично: rulesSet шлёт список целиком, потерянный промежуток удалился бы). forbid null — [].
+     */
+    private fun parseRules(o: JSONObject?): Rules? {
+        if (o == null) return null
+        val arr = o.optJSONArray("limits") ?: return null
+        val limits = ArrayList<RuleLimit>()
+        for (i in 0 until arr.length()) {
+            val l = arr.optJSONObject(i) ?: return null
+            limits.add(
+                RuleLimit(
+                    weekday = l.optInt("weekday", 0),
+                    totalMin = l.optInt("totalMin", 0),
+                    unlimited = l.optBoolean("unlimited", false),
+                    gamesMin = l.optInt("gamesMin", 0),
+                    gamesUnlimited = l.optBoolean("gamesUnlimited", !l.has("gamesMin")),
+                    videoMin = l.optInt("videoMin", 0),
+                    videoUnlimited = l.optBoolean("videoUnlimited", true),
+                ),
+            )
+        }
+        if (limits.map { it.weekday }.sorted() != (1..7).toList()) return null
+        val forbid = ArrayList<RuleInterval>()
+        val f = o.opt("forbid")
+        if (f != null && f != JSONObject.NULL) {
+            val fa = f as? JSONArray ?: return null
+            for (i in 0 until fa.length()) {
+                val iv = fa.optJSONObject(i) ?: return null
+                if (!iv.has("weekday") || !iv.has("startMin") || !iv.has("endMin")) return null
+                forbid.add(RuleInterval(iv.optInt("weekday", 0), iv.optInt("startMin", -1), iv.optInt("endMin", -1)))
+            }
+        }
+        if (!forbidShapeOk(forbid)) return null
+        return Rules(
+            child = o.optLong("child", 0),
+            limitsVer = o.optString("limitsVer", ""),
+            limits = limits.sortedBy { it.weekday },
+            forbidVer = o.optString("forbidVer", ""),
+            forbid = forbid,
+        )
     }
 
     private fun parseCodes(arr: JSONArray?): List<String> {
@@ -637,7 +867,8 @@ object Proto {
     /**
      * Байты data сообщения. Строки кодируются как json.Marshal в Go (экранирование <, >, &,
      * U+2028/2029), порядок полей фиксирован: так байты совпадают с вектором Go. sticker "" — поля
-     * нет (без стикера); sound уходит всегда (0 — без звука).
+     * нет (без стикера); sound уходит всегда (0 — без звука). exp (протокол 1.6) — сразу после ts;
+     * 0 — поля нет (байты как до 0.8.5).
      */
     fun noteData(
         pc: String,
@@ -650,14 +881,16 @@ object Proto {
         showSec: Int,
         sticker: String,
         sound: Int,
+        exp: Long = 0,
     ): ByteArray {
+        require(exp == 0L || (exp > ts && exp <= ts + MAX_NOTE_AHEAD_MS)) { "exp вне ts…ts + 26 ч" }
         require(noteOk(text) && cleanNote(text) == text) { "текст вне 1…300 знаков" }
         require(showSec in SHOW_SEC) { "showSec не из 0, 10, 30, 60" }
         require(stickerOk(sticker)) { "sticker не из трёх цифр" }
         require(soundOk(sound)) { "sound вне 0…99" }
         val stickerField = if (sticker.isEmpty()) "" else ",\"sticker\":${goQuote(sticker)}"
         val json = "{\"v\":$VERSION,\"t\":\"note\",\"pc\":${goQuote(pc)},\"phone\":${goQuote(phone)}," +
-            "\"seq\":$seq,\"ts\":$ts,\"child\":$child,\"id\":${goQuote(id)},\"text\":${goQuote(text)}," +
+            "\"seq\":$seq,\"ts\":$ts${if (exp > 0) ",\"exp\":$exp" else ""},\"child\":$child,\"id\":${goQuote(id)},\"text\":${goQuote(text)}," +
             "\"showSec\":$showSec$stickerField,\"sound\":$sound}"
         return json.toByteArray(Charsets.UTF_8)
     }

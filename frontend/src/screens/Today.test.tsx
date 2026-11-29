@@ -58,17 +58,17 @@ describe("Today: карточка ребёнка", () => {
     expect(within(misha).queryByRole("button", { name: "Снять блокировку" })).toBeNull();
   });
 
-  // ТЗ 8.3.2 п.3: строка игр под остатком — потраченное из карточки службы и лимит игр.
-  it("«Игры 40 из 60 мин» под остатком", async () => {
+  // ТЗ 8.3.2 п.3, D-121: строка игр под остатком — остаток игр из карточки службы и лимит игр.
+  it("«Игры: осталось 20 мин из 1 ч» под остатком", async () => {
     setup({ children: [mockChild({ gamesUsedS: 2400 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    const games = within(misha).getByText("Игры 40 из 60 мин");
+    const games = within(misha).getByText("Игры: осталось 20 мин из 1 ч");
     const used = within(misha).getByText("осталось из 2:00");
     expect(used.compareDocumentPosition(games) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
   // ТЗ 8.3.2 п.3, R6: строка видео после строки игр.
-  it("«Видео и соцсети 10 из 20 мин» после строки игр", async () => {
+  it("«Видео и соцсети: осталось 10 мин из 20 мин» после строки игр", async () => {
     const limits = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({
       weekday,
       totalMin: 120,
@@ -80,26 +80,42 @@ describe("Today: карточка ребёнка", () => {
     }));
     setup({ children: [mockChild({ limits, gamesUsedS: 2400, videoUsedS: 600 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    const games = within(misha).getByText("Игры 40 из 60 мин");
-    const video = within(misha).getByText("Видео и соцсети 10 из 20 мин");
+    const games = within(misha).getByText("Игры: осталось 20 мин из 1 ч");
+    const video = within(misha).getByText("Видео и соцсети: осталось 10 мин из 20 мин");
     expect(games.compareDocumentPosition(video) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   });
 
-  // Ловит: у ребёнка без лимита видео карточка пишет «Видео 0 мин из 0 мин».
-  it("без лимита видео строки видео нет", async () => {
+  // Ловит (8.3.2 п. 3): у ребёнка без лимита видео карточка пишет «Видео 0 мин из 0 мин» или «время вышло»;
+  // без отдельного лимита — сколько потрачено сегодня.
+  it("без лимита видео — «Видео и соцсети 10 мин», сколько потрачено", async () => {
     const limits = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, totalMin: 120, unlimited: false, gamesMin: 60, gamesUnlimited: false }));
     setup({ children: [mockChild({ limits, videoUsedS: 600 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    expect(within(misha).getByText("Игры 0 из 60 мин")).toBeTruthy();
-    expect(within(misha).queryByText(/^Видео /)).toBeNull();
+    expect(within(misha).getByText("Игры: осталось 1 ч 00 мин из 1 ч")).toBeTruthy();
+    expect(within(misha).getByText("Видео и соцсети 10 мин")).toBeTruthy();
   });
 
-  // Ловит: у ребёнка без лимита игр карточка пишет «Игры 0 мин из 0 мин».
-  it("без лимита игр строки игр нет", async () => {
-    const limits = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, totalMin: 120, unlimited: false }));
-    setup({ children: [mockChild({ limits })] });
+  // Ловит (D-121, D-118): без лимита игр строки нет вовсе или «Игры 193 мин» вместо часов и минут.
+  it("без лимита игр — «Игры 3 ч 13 мин», сколько сыграно", async () => {
+    const limits = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, totalMin: 600, unlimited: false }));
+    setup({ children: [mockChild({ limits, usedS: 193 * 60, gamesUsedS: 193 * 60 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    expect(within(misha).queryByText(/^Игры /)).toBeNull();
+    const games = within(misha).getByText("Игры 3 ч 13 мин");
+    expect(games.className).not.toContain("cc-cat-over");
+  });
+
+  // Ловит (FB-42, D-118): «В копилке 150 мин» вместо часов и минут.
+  it("«В копилке 2 ч 30 мин» от 60 минут, «В копилке 45 мин» меньше часа", async () => {
+    setup({ children: [mockChild({ bonusBalance: 150 }), mockChild({ childId: 2, sid: "S-1-5-21-111-222-333-1002", name: "Даша", bonusBalance: 45 })] });
+    expect(await within(await screen.findByRole("article", { name: "Миша" })).findByText("В копилке 2 ч 30 мин")).toBeTruthy();
+    expect(within(card("Даша")).getByText("В копилке 45 мин")).toBeTruthy();
+  });
+
+  // Ловит (D-118): «Добавлено сегодня: 90 мин» вместо часов и минут.
+  it("«Добавлено сегодня: 1 ч 30 мин»", async () => {
+    setup({ children: [mockChild({ extraMin: 90 })] });
+    const misha = await screen.findByRole("article", { name: "Миша" });
+    expect(within(misha).getByText("Добавлено сегодня: 1 ч 30 мин")).toBeTruthy();
   });
 
   // Ловит: цвет статуса не по ТЗ 8.0 п.3 (зелёный - можно, янтарный - мало, красный - вышло/обход)
@@ -119,9 +135,8 @@ describe("Today: карточка ребёнка", () => {
     vi.setSystemTime(new Date(2026, 9, 25, 12, 0, 0)); // воскресенье без лимита
     setup();
     const misha = await screen.findByRole("article", { name: "Миша" });
-    const [status, num] = within(misha).getAllByText("Без лимита");
-    expect(status.className).toContain("status-ok");
-    expect(num.className).toContain("remain-green");
+    expect(within(misha).getByText("Без лимита").className).toContain("status-ok");
+    expect(within(misha).getByText("Без общего лимита").className).toContain("remain-green");
     expect(within(misha).queryByText(/осталось из/)).toBeNull();
   });
 
@@ -599,31 +614,73 @@ describe("Today: взрослый вид карточки (8.3.2 п. 3, D-109)",
     expect(within(misha).getByText("осталось из 2:00")).toBeTruthy();
   });
 
-  it("без лимита: «Без лимита» зелёным", async () => {
+  // Ловит (8.3.2 п. 3, D-121): без общего лимита крупно «Без лимита» и полоса, а строки игр и видео мелкие.
+  it("без общего лимита: «Без общего лимита» зелёным вместо числа, без полосы, строки игр и видео крупнее", async () => {
     vi.setSystemTime(new Date(2026, 9, 25, 12, 0, 0)); // воскресенье без лимита
     setup();
     const misha = await screen.findByRole("article", { name: "Миша" });
-    const num = within(misha).getAllByText("Без лимита").find((el) => el.className.includes("remain-num"));
-    expect(num?.className).toContain("remain-green");
+    const big = within(misha).getByText("Без общего лимита");
+    expect(big.className).toContain("remain-green");
+    expect(misha.querySelector(".remain-bar")).toBeNull();
+    expect(misha.querySelector(".cc-limits")?.className).toContain("cat-lines--big");
   });
 
-  // Ловит: строки игр и видео не посчитаны из потраченного и лимита (8.3.2 п. 3).
-  it("«Игры 40 из 60 мин» и «Видео и соцсети 10 из 30 мин» из статуса", async () => {
+  it("с общим лимитом строки игр и видео обычного размера", async () => {
+    setup({ children: [withLeft(85)] });
+    const misha = await screen.findByRole("article", { name: "Миша" });
+    expect(misha.querySelector(".remain-bar")).toBeTruthy();
+    expect(misha.querySelector(".cc-limits")?.className).not.toContain("cat-lines--big");
+  });
+
+  // Ловит: строки игр и видео не по остатку службы (8.3.2 п. 3, D-121).
+  it("«Игры: осталось 20 мин из 1 ч» и «Видео и соцсети: осталось 20 мин из 30 мин» из карточки", async () => {
     const limits = twoHours.map((l) => ({ ...l, gamesMin: 60, gamesUnlimited: false, videoMin: 30, videoUnlimited: false }));
     setup({ children: [mockChild({ limits, usedS: 2100, gamesUsedS: 2400, videoUsedS: 600 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    expect(within(misha).getByText("Игры 40 из 60 мин")).toBeTruthy();
-    expect(within(misha).getByText("Видео и соцсети 10 из 30 мин")).toBeTruthy();
+    expect(within(misha).getByText("Игры: осталось 20 мин из 1 ч")).toBeTruthy();
+    expect(within(misha).getByText("Видео и соцсети: осталось 20 мин из 30 мин")).toBeTruthy();
   });
 
-  // Ловит (ревью 0.8.4 M2, класс A): лимит игр уменьшили ниже сыгранного — окно писало «Игры 60 из
-  // 60 мин» (лимит − остаток), телефон из того же отчёта — «Игры 70 из 60 мин». Число одно.
-  it("сыграно больше лимита: «Игры 70 из 60 мин», как на телефоне", async () => {
+  // Ловит (ревью 0.8.4 M2, D-121): лимит игр уменьшили ниже сыгранного — общее время ещё есть, а игры
+  // кончились; окно и телефон пишут одно: «Игры: время вышло» красным.
+  it("сыграно больше лимита: «Игры: время вышло» красным, общий остаток прежний", async () => {
     const limits = twoHours.map((l) => ({ ...l, gamesMin: 60, gamesUnlimited: false, videoMin: 30, videoUnlimited: false }));
     setup({ children: [mockChild({ limits, usedS: 4200, gamesUsedS: 4200, videoUsedS: 2700 })] });
     const misha = await screen.findByRole("article", { name: "Миша" });
-    expect(within(misha).getByText("Игры 70 из 60 мин")).toBeTruthy();
-    expect(within(misha).getByText("Видео и соцсети 45 из 30 мин")).toBeTruthy();
+    expect(within(misha).getByText("0:50").className).toContain("remain-num");
+    expect(within(misha).getByText("Игры: время вышло").className).toContain("cc-cat-over");
+    expect(within(misha).getByText("Видео и соцсети: время вышло").className).toContain("cc-cat-over");
+  });
+
+  // S72 (8.3.2 п. 3): общий 4 ч, игры 1 ч сыграны, видео 30 мин не тронуто — крупно 3:00 зелёным,
+  // «Игры: время вышло» красным, видео обычным цветом.
+  it("S72: общий 3 ч, игры вышли, видео «осталось 30 мин из 30 мин»", async () => {
+    const limits = [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, totalMin: 240, unlimited: false, gamesMin: 60, gamesUnlimited: false, videoMin: 30, videoUnlimited: false }));
+    setup({ children: [mockChild({ limits, usedS: 3600, gamesUsedS: 3600, videoUsedS: 0 })] });
+    const misha = await screen.findByRole("article", { name: "Миша" });
+    expect(within(misha).getByText("3:00").className).toContain("remain-green");
+    expect(within(misha).getByText("Игры: время вышло").className).toContain("cc-cat-over");
+    expect(within(misha).getByText("Видео и соцсети: осталось 30 мин из 30 мин").className).not.toContain("cc-cat-over");
+  });
+
+  // Ловит (REVIEW.md п. 1, PL-92): окно считает остаток игр само (лимит − потрачено), а не берёт число службы
+  // (TodayCard.gamesLeftS — то же, что gamesLeftSec отчёта телефону). Служба сказала «время вышло» —
+  // окно пишет «время вышло», даже если из лимита и потраченного вышло бы другое.
+  it("остаток игр и видео — из карточки службы, не «лимит − потрачено»", async () => {
+    const limits = twoHours.map((l) => ({ ...l, gamesMin: 60, gamesUnlimited: false, videoMin: 30, videoUnlimited: false }));
+    mock = installBackend({ sessionActive: true, children: [mockChild({ limits, usedS: 600, gamesUsedS: 600, videoUsedS: 0 })] });
+    const plain = mock.handler("GetToday");
+    mock.override("GetToday", (req) => {
+      const reply = plain(req);
+      const today = reply.payload as { children: { gamesLeftS: number; videoLeftS: number }[] };
+      today.children[0].gamesLeftS = 0;
+      today.children[0].videoLeftS = 300;
+      return reply;
+    });
+    render(<Today />);
+    const misha = await screen.findByRole("article", { name: "Миша" });
+    expect(within(misha).getByText("Игры: время вышло").className).toContain("cc-cat-over");
+    expect(within(misha).getByText("Видео и соцсети: осталось 5 мин из 30 мин")).toBeTruthy();
   });
 
   it("присутствие: зелёная точка и «За компьютером с 18:20»", async () => {

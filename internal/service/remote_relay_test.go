@@ -31,6 +31,8 @@ type testRelay struct {
 	reports  []remote.Signed
 	unpairs  []string
 	requests int
+	// onReport — крючок теста: зовётся на каждом pc/report до ответа (вне r.mu).
+	onReport func(remote.Signed)
 }
 
 func newTestRelay(t testing.TB) *testRelay {
@@ -154,7 +156,11 @@ func (r *testRelay) hReport(w http.ResponseWriter, q *http.Request, _ string) {
 	}
 	r.mu.Lock()
 	r.reports = append(r.reports, in.Body)
+	hook := r.onReport
 	r.mu.Unlock()
+	if hook != nil {
+		hook(in.Body)
+	}
 	r.send(w, 200, nil)
 }
 

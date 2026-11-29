@@ -71,6 +71,7 @@ type fakeHost struct {
 	pending    []PendingReport
 	onApply    func()
 	beforeLock func() // ApplyCommand до блокировки
+	noteCode   string // ApplyNote отвечает этим кодом (временный отказ службы)
 	forceStale atomic.Bool
 	panicOnce  atomic.Bool
 	applyEnter atomic.Int32
@@ -164,6 +165,22 @@ func (h *fakeHost) ApplyNote(gen int64, n Note) (string, int64) {
 	if h.st.Phone == nil {
 		return ErrCodeNotPaired, h.st.LastSeq
 	}
+	if h.noteCode != "" {
+		return h.noteCode, h.st.LastSeq
+	}
+	if n.Exp > 0 { // как служба 0.8.5 (R-2): seq не сверяется и не пишется, повтор — по id
+		if n.Child != 3 {
+			return ErrCodeNoChild, h.st.LastSeq
+		}
+		for _, r := range h.notes {
+			if r.ID == n.ID {
+				return "", h.st.LastSeq
+			}
+		}
+		h.applied = append(h.applied, fmt.Sprintf("exp:note:%s:%d", n.ID, n.Exp))
+		h.notes = append(h.notes, NoteReport{ID: n.ID, Child: n.Child, State: NoteQueued, AtMs: 1})
+		return "", h.st.LastSeq
+	}
 	if n.Seq <= h.st.LastSeq {
 		return ErrCodeReplay, h.st.LastSeq
 	}
@@ -246,6 +263,64 @@ func (h *fakeHost) ApplyDecide(gen, seq int64, key, cat string) (string, string,
 	return "", ErrCodeNotFound, seq
 }
 
+// ApplyEndBreak — «Закончить перерыв» (D-123): как ApplyNoForbidden; перерыва нет — ok без изменений.
+func (h *fakeHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+	h.applyEnter.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if code, last := h.takeSeq(gen, seq); code != "" {
+		return "", code, last
+	}
+	if childID != 3 {
+		return "", ErrCodeNoChild, seq
+	}
+	h.applied = append(h.applied, fmt.Sprintf("%d:endBreak", seq))
+	if h.children[0].Rest != RestActive {
+		return "Перерыва сейчас нет", "", seq
+	}
+	h.children[0].Rest, h.children[0].RestUntilMs = RestNone, 0
+	return "Перерыв закончен", "", seq
+}
+
+// ApplyRules — как служба 0.8.5 (протокол 5е): проверка полей окна до seq (invalid), затем seq,
+// ребёнок, версии (changed), запись. Правила фейка: rules, версии "L1"/"F1"; Forbid nil — проверка,
+// что связь отдаёт телефону [], а не null.
+func (h *fakeHost) ApplyRules(gen int64, c Command) RulesOutcome {
+	h.applyEnter.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	rules := func() *Rules {
+		return &Rules{Child: 3, LimitsVer: "L1", Limits: []RuleLimit{{Weekday: 1, TotalMin: 60}}, ForbidVer: "F1"}
+	}
+	if c.Op == OpRulesSet {
+		for i, l := range c.Limits {
+			if l.TotalMin > 1440 {
+				return RulesOutcome{Code: ErrCodeInvalid, Msg: "Не больше 24 ч", Field: fmt.Sprintf("limits.%d", i), LastSeq: h.st.LastSeq}
+			}
+		}
+		for i, iv := range c.Forbid {
+			if iv.StartMin == iv.EndMin {
+				idx := i
+				return RulesOutcome{Code: ErrCodeInvalid, Msg: "Начало и конец совпадают", Field: "end", ForbidIdx: &idx, LastSeq: h.st.LastSeq}
+			}
+		}
+	}
+	if code, last := h.takeSeq(gen, c.Seq); code != "" {
+		return RulesOutcome{Code: code, LastSeq: last}
+	}
+	if c.Child != 3 {
+		return RulesOutcome{Code: ErrCodeNoChild, LastSeq: c.Seq}
+	}
+	h.applied = append(h.applied, fmt.Sprintf("%d:%s:%v:%s:%v:%s", c.Seq, c.Op, c.HasLimits, c.LimitsVer, c.HasForbid, c.ForbidVer))
+	if c.Op == OpRulesGet {
+		return RulesOutcome{LastSeq: c.Seq, Rules: rules()}
+	}
+	if c.HasLimits && c.LimitsVer != "L1" || c.HasForbid && c.ForbidVer != "F1" {
+		return RulesOutcome{Code: ErrCodeChanged, LastSeq: c.Seq, Rules: rules()}
+	}
+	return RulesOutcome{Msg: "Сохранено. Новые правила уже действуют", LastSeq: c.Seq, Rules: rules(), WithReport: true}
+}
+
 func (h *fakeHost) Pending() ([]PendingReport, int) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
@@ -301,6 +376,7 @@ type rig struct {
 	clock *fakeClock
 	sl    *sleeper
 	tick  time.Duration
+	sleep func(ctx context.Context, d time.Duration) bool // nil — g.sl.Sleep (пауза 1 мс)
 }
 
 func newRig(t *testing.T, prep func(*rig)) *rig {
@@ -313,7 +389,11 @@ func newRig(t *testing.T, prep func(*rig)) *rig {
 	if err != nil {
 		t.Fatal(err)
 	}
-	g.l = NewLink(Config{URL: u, Host: g.h, Now: g.clock.Now, Sleep: g.sl.Sleep, ReportEvery: time.Hour, tick: g.tick})
+	sleep := g.sl.Sleep
+	if g.sleep != nil {
+		sleep = g.sleep
+	}
+	g.l = NewLink(Config{URL: u, Host: g.h, Now: g.clock.Now, Sleep: sleep, ReportEvery: time.Hour, tick: g.tick})
 	g.h.link = g.l
 	t.Cleanup(func() {
 		g.l.Stop()
@@ -872,6 +952,93 @@ func TestLinkNoteTable(t *testing.T) {
 	}
 	if st, _, _, _ := g.h.get(); st.LastSeq != 10 {
 		t.Fatalf("LastSeq %d", st.LastSeq)
+	}
+}
+
+// Ловит (протокол 1.6, D-120, R-2, П1-1): сообщение с exp, ждавшее на сервере, после «+15» с
+// бо́льшим номером отклоняется как replay; повторная выдача того же id показывается второй раз;
+// временный отказ службы (stale) отвечается телефону и сервер удаляет ждущее сообщение, хотя оно
+// применилось бы через минуту; окончательный отказ (range, no_child, expired) остаётся без ответа.
+func TestLinkNoteExp(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 10) })
+	g.start()
+	now := g.clock.Ms()
+	exp := now + 3*3600000
+	note := func(seq, ts int64, id, expRaw string, child int64) []byte {
+		n := Note{V: 1, T: TypeNote, PC: "pc-x", Phone: "ph1", Seq: seq, TS: ts, Child: child, ID: id, Text: "Иди ужинать"}
+		if expRaw != "" {
+			n.ExpRaw = json.RawMessage(expRaw)
+		}
+		raw, _ := json.Marshal(n)
+		return raw
+	}
+	expS := fmt.Sprint(exp)
+	send := func(raw []byte) (CmdResult, bool) {
+		t.Helper()
+		s, _ := Sign(phone, raw)
+		rep, ok := g.r.sendFrom("ph1", KindNote, s, noReply*2)
+		if !ok {
+			return CmdResult{}, false
+		}
+		var sr Signed
+		json.Unmarshal(rep.Body, &sr)
+		data, err := Verify(&pcKey.PublicKey, sr)
+		if err != nil {
+			t.Fatal("ответ без подписи компьютера")
+		}
+		var res CmdResult
+		json.Unmarshal(data, &res)
+		if res.Cmd != HashData(raw) || res.T != TypeNoteR {
+			t.Fatalf("ответ не на это сообщение: %s", data)
+		}
+		return res, true
+	}
+	if res, _ := g.cmdReply(phone, pcKey, cmdData(11, now, 3, `"delta":15`)); !res.OK {
+		t.Fatalf("+15: %+v", res)
+	}
+	steps := []struct {
+		name   string
+		raw    []byte
+		reply  bool
+		code   string
+		stale  bool // служба отвечает stale
+		before int  // сколько записей применено после шага
+	}{
+		{"после +15, seq 5", note(5, now-2*3600000, "n-1", expS, 3), true, "", false, 2},
+		{"повтор того же id", note(5, now-2*3600000, "n-1", expS, 3), true, "", false, 2},
+		{"служба: stale", note(6, now, "n-2", expS, 3), false, "", true, 2},
+		{"ts через 6 мин", note(6, now+6*60000, "n-2", expS, 3), false, "", false, 2},
+		{"после stale — принято", note(6, now, "n-2", expS, 3), true, "", false, 3},
+		{"exp строкой", note(7, now, "n-3", `"`+expS+`"`, 3), true, ErrCodeRange, false, 3},
+		{"нет ребёнка", note(7, now, "n-3", expS, 99), true, ErrCodeNoChild, false, 3},
+		{"без exp, ts −6 мин: ответ как в 1.5", note(12, now-6*60000, "n-4", "", 3), true, ErrCodeStale, false, 3},
+	}
+	for _, st := range steps {
+		g.h.mu.Lock()
+		g.h.noteCode = ""
+		if st.stale {
+			g.h.noteCode = ErrCodeStale
+		}
+		g.h.mu.Unlock()
+		res, ok := send(st.raw)
+		if ok != st.reply {
+			t.Fatalf("%s: ответ %v, нужно %v (%+v)", st.name, ok, st.reply, res)
+		}
+		if ok && (res.Error != st.code || res.OK != (st.code == "")) {
+			t.Fatalf("%s: %+v, нужно %q", st.name, res, st.code)
+		}
+		if _, applied, _, _ := g.h.get(); len(applied) != st.before {
+			t.Fatalf("%s: применено %v", st.name, applied)
+		}
+	}
+	want := "11:+15 exp:note:n-1:" + expS + " exp:note:n-2:" + expS
+	if st, applied, _, _ := g.h.get(); strings.Join(applied, " ") != want || st.LastSeq != 11 {
+		t.Fatalf("применены %v, LastSeq %d", applied, st.LastSeq)
+	}
+	if g.h.logsWith("сообщение не принято, ждёт повтора") == 0 {
+		t.Fatal("временный отказ не записан в журнал работы")
 	}
 }
 
@@ -1597,4 +1764,145 @@ func TestReportHasPendingAndBank(t *testing.T) {
 	if !bytes.Contains(data, []byte(`"pending":[],"pendingCount":0`)) {
 		t.Fatalf("пустой pending: %s", data)
 	}
+}
+
+// Ловит (протокол 5е): rulesGet/rulesSet уходят в ApplyCommand или другой метод Host; ответ rulesGet
+// несёт отчёт (лишний размер) или не несёт rules; rulesSet ok без отчёта; changed без свежих rules;
+// invalid без message, field, forbidIdx или с потраченным номером; forbid уходит телефону null;
+// отказ по виду (range) доходит до Host.
+func TestLinkRules(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	now := g.clock.Ms()
+	week := ruleWeek(ruleDay)
+	fri := `[{"weekday":5,"startMin":1260,"endMin":420}]`
+	steps := []struct {
+		name      string
+		seq       int64
+		child     int64
+		fields    string
+		code      string
+		msg       string
+		rules     bool
+		report    bool
+		field     string
+		forbidIdx int // −1 — поля нет
+		lastSeq   int64
+	}{
+		{"rulesGet", 1, 3, `"op":"rulesGet"`, "", "", true, false, "", -1, 0},
+		{"rulesSet лимиты", 2, 3, `"op":"rulesSet","limitsVer":"L1","limits":` + week, "", "Сохранено. Новые правила уже действуют", true, true, "", -1, 0},
+		{"rulesSet обе части", 3, 3, `"op":"rulesSet","limitsVer":"L1","limits":` + week + `,"forbidVer":"F1","forbid":` + fri, "", "Сохранено. Новые правила уже действуют", true, true, "", -1, 0},
+		{"старая версия", 4, 3, `"op":"rulesSet","forbidVer":"F0","forbid":` + fri, ErrCodeChanged, "", true, false, "", -1, 4},
+		{"25 ч", 5, 3, `"op":"rulesSet","limitsVer":"L1","limits":[` + ruleDay(1) + `,{"weekday":2,"totalMin":1500}]`, ErrCodeInvalid, "Не больше 24 ч", false, false, "limits.1", -1, 4},
+		{"начало равно концу", 5, 3, `"op":"rulesSet","forbidVer":"F1","forbid":[{"weekday":5,"startMin":1260,"endMin":420},{"weekday":6,"startMin":600,"endMin":600}]`, ErrCodeInvalid, "Начало и конец совпадают", false, false, "end", 1, 4},
+		{"range: 7 промежутков", 5, 3, `"op":"rulesSet","forbidVer":"F1","forbid":[` + strings.Join(ruleIntervals(3, 7), ",") + `]`, ErrCodeRange, "", false, false, "", -1, 4},
+		{"нет ребёнка", 5, 9, `"op":"rulesGet"`, ErrCodeNoChild, "", false, false, "", -1, 5},
+		{"после отказов номер 6", 6, 3, `"op":"rulesGet"`, "", "", true, false, "", -1, 0},
+	}
+	for _, st := range steps {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, now, st.child, st.fields))
+		if res.Error != st.code || res.OK != (st.code == "") || res.Message != st.msg {
+			t.Fatalf("%s: %s", st.name, data)
+		}
+		if (res.Rules != nil) != st.rules || (res.Report != nil) != st.report || res.Field != st.field || (res.ForbidIdx != nil) != (st.forbidIdx >= 0) {
+			t.Fatalf("%s: rules/report/field/forbidIdx: %s", st.name, data)
+		}
+		if st.forbidIdx >= 0 && *res.ForbidIdx != st.forbidIdx {
+			t.Fatalf("%s: forbidIdx %d", st.name, *res.ForbidIdx)
+		}
+		if st.rules && (!bytes.Contains(data, []byte(`"forbid":[]`)) || res.Rules.LimitsVer != "L1" || len(res.Rules.Limits) != 1) {
+			t.Fatalf("%s: rules %s", st.name, data)
+		}
+		if !res.OK && (res.LastSeq == nil || *res.LastSeq != st.lastSeq) {
+			t.Fatalf("%s: lastSeq %v, нужно %d", st.name, res.LastSeq, st.lastSeq)
+		}
+		if st.report && (res.Report.Children[0].Today != nil || res.Report.Phone != "ph1") {
+			t.Fatalf("%s: отчёт %s", st.name, data)
+		}
+	}
+	want := "1:rulesGet:false::false: 2:rulesSet:true:L1:false: 3:rulesSet:true:L1:true:F1 4:rulesSet:false::true:F0 6:rulesGet:false::false:"
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != want {
+		t.Fatalf("применены:\n%v\nнужно\n%v", applied, want)
+	}
+	// До Host дошли все, кроме range (invalid проверяет Host до номера, как служба).
+	if n := g.h.applyEnter.Load(); n != 8 {
+		t.Fatalf("Host вызван %d раз, нужно 8", n)
+	}
+}
+
+// Ловит (протокол 5б, D-123): endBreak уходит в ApplyCommand (доп. время 0 — range с тратой seq) или
+// в ApplyNoForbidden; ответ без отчёта (телефон не узнает, что перерыв кончился) или с перерывом;
+// delta у endBreak доходит до Host.
+func TestLinkEndBreak(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) {
+		g.h.st, pcKey = pairedState(t, g.r, phone, 0)
+		g.h.children[0].Rest, g.h.children[0].RestUntilMs = RestActive, 1763491200000
+	})
+	g.start()
+	now := g.clock.Ms()
+	steps := []struct {
+		seq    int64
+		child  int64
+		fields string
+		code   string
+		msg    string
+	}{
+		{1, 3, `"op":"endBreak"`, "", "Перерыв закончен"},
+		{2, 3, `"op":"endBreak"`, "", "Перерыва сейчас нет"},
+		{3, 3, `"op":"endBreak","delta":15`, ErrCodeRange, ""},
+		{3, 9, `"op":"endBreak"`, ErrCodeNoChild, ""},
+		{3, 3, `"op":"endBreak"`, ErrCodeReplay, ""},
+	}
+	for i, st := range steps {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, now, st.child, st.fields))
+		if res.Error != st.code || res.OK != (st.code == "") || res.Message != st.msg {
+			t.Fatalf("шаг %d: %s", i, data)
+		}
+		if res.OK && (res.Report == nil || res.Report.Children[0].Rest != RestNone || res.Report.Children[0].RestUntilMs != 0) {
+			t.Fatalf("шаг %d: отчёт после конца перерыва: %s", i, data)
+		}
+	}
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != "1:endBreak 2:endBreak" {
+		t.Fatalf("применены %v", applied)
+	}
+	// range (delta) и replay после no_child (seq 3 уже записан) отсекает CheckCommand до Host.
+	if n := g.h.applyEnter.Load(); n != 3 {
+		t.Fatalf("Host вызван %d раз, нужно 3", n)
+	}
+}
+
+// Ловит (протокол 5а: отчёт уходит сразу при смене состояния): сообщение пришло после срока, служба
+// записала expired — ответ noter без отчёта, а pc/report не отправлен; телефон увидит отметку
+// «не доставлено» только с отчётом раз в ReportEvery (в проде 60 с).
+func TestLinkNoteExpiredSendsReport(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	_, _, _, before := g.r.snapshot()
+	g.h.mu.Lock()
+	g.h.noteCode = ErrCodeExpired
+	g.h.notes = []NoteReport{{ID: "n-late", Child: 3, State: NoteExpired, AtMs: g.clock.Ms()}}
+	g.h.mu.Unlock()
+	now := g.clock.Ms()
+	// Подпись телефона свежая (ts < exp), а срок по часам службы уже прошёл: решает служба (R-3).
+	n := Note{V: 1, T: TypeNote, PC: "pc-x", Phone: "ph1", Seq: 1, TS: now, Child: 3, ID: "n-late", Text: "Иди ужинать",
+		ExpRaw: json.RawMessage(fmt.Sprint(now + 1000))}
+	raw, _ := json.Marshal(n)
+	s, _ := Sign(phone, raw)
+	if _, ok := g.r.sendFrom("ph1", KindNote, s, noReply*2); !ok {
+		t.Fatal("нет ответа на сообщение после срока")
+	}
+	waitFor(t, "pc/report с отметкой expired", func() bool {
+		_, _, _, reps := g.r.snapshot()
+		if len(reps) <= len(before) {
+			return false
+		}
+		data, _ := Verify(&pcKey.PublicKey, reps[len(reps)-1])
+		return bytes.Contains(data, []byte(`"id":"n-late"`))
+	})
 }

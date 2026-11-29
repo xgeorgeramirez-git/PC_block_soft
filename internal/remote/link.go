@@ -73,6 +73,10 @@ type Host interface {
 	// Уже снят или сегодня запретных часов нет — code "" с сообщением, журнал не пишется.
 	// code: "" | replay | no_child | stale | not_paired.
 	ApplyNoForbidden(gen int64, seq int64, childID int64) (msg string, code string, lastSeq int64)
+	// ApplyEndBreak — «Закончить перерыв» (раздел 5б, D-123): как ApplyNoForbidden — gen → seq → запись
+	// LastSeq = seq → ребёнок → та же функция, что кнопка экрана перерыва. Перерыва нет — code "" с
+	// сообщением «Перерыва сейчас нет», журнал не пишется. code: "" | replay | no_child | stale | not_paired.
+	ApplyEndBreak(gen, seq, childID int64) (msg, code string, lastSeq int64)
 	// ApplyNote — сообщение ребёнку (раздел 5а) под той же блокировкой и в той же нумерации seq,
 	// что ApplyCommand: gen не текущий — отказ; seq ≤ LastSeq — replay; иначе записать LastSeq = seq,
 	// затем поставить сообщение в очередь показа. code: "" | replay | no_child | stale | not_paired.
@@ -88,6 +92,12 @@ type Host interface {
 	// ApplyDecide — решение о программе с ключом key (раздел 5д), cat — Cat*.
 	// code: "" | replay | range | stale | not_paired | not_found.
 	ApplyDecide(gen, seq int64, key, cat string) (msg, code string, lastSeq int64)
+	// ApplyRules — лимиты и запретные часы (раздел 5е): rulesSet — проверка правил окна до seq
+	// (invalid с Field/ForbidIdx и текстом окна, номер не тратится), затем gen → seq → запись LastSeq →
+	// ребёнок → сверка версий (changed со свежими Rules) → запись теми же функциями, что окно;
+	// rulesGet — gen → seq → ребёнок → Rules. code: "" | replay | no_child | stale | not_paired |
+	// invalid | changed | range.
+	ApplyRules(gen int64, c Command) RulesOutcome
 	// Pending — ждущие решения для отчёта: по убыванию lastMs, не больше MaxPending, и сколько всего.
 	Pending() (rows []PendingReport, total int)
 	// Children — строки детей для отчёта; withToday — со «Статистикой за сегодня» (только отчёт
@@ -201,6 +211,66 @@ type run struct {
 	credMu sync.Mutex
 	token  string
 	credCh chan struct{} // закрывается при смене токена
+	// Под credMu (протокол 1.6, раздел 7): key — ключ компьютера после ensureRegistered (для
+	// FinalReport вне горутины отправки, П1-9); final — ушёл последний отчёт (Power*): обычные
+	// отчёты не шлются до Resume или остановки связи, П1-6, R-10; step — отмена шага опроса
+	// (запрос и пауза) для Resume; resumed — Resume был во время шага.
+	key     *ecdsa.PrivateKey
+	final   string
+	step    context.CancelFunc
+	resumed bool
+
+	slot chan struct{} // ёмкость 1: отправка pc/report — обычный и последний не перемешиваются
+}
+
+func (r *run) setKey(k *ecdsa.PrivateKey) {
+	r.credMu.Lock()
+	r.key = k
+	r.credMu.Unlock()
+}
+
+func (r *run) pcKey() *ecdsa.PrivateKey {
+	r.credMu.Lock()
+	defer r.credMu.Unlock()
+	return r.key
+}
+
+func (r *run) finalPower() string {
+	r.credMu.Lock()
+	defer r.credMu.Unlock()
+	return r.final
+}
+
+// stepCtx — контекст одного шага опроса: Resume отменяет его, не трогая поколение. Resume до
+// начала шага паузы не оставляет — флаг сброшен.
+func (r *run) stepCtx() (context.Context, context.CancelFunc) {
+	ctx, cancel := context.WithCancel(r.ctx)
+	r.credMu.Lock()
+	r.step, r.resumed = cancel, false
+	r.credMu.Unlock()
+	return ctx, cancel
+}
+
+// resume — Resume: идущий шаг опроса (запрос или пауза) обрывается, последний отчёт снят — любой:
+// «выключен» тоже приходит при уходе в сон без вошедших пользователей (R-10, быстрый запуск
+// Windows 11), а связь при этом не выключается. Настоящая остановка службы выключает связь, и
+// Resume тогда до поколения не доходит.
+func (r *run) resume() {
+	r.credMu.Lock()
+	defer r.credMu.Unlock()
+	r.final = ""
+	r.resumed = true
+	if r.step != nil {
+		r.step()
+	}
+}
+
+func (r *run) takeResumed() bool {
+	r.credMu.Lock()
+	defer r.credMu.Unlock()
+	was := r.resumed
+	r.resumed = false
+	return was
 }
 
 func (r *run) creds() (string, chan struct{}) {
@@ -277,7 +347,7 @@ func (l *Link) Start() int64 {
 	r := &run{
 		gen: genCounter.Add(1), ctx: ctx, cancel: cancel,
 		wake: make(chan struct{}, 1), msgs: make(chan []Msg, 1), unauth: make(chan string, 1),
-		credCh: make(chan struct{}), done: make(chan struct{}),
+		credCh: make(chan struct{}), done: make(chan struct{}), slot: make(chan struct{}, 1),
 	}
 	r.left.Store(2)
 	l.gen, l.run = r.gen, r
@@ -378,6 +448,72 @@ func (l *Link) Unpair(phoneID string) { l.push(action{kind: actUnpair, phoneID: 
 
 // Changed — отчёт телефону вне очереди (после изменения в окне родителя).
 func (l *Link) Changed() { l.push(action{kind: actReport}, nil) }
+
+// FinalReport — последний отчёт перед выключением или сном (протокол 1.6, раздел 7, D-119): строит
+// отчёт с today (как обычный pc/report), Power/PowerMs, подписывает и шлёт pc/report один раз со
+// сроком timeout (≤ 5 с), без повторов. Вызывать БЕЗ блокировки хозяина (Host.Children берёт её).
+// false — связь выключена, телефона нет, идёт привязка, не ушло за срок или ошибка.
+//
+// Шлёт не через очередь заданий отправки (она может быть занята): токен — run.creds(), ключ —
+// закэшированный на поколении (П1-9). После вызова обычные отчёты не уходят до Resume или остановки
+// связи (П1-6, R-10: off бывает и при сне), иначе следующий отчёт стёр бы power на сервере.
+func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bool {
+	l.mu.Lock()
+	r := l.run
+	pairing := l.pair.Stage == StageCode || l.pair.Stage == StageWaitNonce || l.pair.Stage == StageCompare
+	l.mu.Unlock()
+	if r == nil || pairing {
+		return false
+	}
+	tok, _ := r.creds()
+	key := r.pcKey()
+	if tok == "" || key == nil {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, timeout)
+	defer cancel()
+	rep, ok := l.buildReport(true)
+	if !ok {
+		return false
+	}
+	r.credMu.Lock()
+	r.final = power
+	r.credMu.Unlock()
+	rep.Power, rep.PowerMs = power, at.UnixMilli()
+	raw, err := fitReport(rep, MaxReportBody)
+	if err != nil {
+		return false
+	}
+	signed, err := Sign(key, raw)
+	if err != nil {
+		return false
+	}
+	select {
+	case r.slot <- struct{}{}:
+	case <-ctx.Done():
+		l.cfg.Host.Logf("связь с телефоном: последний отчёт не отправлен: занята отправка")
+		return false
+	}
+	err = l.client(tok).SendReport(ctx, signed)
+	<-r.slot
+	if err != nil {
+		l.cfg.Host.Logf("связь с телефоном: последний отчёт не отправлен (%s)", errCode(err))
+		return false
+	}
+	return true
+}
+
+// Resume — компьютер проснулся: пауза опроса сброшена, обычный отчёт уходит сразу (как Changed).
+func (l *Link) Resume() {
+	l.mu.Lock()
+	r := l.run
+	l.mu.Unlock()
+	if r == nil {
+		return
+	}
+	r.resume()
+	l.Changed()
+}
 
 // push кладёт задание текущему поколению; не ждёт и не ходит в сеть.
 func (l *Link) push(a action, under func()) bool {
@@ -568,13 +704,21 @@ func (l *Link) poll(r *run) {
 				return
 			}
 		}
-		ctx, cancel := context.WithTimeout(r.ctx, pollTimeout)
+		step, stepCancel := r.stepCtx()
+		ctx, cancel := context.WithTimeout(step, pollTimeout)
 		msgs, err := l.client(tok).Poll(ctx, pollWait)
 		cancel()
 		if r.ctx.Err() != nil {
+			stepCancel()
 			return
 		}
+		if err != nil && r.takeResumed() { // Resume оборвал запрос: соединение после сна не годится
+			stepCancel()
+			fails = 0
+			continue
+		}
 		if isUnauthorized(err) {
+			stepCancel()
 			l.update(r, func() { l.status.Online = false })
 			select {
 			case r.unauth <- tok:
@@ -595,11 +739,17 @@ func (l *Link) poll(r *run) {
 			l.netFail("опрос", err)
 			d := l.backoff(fails)
 			fails++
-			if !l.cfg.Sleep(r.ctx, d) {
+			slept := l.cfg.Sleep(step, d)
+			stepCancel()
+			if r.ctx.Err() != nil {
 				return
+			}
+			if !slept || r.takeResumed() { // Resume во время паузы: опрос сразу, счёт пауз с начала
+				fails = 0
 			}
 			continue
 		}
+		stepCancel()
 		fails = 0
 		l.netOK()
 		now := l.cfg.Now().UnixMilli()
@@ -774,6 +924,7 @@ func (w *worker) ensureRegistered() bool {
 			continue
 		}
 		w.key = key
+		w.r.setKey(key)
 		w.pcDER, _ = unb64(MarshalPub(&key.PublicKey))
 		w.tok = st.PCToken
 		w.rereg = false
@@ -1046,6 +1197,8 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 		switch cmd.Op {
 		case OpNoForbidden:
 			a.msg, a.code, a.lastSeq = w.h.ApplyNoForbidden(w.r.gen, cmd.Seq, cmd.Child)
+		case OpEndBreak:
+			a.msg, a.code, a.lastSeq = w.h.ApplyEndBreak(w.r.gen, cmd.Seq, cmd.Child)
 		case OpBankAdd, OpBankClear:
 			a.msg, a.code, a.lastSeq = w.h.ApplyBank(w.r.gen, cmd.Seq, cmd.Child, cmd.Op, cmd.Delta)
 		case OpPromoList, OpPromoCreate, OpPromoGen, OpPromoDelete:
@@ -1056,6 +1209,15 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 			}
 		case OpDecide:
 			a.msg, a.code, a.lastSeq = w.h.ApplyDecide(w.r.gen, cmd.Seq, cmd.Key, cmd.Cat)
+		case OpRulesGet, OpRulesSet:
+			out := w.h.ApplyRules(w.r.gen, cmd)
+			a.msg, a.code, a.lastSeq, a.noReport = out.Msg, out.Code, out.LastSeq, !out.WithReport
+			if out.Code == "" || out.Code == ErrCodeChanged {
+				a.rules = normalizeRules(out.Rules)
+			}
+			if out.Code == ErrCodeInvalid {
+				a.field, a.forbidIdx = out.Field, out.ForbidIdx
+			}
 		default:
 			a.msg, a.code, a.lastSeq = w.h.ApplyCommand(w.r.gen, cmd.Seq, cmd.Child, cmd.Delta)
 		}
@@ -1083,7 +1245,19 @@ func (w *worker) onNote(m Msg, v any, perr error) {
 	if code == "" {
 		code, lastSeq = w.h.ApplyNote(w.r.gen, note)
 	}
+	if note.ExpRaw != nil && code == ErrCodeStale {
+		// Ждущее сообщение (протокол 1.6, П1-1): временный отказ (поколение, остановка, сбой записи,
+		// часы компьютера отстают) без ответа — сервер выдаст его снова через 60 с. Ответ удалил бы
+		// его с сервера. Окончательные итоги (ok, range, expired, no_child…) отвечаются как обычно.
+		w.l.logRate("note-wait", "связь с телефоном: сообщение не принято, ждёт повтора (%s)", code)
+		return
+	}
 	w.reply(m, st, s, now, answer{kind: KindNoteR, typ: TypeNoteR, seq: note.Seq, code: code, lastSeq: lastSeq})
+	if code == ErrCodeExpired {
+		// Служба записала отметку «не доставлено» (R-3): отказ идёт без отчёта, а отметка — смена
+		// состояния сообщения, отчёт уходит сразу (раздел 5а), не через ReportEvery.
+		w.reportDue = true
+	}
 }
 
 // answer — что сказать телефону на команду или сообщение. promo — команда промокодов: ответ без
@@ -1097,6 +1271,27 @@ type answer struct {
 	promo     bool
 	promos    *PromoList
 	codes     []string
+	// Раздел 5е: rules — у rulesGet, rulesSet ok и changed; noReport — удачный ответ без отчёта
+	// (rulesGet); field, forbidIdx — у invalid (message тогда тоже уходит: текст окна у поля).
+	rules     *Rules
+	noReport  bool
+	field     string
+	forbidIdx *int
+}
+
+// normalizeRules — копия правил для ответа: пустые списки [] (Go nil ушёл бы телефону как null).
+func normalizeRules(r *Rules) *Rules {
+	if r == nil {
+		return nil
+	}
+	out := *r
+	if out.Limits == nil {
+		out.Limits = []RuleLimit{}
+	}
+	if out.Forbid == nil {
+		out.Forbid = []RuleInterval{}
+	}
+	return &out
 }
 
 // reply подписывает и отправляет ответ cmdr или noter: cmd — хэш подписанных данных телефона;
@@ -1114,8 +1309,8 @@ func (w *worker) reply(m Msg, st State, s Signed, now time.Time, a answer) {
 	res := CmdResult{V: ProtoVersion, T: a.typ, PC: st.PCID, Phone: m.From, Seq: a.seq, Cmd: hash, TS: now.UnixMilli(), OK: a.code == ""}
 	if res.OK {
 		res.Message = a.msg
-		if !a.promo {
-			if rep, ok := w.buildReport(false); ok {
+		if !a.promo && !a.noReport {
+			if rep, ok := w.l.buildReport(false); ok {
 				res.Report = &rep
 			}
 		}
@@ -1124,9 +1319,12 @@ func (w *worker) reply(m Msg, st State, s Signed, now time.Time, a answer) {
 	} else {
 		res.Error = a.code
 		res.LastSeq = &a.lastSeq
+		if a.code == ErrCodeInvalid {
+			res.Message, res.Field, res.ForbidIdx = a.msg, a.field, a.forbidIdx
+		}
 		w.l.logRate(a.kind+"-"+a.code, "связь с телефоном: %s (%s)", rejected(a.kind), a.code)
 	}
-	res.Promos = a.promos
+	res.Promos, res.Rules = a.promos, a.rules
 	raw, err := fitReply(res, a.kind, m.ID, m.From, MaxReportBody)
 	if err != nil {
 		return
@@ -1157,27 +1355,33 @@ func rejected(kind string) string {
 // ---------- отчёт (протокол, раздел 6) ----------
 
 // buildReport — отчёт для привязанного телефона; withToday — со статистикой за сегодня (только
-// pc/report). false — телефона нет.
-func (w *worker) buildReport(withToday bool) (Report, bool) {
-	st := w.h.LoadState()
+// pc/report). false — телефона нет. Методы Host берут блокировку службы сами: звать без l.mu.
+func (l *Link) buildReport(withToday bool) (Report, bool) {
+	h := l.cfg.Host
+	st := h.LoadState()
 	if st.Phone == nil {
 		return Report{}, false
 	}
-	ch := w.h.Children(withToday)
+	ch := h.Children(withToday)
 	if ch == nil {
 		ch = []ChildReport{}
 	}
-	pend, total := w.h.Pending()
+	pend, total := h.Pending()
 	if pend == nil {
 		pend = []PendingReport{}
 	}
-	return Report{V: ProtoVersion, T: TypeReport, PC: st.PCID, Phone: st.Phone.ID, TS: w.now().UnixMilli(), Children: ch, Notes: w.h.Notes(),
+	return Report{V: ProtoVersion, T: TypeReport, PC: st.PCID, Phone: st.Phone.ID, TS: l.cfg.Now().UnixMilli(), Children: ch, Notes: h.Notes(),
 		Pending: pend, PendingCount: total}, true
 }
 
+// sendReport — обычный отчёт pc/report. После последнего отчёта (FinalReport) не шлётся, а
+// стоявший в очереди отбрасывается (П1-6).
 func (w *worker) sendReport() {
 	w.lastReport, w.reportDue = w.now(), false // сбой — следующая попытка по расписанию
-	rep, ok := w.buildReport(true)
+	if w.r.finalPower() != "" {
+		return
+	}
+	rep, ok := w.l.buildReport(true)
 	if !ok {
 		return
 	}
@@ -1187,6 +1391,15 @@ func (w *worker) sendReport() {
 	}
 	s, err := Sign(w.key, raw)
 	if err != nil {
+		return
+	}
+	select {
+	case w.r.slot <- struct{}{}:
+	case <-w.r.ctx.Done():
+		return
+	}
+	defer func() { <-w.r.slot }()
+	if w.r.finalPower() != "" { // последний отчёт ушёл, пока этот собирался
 		return
 	}
 	err = w.call(func(ctx context.Context, c *Client) error { return c.SendReport(ctx, s) })

@@ -257,11 +257,11 @@ func TestGamesInStatusCardAndMyToday(t *testing.T) {
 		t.Fatalf("карточек %d", len(today.Children))
 	}
 	m, d := today.Children[0], today.Children[1]
-	if m.GamesText != "Игры 20 мин из 1 ч" || m.PendingPrograms != 2 {
-		t.Errorf("карточка Миши: игры %q, ждут %d; want «Игры 20 мин из 1 ч», 2", m.GamesText, m.PendingPrograms)
+	if m.GamesText != "Игры: осталось 40 мин из 1 ч" || m.PendingPrograms != 2 {
+		t.Errorf("карточка Миши: игры %q, ждут %d; want «Игры: осталось 40 мин из 1 ч», 2", m.GamesText, m.PendingPrograms)
 	}
-	if d.GamesText != "" || d.PendingPrograms != 2 {
-		t.Errorf("карточка Даши: игры %q, ждут %d; want пусто, 2", d.GamesText, d.PendingPrograms)
+	if d.GamesText != "Игры 0 мин" || d.PendingPrograms != 2 {
+		t.Errorf("карточка Даши: игры %q, ждут %d; want «Игры 0 мин» (без лимита — сколько сыграно, D-121), 2", d.GamesText, d.PendingPrograms)
 	}
 	st := h.status()
 	if st.GamesRemainingS != 2400 || st.GamesLimitS != 3600 || st.GamesUnlimited || st.Tooltip != "Осталось 1 ч 40 мин\nИгры: 40 мин" {

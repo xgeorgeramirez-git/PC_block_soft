@@ -275,7 +275,7 @@ function ConfirmDialog({ confirm, onCancel, onApply }: { confirm: Confirm; onCan
           </>
         }
       >
-        <p>{`Баланс ${who} станет 0 мин (сейчас ${confirm.balance} мин). Запись попадёт в журнал.`}</p>
+        <p>{`Баланс ${who} станет 0 мин (сейчас ${formatLimit(confirm.balance)}). Запись попадёт в журнал.`}</p>
       </Dialog>
     );
   }
@@ -294,7 +294,7 @@ function ConfirmDialog({ confirm, onCancel, onApply }: { confirm: Confirm; onCan
         </>
       }
     >
-      <p>{`Сейчас у ${who} ${confirm.balance} мин. Ниже нуля копилка не опустится. Запись попадёт в журнал.`}</p>
+      <p>{`Сейчас у ${who} ${formatLimit(confirm.balance)}. Ниже нуля копилка не опустится. Запись попадёт в журнал.`}</p>
       <div className="reduce-steps" role="radiogroup" aria-label="На сколько убавить">
         {REDUCE_STEPS.map((m) => (
           <label key={m} className="reduce-step">

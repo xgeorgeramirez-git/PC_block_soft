@@ -25,6 +25,12 @@ data class PairResult(val pcId: String, val phoneId: String, val phoneToken: Str
 
 data class Status(val serverNowMs: Long, val pcLastSeenMs: Long, val report: Signed?)
 
+/** Ответ phone/send (протокол 1.6, раздел 3): ответ компьютера или «ждёт» (ждущее сообщение принято сервером). */
+sealed interface SendResult {
+    data class Reply(val msg: Msg) : SendResult
+    data object Queued : SendResult
+}
+
 /**
  * Клиент сервера связи для телефона (протокол, раздел 3). Только HTTPS, тайм-ауты 15 с,
  * ответ не больше 64 КБ. Вызывать не из главного потока.
@@ -39,6 +45,28 @@ class RelayClient(private val base: String) {
         const val BAD_ADDRESS = "bad_address"
         const val UNAUTHORIZED = "unauthorized"
         const val PC_OFFLINE = "pc_offline"
+
+        /** Тело phone/send: holdUntilMs — только у сообщения со сроком (раздел 3), то же число, что exp. */
+        fun sendBody(kind: String, body: JSONObject, holdUntilMs: Long?): JSONObject {
+            val o = JSONObject().put("kind", kind).put("body", body)
+            if (holdUntilMs != null) o.put("holdUntilMs", holdUntilMs)
+            return o
+        }
+
+        /** {"reply":Msg} или {"queued":true}; другое — bad_response (старый сервер так не отвечает: у него 504). */
+        fun parseSend(o: JSONObject): SendResult {
+            val r = o.opt("reply")
+            if (r is JSONObject) return SendResult.Reply(msg(r))
+            if (o.opt("queued") == true) return SendResult.Queued
+            throw RelayException(BAD_RESPONSE)
+        }
+
+        private fun msg(o: JSONObject) = Msg(
+            id = o.optString("id", ""),
+            from = o.optString("from", ""),
+            kind = o.optString("kind", ""),
+            body = o.optJSONObject("body"),
+        )
     }
 
     /** phone/pair: первое сообщение привязки; ответ компьютера — внутри. */
@@ -66,6 +94,13 @@ class RelayClient(private val base: String) {
         }
     }
 
+    /**
+     * phone/send сообщения со сроком (раздел 3): компьютер ответил за 10 с — Reply; не ответил — сервер 1.6
+     * держит сообщение до holdUntilMs (Queued); сервер до 1.6 — 504 pc_offline, как раньше (раздел 8).
+     */
+    fun sendHeld(token: String, kind: String, body: JSONObject, holdUntilMs: Long): SendResult =
+        parseSend(call("POST", "/v1/phone/send", token, sendBody(kind, body, holdUntilMs)))
+
     /** phone/status: когда компьютер был на связи и его последний подписанный отчёт. */
     fun status(token: String): Status {
         val o = call("GET", "/v1/phone/status", token, null)
@@ -76,13 +111,6 @@ class RelayClient(private val base: String) {
             throw RelayException(BAD_RESPONSE)
         }
     }
-
-    private fun msg(o: JSONObject) = Msg(
-        id = o.optString("id", ""),
-        from = o.optString("from", ""),
-        kind = o.optString("kind", ""),
-        body = o.optJSONObject("body"),
-    )
 
     private fun call(method: String, path: String, token: String?, body: JSONObject?): JSONObject {
         val url = try {

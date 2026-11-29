@@ -52,13 +52,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавлено 30 минут",
         "extraId": "e-17",
@@ -313,13 +315,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавлено 30 минут"
       }
@@ -403,13 +407,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Блокировка снята"
       }
@@ -479,13 +485,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Доп. время убрано",
         "extraId": "e-19",
@@ -829,13 +837,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Перерыв закончен"
       }
@@ -902,13 +912,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Пауза закончилась"
       }
@@ -1491,14 +1503,14 @@
               "used": "Сегодня: 35 мин из 2 ч",
               "bonusBalance": 0,
               "forbiddenNote": "Сегодня нельзя с 21:00 до 07:00",
-              "gamesRemainingS": 1200,
+              "gamesRemainingS": 0,
               "gamesLimitS": 3600,
               "gamesUnlimited": false,
               "endMode": "lock",
               "closeGames": false,
               "studyOnly": false,
-              "videoRemainingS": 0,
-              "videoLimitS": 0,
+              "videoRemainingS": 1200,
+              "videoLimitS": 1800,
               "videoUnlimited": false,
               "closeVideo": false,
               "restUntilMs": 0,
@@ -1512,13 +1524,15 @@
             "bonusBalance": 0,
             "canClearBlock": false,
             "noForbiddenToday": false,
-            "gamesText": "Игры 40 мин из 1 ч",
+            "gamesText": "Игры: время вышло",
             "pendingPrograms": 2,
-            "videoText": "",
+            "videoText": "Видео и соцсети: осталось 20 мин из 30 мин",
             "presenceNow": true,
             "presenceText": "За компьютером с 18:20",
-            "gamesUsedS": 0,
-            "videoUsedS": 0
+            "gamesUsedS": 3600,
+            "videoUsedS": 600,
+            "gamesLeftS": 0,
+            "videoLeftS": 1200
           },
           {
             "childId": 1,
@@ -1565,13 +1579,15 @@
             "bonusBalance": 0,
             "canClearBlock": true,
             "noForbiddenToday": false,
-            "gamesText": "",
+            "gamesText": "Игры 0 мин",
             "pendingPrograms": 2,
-            "videoText": "",
+            "videoText": "Видео и соцсети 0 мин",
             "presenceNow": false,
             "presenceText": "Не за компьютером с 17:05",
             "gamesUsedS": 0,
-            "videoUsedS": 0
+            "videoUsedS": 0,
+            "gamesLeftS": -1,
+            "videoLeftS": -1
           }
         ],
         "notices": [],
@@ -1644,13 +1660,15 @@
             "bonusBalance": 0,
             "canClearBlock": false,
             "noForbiddenToday": false,
-            "gamesText": "",
+            "gamesText": "Игры 0 мин",
             "pendingPrograms": 0,
-            "videoText": "",
+            "videoText": "Видео и соцсети 0 мин",
             "presenceNow": false,
             "presenceText": "",
             "gamesUsedS": 0,
-            "videoUsedS": 0
+            "videoUsedS": 0,
+            "gamesLeftS": -1,
+            "videoLeftS": -1
           }
         ],
         "notices": [
@@ -3776,13 +3794,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Пауза до 18:30"
       }
@@ -3841,13 +3861,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "addedMin": 30,
         "message": "Добавлено 30 минут"
@@ -3931,13 +3953,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Убрано 30 минут",
         "extraId": "e-18",
@@ -4526,13 +4550,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4679,13 +4705,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4844,13 +4872,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -4943,13 +4973,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сохранено. Новые правила уже действуют"
       }
@@ -5178,13 +5210,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Сегодня запретные часы не действуют"
       }
@@ -5690,13 +5724,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Взято из копилки 30 мин",
         "balanceAfter": 15
@@ -5758,6 +5794,24 @@
         "action": "foreground",
         "text": "c:\\users\\runneradmin\\appdata\\local\\temp\\pcb\\game.exe"
       }
+    },
+    "reply": {
+      "ok": true,
+      "payload": {}
+    }
+  },
+  "TestPower": {
+    "request": {
+      "event": "suspend"
+    },
+    "reply": {
+      "ok": true,
+      "payload": {}
+    }
+  },
+  "TestPower#resume": {
+    "request": {
+      "event": "resume"
     },
     "reply": {
       "ok": true,
@@ -5953,13 +6007,15 @@
           "bonusBalance": 0,
           "canClearBlock": false,
           "noForbiddenToday": false,
-          "gamesText": "Игры 40 мин из 1 ч",
+          "gamesText": "Игры: осталось 20 мин из 1 ч",
           "pendingPrograms": 0,
-          "videoText": "",
+          "videoText": "Видео и соцсети 0 мин",
           "presenceNow": false,
           "presenceText": "",
           "gamesUsedS": 0,
-          "videoUsedS": 0
+          "videoUsedS": 0,
+          "gamesLeftS": 1200,
+          "videoLeftS": -1
         },
         "message": "Добавленное время отменено"
       }

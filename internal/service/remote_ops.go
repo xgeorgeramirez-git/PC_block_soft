@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"sort"
 
+	"pcblock/internal/core"
 	"pcblock/internal/ipc"
 	"pcblock/internal/remote"
 )
@@ -45,7 +46,7 @@ func (h remoteHost) ApplyBank(gen, seq, childID int64, op string, delta int) (st
 		if fail != "" {
 			return "", remote.ErrCodeStale, seq
 		}
-		return fmt.Sprintf("Положено %s. В копилке %d мин", minutesText(delta), bal), "", seq
+		return fmt.Sprintf("Положено %s. В копилке %s", minutesText(delta), core.FormatLimit(bal)), "", seq
 	case remote.OpBankClear:
 		was, _, fail := s.clearBonus(cs, extraFromPhone)
 		if fail != "" {
@@ -204,4 +205,24 @@ func (h remoteHost) Pending() ([]remote.PendingReport, int) {
 		})
 	}
 	return out, len(list)
+}
+
+// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123) под одной s.mu: номер записан до
+// эффекта (takeRemoteSeq) → ребёнок → та же функция, что экран перерыва (endBreak, источник
+// «телефон»). Перерыва нет — ok «Перерыва сейчас нет», журнал не пишется.
+func (h remoteHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+	s := h.s
+	defer h.lockRemote()()
+	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
+		return "", code, last
+	}
+	cs := s.children[childID]
+	if cs == nil {
+		return "", remote.ErrCodeNoChild, seq
+	}
+	s.real = s.cfg.RealNow()
+	if !s.endBreak(cs, extraFromPhone) {
+		return textNoBreak, "", seq
+	}
+	return textBreakEnded, "", seq
 }

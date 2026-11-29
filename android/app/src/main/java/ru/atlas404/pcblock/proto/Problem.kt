@@ -41,6 +41,12 @@ enum class Problem(val resName: String) {
     // range у промокодов и решения (Ruling 7 T3): телефон поля проверил, значит компьютер прочёл их иначе.
     PROMO_RANGE("err_promo_range"),
     DECIDE_RANGE("err_decide_range"),
+
+    // Протокол 1.6 (разделы 5а, 5б, 5е): правила с телефона, конец перерыва, сообщение после срока.
+    RULES_CHANGED("err_rules_changed"),
+    RULES_INVALID("err_rules_invalid"),
+    PC_OLD_RULES("err_pc_old_rules"),
+    NOTE_EXPIRED("err_note_expired"),
     ;
 
     companion object {
@@ -71,8 +77,12 @@ enum class Problem(val resName: String) {
                 Proto.OP_BANK_ADD, Proto.OP_BANK_CLEAR -> BANK_RANGE
                 Proto.OP_PROMO_LIST, Proto.OP_PROMO_CREATE, Proto.OP_PROMO_GEN, Proto.OP_PROMO_DELETE -> PROMO_RANGE
                 Proto.OP_DECIDE -> DECIDE_RANGE
+                // Компьютер до 0.8.5 не знает op и отвечает range (раздел 8).
+                Proto.OP_RULES_GET, Proto.OP_RULES_SET, Proto.OP_END_BREAK -> PC_OLD_RULES
                 else -> RANGE
             }
+            "changed" -> RULES_CHANGED
+            "invalid" -> RULES_INVALID
             "promo_exists" -> PROMO_EXISTS
             "promo_gen" -> PROMO_GEN
             "not_found" -> when (op) {
@@ -84,7 +94,11 @@ enum class Problem(val resName: String) {
         }
 
         /** Отказ компьютера в ответе noter (раздел 5а): range — про длину текста. */
-        fun fromNote(code: String): Problem = if (code == "range") NOTE_RANGE else fromCmd(code)
+        fun fromNote(code: String): Problem = when (code) {
+            "range" -> NOTE_RANGE
+            "expired" -> NOTE_EXPIRED
+            else -> fromCmd(code)
+        }
 
         /** Сбой связи при отправке сообщения: «не на связи» говорит, что не отправлено именно сообщение. */
         fun fromRelayNote(code: String): Problem = fromRelay(code).let { if (it == PC_OFFLINE) NOTE_PC_OFFLINE else it }

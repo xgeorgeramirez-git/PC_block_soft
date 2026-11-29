@@ -22,8 +22,12 @@ const (
 	noteKeep = 24 * time.Hour
 	// noteReportMax — сколько последних сообщений уходит в отчёт.
 	noteReportMax = 10
-	// noteStoreMax — сколько сообщений хранится всего (очередь и последние).
+	// noteStoreMax — сколько сообщений хранится всего (очередь и последние). Записи сообщений с exp
+	// до их срока не урезаются (их id отсекают повтор от сервера связи, П1-5) — до noteHardMax.
 	noteStoreMax = 30
+	// noteHardMax — предел записей и с живым exp: дальше уходят самые старые (запись не растёт без
+	// предела, если телефон шлёт без остановки).
+	noteHardMax = 100
 	// noteResend — ждущее сообщение отдаётся стражу снова, если он не сказал «показано» (страж мог
 	// перезапуститься; одинаковое он не показывает дважды по id).
 	noteResend = 5 * time.Second
@@ -42,9 +46,28 @@ type noteRec struct {
 	State    string `json:"state"`             // remote.Note*
 	QueuedMs int64  `json:"queuedMs"`          // приём (настоящие часы службы)
 	AtMs     int64  `json:"atMs"`              // последняя смена состояния
+	// ExpMs — срок сообщения 1.6 (D-120, UTC мс): ждёт ребёнка до него; 0 — сообщение 1.5 (noteWait).
+	ExpMs int64 `json:"expMs,omitempty"`
+	// Late — сообщение пришло после exp и не принято (R-3): повтор того же id отвечает expired.
+	Late bool `json:"late,omitempty"`
 
 	sentTo uint32    // сеанс, стражу которого сообщение отдано последним (в памяти)
 	sentAt time.Time // когда
+}
+
+// waitUntil — до какого момента queued-сообщение ждёт ребёнка: exp у сообщения 1.6, иначе noteWait
+// с приёма (1.5).
+func (r *noteRec) waitUntil() time.Time {
+	if r.ExpMs > 0 {
+		return time.UnixMilli(r.ExpMs)
+	}
+	return time.UnixMilli(r.QueuedMs).Add(noteWait)
+}
+
+// keepUntil — до какого момента запись остаётся в списке и в отчёте (раздел 5а): сутки с последней
+// смены состояния и не раньше exp (id нужен для защиты от повтора).
+func (r *noteRec) keepUntil() int64 {
+	return max(r.ExpMs, max(r.QueuedMs, r.AtMs)+noteKeep.Milliseconds())
 }
 
 // sound — номер звука для стража: запись 0.8.2 без поля — 1 (протокол 5а: нет поля — звук 1).
@@ -98,6 +121,7 @@ func (s *Service) saveNotes() {
 // ApplyNote — сообщение телефона под одной s.mu (протокол, раздел 5а): поколение → привязка → seq →
 // запись seq → ребёнок → очередь и журнал. Сообщение принимается не больше одного раза: seq записан
 // раньше очереди, после перезапуска повтор отсекается; тот же id второй раз в очередь не встаёт.
+// Сообщение с exp (1.6) — applyNoteExp: seq не сверяется и не записывается (R-2).
 func (h remoteHost) ApplyNote(gen int64, n remote.Note) (string, int64) {
 	s := h.s
 	if s.rem.beforeApplyLock != nil {
@@ -111,6 +135,9 @@ func (h remoteHost) ApplyNote(gen int64, n remote.Note) (string, int64) {
 	}
 	if st.Phone == nil || st.Phone.ID == s.rem.unpairing {
 		return remote.ErrCodeNotPaired, st.LastSeq
+	}
+	if n.Exp > 0 {
+		return s.applyNoteExp(n), st.LastSeq
 	}
 	if n.Seq <= st.LastSeq {
 		return remote.ErrCodeReplay, st.LastSeq
@@ -134,19 +161,60 @@ func (h remoteHost) ApplyNote(gen int64, n remote.Note) (string, int64) {
 			return "", n.Seq // телефон повторил то же сообщение новым номером: одно сообщение
 		}
 	}
+	s.queueNote(cs, n)
+	return "", n.Seq
+}
+
+// applyNoteExp — сообщение 1.6 с exp (раздел 5а, П1-19), под s.mu после поколения и привязки:
+// ребёнок → повтор по id (прежний итог: записанное expired — снова expired, без журнала и показа) →
+// exp наступил по настоящим часам — запись expired без текста и журнала (R-3; тем же правилом, что
+// гасит ждущее, expireNotes) → очередь и журнал.
+func (s *Service) applyNoteExp(n remote.Note) string {
+	cs := s.children[n.Child]
+	if cs == nil {
+		return remote.ErrCodeNoChild
+	}
+	if !s.loadNotes() {
+		return remote.ErrCodeStale
+	}
+	for _, r := range s.notes.list {
+		if r.ID == n.ID {
+			if r.Late {
+				return remote.ErrCodeExpired
+			}
+			return ""
+		}
+	}
+	real := s.cfg.RealNow()
+	s.real = real
+	if !real.Before(time.UnixMilli(n.Exp)) {
+		ms := real.UnixMilli()
+		s.notes.list = append(s.notes.list, &noteRec{ID: n.ID, Child: n.Child, Late: true,
+			State: remote.NoteExpired, QueuedMs: ms, AtMs: ms, ExpMs: n.Exp})
+		s.pruneNotes(real)
+		s.saveNotes()
+		s.vlogf("сообщение с телефона %s пришло после срока, не показано", n.ID)
+		return remote.ErrCodeExpired
+	}
+	s.queueNote(cs, n)
+	return ""
+}
+
+// queueNote ставит принятое сообщение в очередь показа, пишет очередь и журнал (под s.mu).
+func (s *Service) queueNote(cs *childState, n remote.Note) {
 	real := s.cfg.RealNow()
 	s.real = real
 	ms := real.UnixMilli()
 	sound := n.Sound // всегда записан: nil в записи значит «запись 0.8.2» (звук 1)
 	s.notes.list = append(s.notes.list, &noteRec{ID: n.ID, Child: n.Child, Text: n.Text, ShowSec: n.ShowSec,
-		Sticker: n.Sticker, Sound: &sound, State: remote.NoteQueued, QueuedMs: ms, AtMs: ms})
+		Sticker: n.Sticker, Sound: &sound, State: remote.NoteQueued, QueuedMs: ms, AtMs: ms, ExpMs: n.Exp})
 	s.pruneNotes(real)
 	s.saveNotes()
 	s.journal.Write(cs.child.ID, evRemoteNote, map[string]any{"text": n.Text})
-	return "", n.Seq
 }
 
-// Notes — отчёт телефону: последние noteReportMax сообщений не старше суток, по порядку приёма.
+// Notes — отчёт телефону: последние noteReportMax сообщений, которые ждут (до exp) или сменили
+// состояние не раньше суток назад, по порядку приёма (раздел 5а).
 func (h remoteHost) Notes() []remote.NoteReport {
 	s := h.s
 	s.mu.Lock()
@@ -160,7 +228,7 @@ func (h remoteHost) Notes() []remote.NoteReport {
 func (s *Service) noteReports(real time.Time) []remote.NoteReport {
 	out := []remote.NoteReport{}
 	for _, r := range s.notes.list {
-		if real.UnixMilli()-r.QueuedMs <= noteKeep.Milliseconds() {
+		if real.UnixMilli() <= r.keepUntil() || r.State == remote.NoteQueued {
 			out = append(out, remote.NoteReport{ID: r.ID, Child: r.Child, State: r.State, AtMs: r.AtMs})
 		}
 	}
@@ -170,25 +238,30 @@ func (s *Service) noteReports(real time.Time) []remote.NoteReport {
 	return out
 }
 
-// pruneNotes убирает сообщения старше суток в последнем состоянии и лишние сверх noteStoreMax
-// (самые старые из законченных).
+// pruneNotes убирает законченные сообщения, чей срок хранения прошёл (keepUntil), и лишние сверх
+// noteStoreMax — самые старые из законченных без живого exp (П1-5: id сообщения до его exp отсекает
+// повтор от сервера связи). Сверх noteHardMax уходят самые старые без разбора.
 func (s *Service) pruneNotes(real time.Time) {
+	now := real.UnixMilli()
 	kept := s.notes.list[:0]
 	for _, r := range s.notes.list {
-		if r.State != remote.NoteQueued && real.UnixMilli()-r.QueuedMs > noteKeep.Milliseconds() {
+		if r.State != remote.NoteQueued && now > r.keepUntil() {
 			continue
 		}
 		kept = append(kept, r)
 	}
 	for len(kept) > noteStoreMax {
 		i := 0
-		for i < len(kept) && kept[i].State == remote.NoteQueued {
+		for i < len(kept) && (kept[i].State == remote.NoteQueued || kept[i].ExpMs > now) {
 			i++
 		}
 		if i == len(kept) {
-			i = 0
+			break
 		}
 		kept = append(kept[:i], kept[i+1:]...)
+	}
+	if n := len(kept) - noteHardMax; n > 0 {
+		kept = append(kept[:0], kept[n:]...)
 	}
 	s.notes.list = kept
 }
@@ -199,17 +272,18 @@ func (s *Service) noteChanged() {
 	s.remoteChanged()
 }
 
-// expireNotes гасит сообщения, которые ждали ребёнка дольше noteWait (Housekeep).
+// expireNotes гасит сообщения, чей срок ожидания прошёл (Housekeep): exp у сообщения 1.6, noteWait с
+// приёма у сообщения 1.5.
 func (s *Service) expireNotes(real time.Time) {
 	if !s.loadNotes() {
 		return
 	}
 	changed := false
 	for _, r := range s.notes.list {
-		if r.State == remote.NoteQueued && real.UnixMilli()-r.QueuedMs >= noteWait.Milliseconds() {
+		if r.State == remote.NoteQueued && !real.Before(r.waitUntil()) {
 			r.State, r.AtMs, r.Text = remote.NoteExpired, real.UnixMilli(), ""
 			changed = true
-			s.vlogf("сообщение с телефона %s: 10 минут не показано, погашено", r.ID)
+			s.vlogf("сообщение с телефона %s: срок ожидания прошёл, не показано, погашено", r.ID)
 		}
 	}
 	if changed {
@@ -234,7 +308,8 @@ func (s *Service) deliverNotes(cs *childState, ss *sessState, session uint32, re
 		var left time.Duration
 		switch {
 		case r.State == remote.NoteQueued:
-			left = noteWait - real.Sub(time.UnixMilli(r.QueuedMs))
+			// Страж забывает сообщение через WaitS (П1-11): у сообщения с exp — до exp.
+			left = r.waitUntil().Sub(real)
 			if left <= 0 {
 				continue // погасит expireNotes
 			}

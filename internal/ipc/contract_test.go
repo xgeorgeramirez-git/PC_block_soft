@@ -96,9 +96,33 @@ func bypassStatus() ChildStatus {
 
 func card(st ChildStatus, extra int, canClear bool) TodayCard {
 	c := TodayCard{ChildID: 1, SID: "S-1-5-21-111-222-333-1001", Name: "Миша", Status: st, ExtraMin: extra, CanClearBlock: canClear}
+	c.GamesLeftS, c.VideoLeftS = -1, -1
 	if st.GamesLimitS > 0 {
-		c.GamesText = GamesCardText(st.GamesLimitS-st.GamesRemainingS, st.GamesLimitS, false)
+		c.GamesLeftS = int64(st.GamesRemainingS)
 	}
+	if st.VideoLimitS > 0 {
+		c.VideoLeftS = int64(st.VideoRemainingS)
+	}
+	c.GamesText, _ = core.CategoryLine(core.LabelGames, c.GamesUsedS, st.GamesLimitS, c.GamesLeftS)
+	c.VideoText, _ = core.CategoryLine(core.LabelVideo, c.VideoUsedS, st.VideoLimitS, c.VideoLeftS)
+	return c
+}
+
+// withLeft — карточка с остатком игр и видео (D-121): 0 — «время вышло», −1 — отдельного лимита нет;
+// статус — с тем же остатком (лимит видео 30 мин, если его не было), строки — по ним.
+func withLeft(c TodayCard, gamesS, videoS int64) TodayCard {
+	c.GamesLeftS, c.VideoLeftS = gamesS, videoS
+	if gamesS >= 0 {
+		c.Status.GamesRemainingS, c.GamesUsedS = int(gamesS), c.Status.GamesLimitS-int(gamesS)
+	}
+	if videoS >= 0 {
+		if c.Status.VideoLimitS == 0 {
+			c.Status.VideoLimitS, c.Status.VideoUnlimited = 1800, false
+		}
+		c.Status.VideoRemainingS, c.VideoUsedS = int(videoS), c.Status.VideoLimitS-int(videoS)
+	}
+	c.GamesText, _ = core.CategoryLine(core.LabelGames, c.GamesUsedS, c.Status.GamesLimitS, gamesS)
+	c.VideoText, _ = core.CategoryLine(core.LabelVideo, c.VideoUsedS, c.Status.VideoLimitS, videoS)
 	return c
 }
 
@@ -242,7 +266,7 @@ func examples() map[string]example {
 		CmdSessionState:  ok(nil, SessionStateReply{Active: true, ExpiresMs: t0 + 540_000, RemainingS: 540}),
 		CmdGetToday: ok(nil, GetTodayReply{
 			Children: []TodayCard{
-				withPresence(withPending(card(forbidAhead(okStatus()), 0, false), 2), true, "За компьютером с 18:20"),
+				withLeft(withPresence(withPending(card(forbidAhead(okStatus()), 0, false), 2), true, "За компьютером с 18:20"), 0, 1200),
 				withPresence(withPending(card(bypassStatus(), 30, true), 2), false, "Не за компьютером с 17:05"),
 			},
 			Notices:      []string{},
@@ -518,6 +542,8 @@ func examples() map[string]example {
 
 		CmdTestGuard:        ok(TestGuardRequest{SessionID: 2, Action: TestGuardAction{Action: TestClick, Target: ButtonParentPassword}}, Empty{}),
 		CmdTestClock:        ok(TestClockRequest{Paused: true}, TestClockReply{Paused: true, NowMs: t0, Speed: 60}),
+		CmdTestPower:        ok(TestPowerRequest{Event: TestPowerSuspend}, Empty{}),
+		"TestPower#resume":  ok(TestPowerRequest{Event: TestPowerResume}, Empty{}),
 		CmdTestSession:      ok(TestSessionRequest{Event: TestSessionLogoff, SessionID: 7, SID: "S-1-5-21-1-2-3-1001"}, Empty{}),
 		"TestSession#logon": ok(TestSessionRequest{Event: TestSessionLogon, SessionID: 2}, Empty{}),
 		CmdTestSeedDay: ok(TestSeedDayRequest{ChildID: 1, Day: "2026-10-19", TotalS: 3000, GamesS: 1800, VideoS: 1200, ExtraMin: 30,
@@ -695,8 +721,8 @@ func TestContractHasEveryCommand(t *testing.T) {
 			t.Errorf("пример для %s есть, а в AllCommands её нет", c)
 		}
 	}
-	if len(AllCommands) != 86 {
-		t.Errorf("команд %d, ждали 86 (6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
+	if len(AllCommands) != 87 {
+		t.Errorf("команд %d, ждали 87 (тестовая TestPower из раунда 0.8.5; 6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
 	}
 }
 

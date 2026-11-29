@@ -31,6 +31,13 @@ func (p *testPhone) noteWith(seq, child int64, id, text string, showSec int, ts 
 	if sound != "" {
 		n.SoundRaw = json.RawMessage(sound)
 	}
+	return p.sendNote(n)
+}
+
+// sendNote подписывает сообщение ключом телефона, отправляет и проверяет ответ noter.
+func (p *testPhone) sendNote(n remote.Note) remote.CmdResult {
+	t := p.t
+	t.Helper()
 	raw, _ := json.Marshal(n)
 	s, err := remote.Sign(p.key, raw)
 	if err != nil {

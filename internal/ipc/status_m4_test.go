@@ -72,25 +72,6 @@ func TestChildStatusVideoFields(t *testing.T) {
 	}
 }
 
-// Ловит: строка видео на карточке «Сегодня» собрана не по образцу игр или есть без отдельного
-// лимита видео.
-func TestVideoCardText(t *testing.T) {
-	cases := []struct {
-		used, limit int
-		unl         bool
-		want        string
-	}{
-		{600, 1200, false, "Видео 10 мин из 20 мин"},
-		{3900, 7200, false, "Видео 1 ч 05 мин из 2 ч"},
-		{0, 0, true, ""},
-	}
-	for _, c := range cases {
-		if got := VideoCardText(c.used, c.limit, c.unl); got != c.want {
-			t.Errorf("VideoCardText(%d, %d, %v) = %q, want %q", c.used, c.limit, c.unl, got, c.want)
-		}
-	}
-}
-
 // Ловит (S-3): день без ключа videoUnlimited (старый фронт, мастер, PowerShell-приёмка) читается
 // как «видео нельзя» — после первого «Сохранить» в «Лимитах» видео закрыто каждый день.
 func TestWeekdayLimitVideoDefault(t *testing.T) {

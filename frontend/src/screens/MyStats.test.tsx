@@ -1060,6 +1060,13 @@ describe("MyStats: «Взять из копилки» (FR-11)", () => {
     return { user, dialog };
   }
 
+  // Ловит (П1-15, D-118): «В копилке 90 мин. Сколько взять?» вместо часов и минут.
+  it("копилка 90 мин: «В копилке 1 ч 30 мин», «Всё: 1 ч 30 мин»", async () => {
+    const { dialog } = await openSpend({ bonusBalance: 90 });
+    expect(within(dialog).getByText("В копилке 1 ч 30 мин. Сколько взять?")).toBeTruthy();
+    expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["15 мин", "30 мин", "60 мин", "Всё: 1 ч 30 мин", "Отмена"]);
+  });
+
   it("варианты 15, 30 и весь баланс", async () => {
     const { dialog } = await openSpend();
     expect(within(dialog).getAllByRole("button").map((b) => b.textContent)).toEqual(["15 мин", "30 мин", "Всё: 45 мин", "Отмена"]);

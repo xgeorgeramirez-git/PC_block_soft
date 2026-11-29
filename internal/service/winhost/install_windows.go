@@ -91,6 +91,12 @@ func install(info map[string]any) error {
 	if err := s.SetRecoveryActionsOnNonCrashFailures(true); err != nil {
 		return fmt.Errorf("перезапуск службы при ошибке запуска не настроен: %w", err)
 	}
+	// Windows ждёт службу при выключении (PRESHUTDOWN) по умолчанию 10 с в Windows 11 и меньше в
+	// старых: последнему отчёту телефону (до 5 с) и сохранению учёта нужно больше (D-119, П1-14).
+	// Тем же вызовом при обновлении поверх.
+	if err := setPreshutdownTimeout(s, preshutdownTimeoutMs); err != nil {
+		return fmt.Errorf("время на остановку при выключении не настроено: %w", err)
+	}
 	if err := registerSafeBoot(); err != nil {
 		return err
 	}
@@ -109,6 +115,20 @@ func install(info map[string]any) error {
 	}
 	info["state"] = stateName(svc.Running)
 	return nil
+}
+
+// preshutdownTimeoutMs — сколько Windows ждёт службу при выключении (SERVICE_PRESHUTDOWN_INFO).
+const preshutdownTimeoutMs = 20000
+
+// servicePreshutdownInfo — SERVICE_PRESHUTDOWN_INFO (в golang.org/x/sys/windows структуры нет).
+type servicePreshutdownInfo struct {
+	PreshutdownTimeout uint32
+}
+
+// setPreshutdownTimeout задаёт службе срок PRESHUTDOWN (ChangeServiceConfig2).
+func setPreshutdownTimeout(s *mgr.Service, ms uint32) error {
+	info := servicePreshutdownInfo{PreshutdownTimeout: ms}
+	return windows.ChangeServiceConfig2(s.Handle, windows.SERVICE_CONFIG_PRESHUTDOWN_INFO, (*byte)(unsafe.Pointer(&info)))
 }
 
 // registerSafeBoot записывает службу в списки безопасного режима (FR-30): без этого она не

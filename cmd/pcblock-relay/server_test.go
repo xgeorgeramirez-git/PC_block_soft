@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -723,4 +724,367 @@ func TestPair504AfterDeliveryKeepsCodeSpent(t *testing.T) {
 	code = e.pairCode(pcTok)
 	expect(t, e.post("/v1/phone/pair", "", `{"code":"`+code+`","kind":"pair1","body":{}}`), 504, "pc_offline")
 	expect(t, e.post("/v1/phone/pair", "", `{"code":"`+code+`","kind":"pair1","body":{}}`), 504, "pc_offline")
+}
+
+// ---------- ждущие сообщения (протокол 1.6, раздел 3) ----------
+
+// t0Ms — время поддельных часов newClock (2026-11-18 12:00 UTC) в мс.
+const t0Ms int64 = 1795003200000
+
+// heldNote — тело phone/send ждущего сообщения со сроком untilMs.
+func heldNote(untilMs int64, body string) string {
+	return `{"kind":"note","holdUntilMs":` + strconv.FormatInt(untilMs, 10) + `,"body":` + body + `}`
+}
+
+func expectQueued(t *testing.T, r resp) {
+	t.Helper()
+	expect(t, r, 200, "")
+	if r.M["queued"] != true || r.M["reply"] != nil {
+		t.Fatalf("ждали {\"queued\":true} без reply: %s", r.Raw)
+	}
+}
+
+// heldOnDisk — сколько ждущих записано в held.json (нет файла — -1).
+func heldOnDisk(t *testing.T, dir string) int {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join(dir, "held.json"))
+	if os.IsNotExist(err) {
+		return -1
+	}
+	if err != nil {
+		t.Fatal(err)
+	}
+	var d struct {
+		Held []json.RawMessage `json:"held"`
+	}
+	if err := json.Unmarshal(raw, &d); err != nil {
+		t.Fatalf("held.json: %v: %s", err, raw)
+	}
+	return len(d.Held)
+}
+
+// Ловит: сообщение с holdUntilMs живёт 10 с, как команда (FB-44): выключенный компьютер его
+// уже не получит; или ответ компьютера на ждущее без ожидающего телефона — 404, и сообщение
+// выдаётся снова и снова; или ответ с чужим адресатом снимает ждущее.
+func TestHeldNoteWaitsForOfflinePC(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 100 * time.Millisecond})
+	p := e.pair()
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+10*3600*1000, `{"data":"N1","sig":"S1"}`)))
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("ждущее попало в очередь команд: %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 1 {
+		t.Fatalf("в held.json %d записей, ждали 1", n)
+	}
+
+	e.clock.Add(2 * time.Hour)
+	m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken))
+	if len(m) != 1 || m[0]["kind"] != "note" || m[0]["from"] != p.phoneID {
+		t.Fatalf("через 2 ч ждали одно сообщение note от телефона: %v", m)
+	}
+	if b, _ := json.Marshal(m[0]["body"]); string(b) != `{"data":"N1","sig":"S1"}` {
+		t.Fatalf("тело изменилось: %s", b)
+	}
+	id := m[0]["id"].(string)
+	expect(t, e.post("/v1/pc/reply", p.pcToken, `{"to":"someone","replyTo":"`+id+`","kind":"noter","body":{}}`), 404, "not_found")
+	if n := e.s.heldLen(p.pcID); n != 1 {
+		t.Fatalf("ответ чужому адресату снял ждущее: %d", n)
+	}
+	expect(t, e.post("/v1/pc/reply", p.pcToken, `{"to":"`+p.phoneID+`","replyTo":"`+id+`","kind":"noter","body":{}}`), 200, "")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после ответа осталось ждущих %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("после ответа в held.json %d записей", n)
+	}
+	e.clock.Add(2 * time.Minute)
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("отвеченное выдано снова: %v", m)
+	}
+}
+
+// Ловит: выданное и неотвеченное ждущее выдаётся каждым опросом (компьютер завален повторами)
+// или не выдаётся больше никогда (ответ компьютера потерялся — сообщение пропало).
+func TestHeldRegiveAfter60s(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 50 * time.Millisecond})
+	p := e.pair()
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
+		t.Fatalf("первый опрос: %v", m)
+	}
+	e.clock.Add(59 * time.Second)
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("через 59 с выдано снова: %v", m)
+	}
+	e.clock.Add(time.Second)
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
+		t.Fatalf("через 60 с ждали повторную выдачу: %v", m)
+	}
+}
+
+// Ловит: ждущее выдаётся после holdUntilMs (ребёнок увидел бы вчерашнее сообщение) или остаётся
+// в held.json навсегда.
+func TestHeldExpiredNotGivenAndDropped(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 50 * time.Millisecond})
+	p := e.pair()
+	// Срок меньше часа: часовая чистка ещё не идёт, убрать должен сам опрос.
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+30*60*1000, `{}`)))
+	e.clock.Add(30 * time.Minute) // ровно holdUntilMs: срок прошёл
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("истёкшее выдано: %v", m)
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("истёкшее осталось в памяти: %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("истёкшее осталось в held.json: %d", n)
+	}
+}
+
+// Ловит: ждущие сообщения только в памяти — перезапуск сервера (обновление, перезагрузка VPS)
+// теряет сообщение родителя.
+func TestHeldSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, tcfg{Dir: dir, ReplyWait: 50 * time.Millisecond})
+	p := e.pair()
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+5*3600*1000, `{"data":"<&>","sig":"S"}`)))
+	e.clock.Add(time.Hour)
+	e2 := newEnv(t, tcfg{Dir: dir, Clock: e.clock})
+	m := msgs(t, e2.get("/v1/pc/poll?wait=0", p.pcToken))
+	if len(m) != 1 || m[0]["from"] != p.phoneID {
+		t.Fatalf("после перезапуска ждали одно сообщение: %v", m)
+	}
+	if b, _ := json.Marshal(m[0]["body"]); !strings.Contains(string(b), `"sig":"S"`) {
+		t.Fatalf("тело после перезапуска: %s", b)
+	}
+	expect(t, e2.post("/v1/pc/reply", p.pcToken, `{"to":"`+p.phoneID+`","replyTo":"`+m[0]["id"].(string)+`","kind":"noter","body":{}}`), 200, "")
+	if n := heldOnDisk(t, dir); n != 0 {
+		t.Fatalf("после ответа в held.json %d", n)
+	}
+}
+
+// Ловит: нет предела ждущих — один телефон забивает файл и память сервера; или предел ждущих
+// мешает обычным командам (они в своей очереди).
+func TestHeldMax20Busy(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 5 * time.Millisecond})
+	p := e.pair()
+	for i := 0; i < 20; i++ {
+		expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	}
+	expect(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)), 503, "busy")
+	if n := e.s.heldLen(p.pcID); n != 20 {
+		t.Fatalf("ждущих %d, ждали 20", n)
+	}
+	expect(t, e.post("/v1/phone/send", p.phoneToken, `{"kind":"cmd","body":{}}`), 504, "pc_offline")
+}
+
+// Ловит: сервер принимает срок в прошлом, дальше 26 ч, не число, или срок у команды — команда
+// с holdUntilMs выполнилась бы через сутки после «не отправлено» (FR-40).
+func TestHeldBadHoldUntil400(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 5 * time.Millisecond})
+	p := e.pair()
+	bad := []string{
+		heldNote(t0Ms, `{}`),
+		heldNote(t0Ms-1, `{}`),
+		heldNote(t0Ms+26*3600*1000+1, `{}`),
+		`{"kind":"note","holdUntilMs":"1795006800000","body":{}}`,
+		`{"kind":"note","holdUntilMs":1795006800000.5,"body":{}}`,
+		`{"kind":"cmd","holdUntilMs":1795006800000,"body":{}}`,
+	}
+	for _, b := range bad {
+		expect(t, e.post("/v1/phone/send", p.phoneToken, b), 400, "bad_request")
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после отказов ждущих %d", n)
+	}
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("после отказов в очереди %d", n)
+	}
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+26*3600*1000, `{}`)))
+}
+
+// Ловит: сообщение без holdUntilMs (телефон до 0.8.5) тоже стало ждущим — старый компьютер
+// получил бы его позже и отклонил, а телефон думает «не отправлено» (раздел 8, регресс 1.5).
+func TestSendNoteWithoutHoldStill504(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 50 * time.Millisecond})
+	p := e.pair()
+	expect(t, e.post("/v1/phone/send", p.phoneToken, `{"kind":"note","body":{}}`), 504, "pc_offline")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("сообщение без срока стало ждущим: %d", n)
+	}
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("в очереди осталось %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n > 0 {
+		t.Fatalf("held.json: %d", n)
+	}
+}
+
+// Ловит: после отвязки телефона его ждущие сообщения всё равно дойдут до ребёнка.
+func TestUnpairDropsHeld(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	expect(t, e.post("/v1/pc/unpair", p.pcToken, `{"phoneId":"`+p.phoneID+`"}`), 200, "")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после отвязки ждущих %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("после отвязки в held.json %d", n)
+	}
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("после отвязки выдано: %v", m)
+	}
+}
+
+// Ловит: компьютер на связи ответил на ждущее, пока телефон ждёт, а телефон всё равно получил
+// queued (или ответ потерян), и сообщение осталось ждать; или длинный опрос не будится ждущим.
+func TestHeldReplyWhilePhoneWaits(t *testing.T) {
+	e := newEnv(t, tcfg{PollMax: 3 * time.Second, ReplyWait: 3 * time.Second})
+	p := e.pair()
+	poll := e.async(req{method: "GET", path: "/v1/pc/poll?wait=25", token: p.pcToken})
+	time.Sleep(20 * time.Millisecond)
+	snd := e.async(req{method: "POST", path: "/v1/phone/send", token: p.phoneToken, body: heldNote(t0Ms+3600*1000, `{}`)})
+	start := time.Now()
+	m := msgs(t, wait(t, poll, 3*time.Second))
+	if len(m) != 1 || time.Since(start) > 2*time.Second {
+		t.Fatalf("длинный опрос не разбужен ждущим: %v", m)
+	}
+	expect(t, e.post("/v1/pc/reply", p.pcToken, `{"to":"`+p.phoneID+`","replyTo":"`+m[0]["id"].(string)+`","kind":"noter","body":{"ok":true}}`), 200, "")
+	r := wait(t, snd, 3*time.Second)
+	expect(t, r, 200, "")
+	rep, _ := r.M["reply"].(map[string]any)
+	if rep["kind"] != "noter" || r.M["queued"] != nil {
+		t.Fatalf("ждали reply noter без queued: %s", r.Raw)
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после ответа ждущих %d", n)
+	}
+}
+
+// Ловит: ждущие выдаются сверх бюджета опроса (ответ больше 64 КБ клиента) или после ждущих
+// очередь команд всё равно добавляет одно сообщение «хотя бы одно» и выходит за бюджет.
+func TestHeldPollBudget(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 3 * time.Second})
+	p := e.pair()
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	big := `"` + strings.Repeat("y", 15*1024) + `"`
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			e.do(req{method: "POST", path: "/v1/phone/send", token: p.phoneToken, body: heldNote(t0Ms+3600*1000, big), ctx: ctx})
+		}()
+	}
+	waitFor(t, 2*time.Second, func() bool { return e.s.heldLen(p.pcID) == 4 })
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		e.do(req{method: "POST", path: "/v1/phone/send", token: p.phoneToken, body: `{"kind":"cmd","body":` + big + `}`, ctx: ctx})
+	}()
+	waitFor(t, 2*time.Second, func() bool { return e.s.queueLen(p.pcID) == 1 })
+
+	seen := map[string]bool{}
+	var kinds []string
+	for i := 0; i < 3; i++ {
+		r := e.get("/v1/pc/poll?wait=0", p.pcToken)
+		if len(r.Raw) > 48*1024+512 {
+			t.Fatalf("опрос %d: %d байт больше бюджета ~48 КБ", i, len(r.Raw))
+		}
+		for _, m := range msgs(t, r) {
+			id := m["id"].(string)
+			if seen[id] {
+				t.Fatalf("сообщение %s выдано дважды", id)
+			}
+			seen[id] = true
+			kinds = append(kinds, m["kind"].(string))
+		}
+	}
+	if got := strings.Join(kinds, ","); got != "note,note,note,note,cmd" {
+		t.Fatalf("выдано %q, ждали ждущие первыми и всё по разу: note,note,note,note,cmd", got)
+	}
+	cancel()
+	wg.Wait()
+}
+
+// Ловит: held.json не записался, а телефону ответили «ждёт» (или сообщение осталось только в
+// памяти и пропадёт при перезапуске): сбой записи — 500 internal, сообщения нет нигде.
+func TestHeldSaveFailure500(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	// Папка на месте held.json: переименование временного файла в неё не удаётся (и под root).
+	if err := os.Mkdir(filepath.Join(e.dir, "held.json"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	expect(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)), 500, "internal")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после сбоя записи ждущих в памяти %d", n)
+	}
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("после сбоя записи выдано: %v", m)
+	}
+	if !strings.Contains(e.logText(), "запись held.json") {
+		t.Fatalf("сбой записи не в журнале: %s", e.logText())
+	}
+	left, _ := filepath.Glob(filepath.Join(e.dir, "*.tmp"))
+	if len(left) != 0 {
+		t.Fatalf("остались временные файлы: %v", left)
+	}
+}
+
+// Ловит: компьютер выключен и не опрашивает — его истёкшие ждущие остаются в held.json
+// навсегда (чистится только опросом этого компьютера).
+func TestHeldExpiredPurgedWithoutPoll(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	e.clock.Add(2 * time.Hour)
+	expect(t, e.get("/v1/phone/status", p.phoneToken), 200, "") // любой запрос: чистка раз в час
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("истёкшее выключенного компьютера осталось в held.json: %d", n)
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("истёкшее осталось в памяти: %d", n)
+	}
+}
+
+// Ловит: шестая привязка выбросила самый старый телефон, а его ждущие сообщения остались и
+// дойдут до ребёнка от телефона, которого больше нет.
+func TestEvictedPhoneHeldDropped(t *testing.T) {
+	e := newEnv(t, tcfg{PollMax: 2 * time.Second, ReplyWait: 300 * time.Millisecond})
+	pcID, pcTok := e.register()
+	for i := 0; i < maxPhonesPerPC+1; i++ {
+		code := e.pairCode(pcTok)
+		ph := e.async(req{method: "POST", path: "/v1/phone/pair", remote: fmt.Sprintf("5.5.5.%d:1", i),
+			body: `{"code":"` + code + `","kind":"pair1","body":{}}`})
+		waitFor(t, 2*time.Second, func() bool { return e.s.queueLen(pcID) == 1 }) // ждущее не опередит pair1
+		var pair1 map[string]any
+		for _, m := range msgs(t, e.get("/v1/pc/poll?wait=25", pcTok)) {
+			if m["kind"] == "pair1" {
+				pair1 = m
+			}
+		}
+		if pair1 == nil {
+			t.Fatalf("привязка %d: pair1 не выдан", i)
+		}
+		expect(t, e.post("/v1/pc/reply", pcTok, `{"to":"`+pair1["from"].(string)+`","replyTo":"`+pair1["id"].(string)+`","kind":"pair1r","body":{}}`), 200, "")
+		r := wait(t, ph, 3*time.Second)
+		expect(t, r, 200, "")
+		if i == 0 {
+			expectQueued(t, e.post("/v1/phone/send", r.str("phoneToken"), heldNote(t0Ms+10*3600*1000, `{}`)))
+		}
+		if i < maxPhonesPerPC && e.s.heldLen(pcID) != 1 {
+			t.Fatalf("привязка %d: ждущее первого телефона пропало раньше времени", i)
+		}
+		e.clock.Add(time.Second)
+	}
+	if n := e.s.heldLen(pcID); n != 0 {
+		t.Fatalf("ждущее выброшенного телефона осталось: %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("ждущее выброшенного телефона осталось в held.json: %d", n)
+	}
 }

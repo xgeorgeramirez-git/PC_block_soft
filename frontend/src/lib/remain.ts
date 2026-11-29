@@ -2,6 +2,8 @@
 // Пороги считаются от минут вверх до целой — та же минута, что на значке у часов и в ядре
 // (core.RemainingMinutes), поэтому граница 15/16 и 60/61 мин одна и для числа, и для цвета.
 
+import { formatDuration, formatLimit } from "./format";
+
 export type RemainTone = "green" | "blue" | "red";
 
 /** Минуты остатка для показа и порогов: вверх до целой минуты (как core.RemainingMinutes и значок). */
@@ -33,16 +35,18 @@ export function remainShare(remainingS: number, limitS: number, unlimited: boole
 }
 
 /**
- * «Игры 40 из 60 мин» (8.3.2 п. 3): usedS — потрачено сегодня, с (TodayCard.gamesUsedS/videoUsedS —
- * то же число, что gamesSec/videoSec отчёта телефону). Минуты — вниз до целой, как у телефона;
- * больше лимита — как есть («Игры 70 из 60 мин», родитель уменьшил лимит ниже сыгранного).
- * Без отдельного лимита или без лимита на сегодня — «» (строки нет).
+ * Строка игр/видео карточки родителя (8.3.2 п. 3, D-118, D-121, Ruling R-7): leftS — TodayCard.gamesLeftS/videoLeftS
+ * (остаток ядра службы, то же число, что gamesLeftSec/videoLeftSec отчёта телефону; −1 — отдельного лимита нет),
+ * limitS — лимит с доп. временем, usedS — потрачено сегодня. Окно только форматирует, остаток не считает
+ * (REVIEW.md п. 1). Таблица тестов — та же, что Category.line телефона.
+ * - leftS < 0 → «Игры 3 ч 13 мин» (сколько потрачено; ничего — «Игры 0 мин»);
+ * - leftS = 0 → «Игры: время вышло», over (красным), хотя общее время ещё может быть;
+ * - иначе → «Игры: осталось 20 мин из 1 ч».
  */
-export function limitLine(label: string, usedS: number, limitS: number, unlimited: boolean): string {
-  if (unlimited || limitS <= 0) return "";
-  const limitMin = Math.floor(limitS / 60);
-  const used = Math.floor(Math.max(0, usedS) / 60);
-  return `${label} ${used} из ${limitMin} мин`;
+export function categoryLine(label: string, usedS: number, limitS: number, leftS: number): { text: string; over: boolean } {
+  if (leftS < 0) return { text: `${label} ${formatDuration(usedS)}`, over: false };
+  if (leftS === 0) return { text: `${label}: время вышло`, over: true };
+  return { text: `${label}: осталось ${formatDuration(leftS)} из ${formatLimit(Math.floor(limitS / 60))}`, over: false };
 }
 
 /** Форма слова по числу: «1 программа», «2 программы», «5 программ», «11 программ». */
@@ -77,7 +81,10 @@ export function pendingLead(names: string[], total: number): string {
   return `${list}Пока вы не решите, ребёнок не сможет ${them} запустить.`;
 }
 
-/** Число и единица времени не разрываются переносом: «Осталось 10 мин» → «Осталось 10\u00a0мин». */
+/**
+ * Число и единица времени не разрываются переносом: «Осталось 10 мин» → «Осталось 10\u00a0мин»; «из» не
+ * отрывается от числа после него: «20 мин из 30 мин» → «20\u00a0мин из\u00a030\u00a0мин».
+ */
 export function keepUnits(text: string): string {
-  return text.replace(/(\d) (мин|ч|с)(?=$|[\s.,;:)])/g, "$1\u00a0$2");
+  return text.replace(/(\d) (мин|ч|с)(?=$|[\s.,;:)])/g, "$1\u00a0$2").replace(/(^|\s)из (?=\d)/g, "$1из\u00a0");
 }

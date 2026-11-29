@@ -66,9 +66,9 @@ func (s *Service) clearBonus(cs *childState, src extraSource) (was, balance int,
 	if bal <= 0 {
 		return 0, 0, ""
 	}
-	reason, text := "Обнулено родителем", fmt.Sprintf("Копилка обнулена родителем (было %d мин)", bal)
+	reason, text := "Обнулено родителем", fmt.Sprintf("Копилка обнулена родителем (было %s)", core.FormatLimit(bal))
 	if src == extraFromPhone {
-		reason, text = "Обнулено с телефона", fmt.Sprintf("Копилка обнулена с телефона (было %d мин)", bal)
+		reason, text = "Обнулено с телефона", fmt.Sprintf("Копилка обнулена с телефона (было %s)", core.FormatLimit(bal))
 	}
 	after, err := s.cfg.Store.AppendBonus(cs.child.ID, -bal, reason)
 	if err != nil {

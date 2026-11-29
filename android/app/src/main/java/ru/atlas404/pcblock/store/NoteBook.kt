@@ -13,7 +13,10 @@ interface Kv {
     fun putInt(key: String, value: Int)
 }
 
-/** Сообщение, принятое компьютером. state — последнее состояние из проверенного отчёта (null — ещё не было). */
+/**
+ * Сообщение, принятое компьютером или сервером связи (ответ queued). state — последнее состояние из
+ * проверенного отчёта (null — ещё не было); expMs — срок (протокол 1.6, раздел 5а), 0 — сообщение без срока.
+ */
 data class SavedNote(
     val id: String,
     val child: Long,
@@ -21,6 +24,7 @@ data class SavedNote(
     val showSec: Int,
     val sentAtMs: Long,
     val state: Proto.NoteState? = null,
+    val expMs: Long = 0,
 )
 
 /**
@@ -99,6 +103,7 @@ class NoteBook(private val kv: Kv) {
         .put("showSec", n.showSec)
         .put("sentAt", n.sentAtMs)
         .put("state", n.state?.wire ?: "")
+        .put("exp", n.expMs)
 
     private fun fromJson(o: JSONObject): SavedNote? {
         val id = o.optString("id", "")
@@ -110,6 +115,7 @@ class NoteBook(private val kv: Kv) {
             showSec = Proto.normalShowSec(o.optInt("showSec", 0)),
             sentAtMs = o.optLong("sentAt", 0),
             state = Proto.NoteState.of(o.optString("state", "")),
+            expMs = maxOf(0L, o.optLong("exp", 0)),
         )
     }
 }

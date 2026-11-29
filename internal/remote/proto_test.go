@@ -252,6 +252,76 @@ func TestCheckNote(t *testing.T) {
 	}
 }
 
+// Ловит (протокол 1.6, раздел 5а, D-120, П1-10): сообщение с exp, ждавшее на сервере часами,
+// отклоняется как stale (окно ts ±5 мин) или как replay («+15» после него увеличила номер); exp
+// неверного вида валит разбор в bad_sig или проходит; exp вне ts < exp ≤ ts+26 ч принимается;
+// ts из будущего больше 5 мин принимается; CheckNote сам гасит истёкшее (R-3: это делает служба);
+// сообщение без exp перестало проверяться по правилам 1.5.
+func TestCheckNoteExp(t *testing.T) {
+	phone := mustKey(t)
+	st := State{PCID: "pc", Phone: &Phone{ID: "ph", Pub: MarshalPub(&phone.PublicKey)}, LastSeq: 10}
+	now := time.UnixMilli(1763490000000)
+	const nowMs = int64(1763490000000)
+	const h = int64(3600000)
+	note := func(seq, ts int64, exp string) Signed {
+		n := Note{V: 1, T: TypeNote, PC: "pc", Phone: "ph", Seq: seq, TS: ts, Child: 3, ID: "AbC", Text: "Иди ужинать"}
+		if exp != "" {
+			n.ExpRaw = json.RawMessage(exp)
+		}
+		raw, _ := json.Marshal(n)
+		s, err := Sign(phone, raw)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	cases := []struct {
+		name string
+		seq  int64
+		ts   int64
+		exp  string
+		code string
+		got  int64 // Exp после проверки
+	}{
+		{"верный exp через 3 ч", 11, nowMs, "1763500800000", "", 1763500800000},
+		{"exp ровно ts+26 ч", 11, nowMs, "1763583600000", "", 1763583600000},
+		{"exp ts+26 ч+1 мс", 11, nowMs, "1763583600001", ErrCodeRange, 0},
+		{"exp равен ts", 11, nowMs, "1763490000000", ErrCodeRange, 0},
+		{"exp раньше ts", 11, nowMs, "1763480000000", ErrCodeRange, 0},
+		{"exp строкой", 11, nowMs, `"1763500800000"`, ErrCodeRange, 0},
+		{"exp дробью", 11, nowMs, "1763500800000.0", ErrCodeRange, 0},
+		{"exp степенью", 11, nowMs, "1.7635008e12", ErrCodeRange, 0},
+		{"exp null", 11, nowMs, "null", ErrCodeRange, 0},
+		{"exp отрицательный", 11, nowMs, "-1", ErrCodeRange, 0},
+		{"ts на 3 ч в прошлом", 11, nowMs - 3*h, "1763500800000", "", 1763500800000},
+		{"ts на 3 ч в прошлом, exp уже прошёл", 11, nowMs - 3*h, "1763487000000", "", 1763487000000},
+		{"ts на 4 мин в будущем", 11, nowMs + 4*60000, "1763500800000", "", 1763500800000},
+		{"ts на 6 мин в будущем", 11, nowMs + 6*60000, "1763500800000", ErrCodeStale, 0},
+		{"seq меньше LastSeq", 3, nowMs, "1763500800000", "", 1763500800000},
+		{"seq равен LastSeq", 10, nowMs, "1763500800000", "", 1763500800000},
+		{"exp неверный и старый seq", 3, nowMs, `"x"`, ErrCodeRange, 0},
+		{"без exp: ts −6 мин", 11, nowMs - 6*60000, "", ErrCodeStale, 0},
+		{"без exp: ts −3 ч", 11, nowMs - 3*h, "", ErrCodeStale, 0},
+		{"без exp: старый seq", 10, nowMs, "", ErrCodeReplay, 0},
+		{"без exp: верное", 11, nowMs, "", "", 0},
+	}
+	for _, c := range cases {
+		n, _, code := CheckNote(st, note(c.seq, c.ts, c.exp), "ph", now)
+		if code != c.code {
+			t.Errorf("%s: код %q, нужно %q", c.name, code, c.code)
+			continue
+		}
+		if code == "" && n.Exp != c.got {
+			t.Errorf("%s: Exp %d, нужно %d", c.name, n.Exp, c.got)
+		}
+	}
+	// exp идёт в data сразу после ts (порядок протокола и сборки Kotlin); без exp — байты 1.5.
+	raw, _ := json.Marshal(Note{V: 1, T: TypeNote, PC: "pc", Phone: "ph", Seq: 4, TS: 5, ExpRaw: json.RawMessage(`9`), Child: 3, ID: "a", Text: "b", Exp: 9})
+	if string(raw) != `{"v":1,"t":"note","pc":"pc","phone":"ph","seq":4,"ts":5,"exp":9,"child":3,"id":"a","text":"b","showSec":0}` {
+		t.Fatalf("data с exp: %s", raw)
+	}
+}
+
 // Ловит (протокол 5а, FB-28): нет поля sound даёт 0 вместо 1 (у старого телефона пропадает звук);
 // неверный вид (строка вместо числа, дробное, null, не 3 цифры) проходит или валит разбор в bad_sig
 // (телефон увидел бы «чужая подпись»); неизвестный номер (999, 9) отклоняется (подмена — дело
@@ -369,6 +439,11 @@ func TestCheckCommandOp(t *testing.T) {
 		{"неизвестный op, старый seq", with(func(c *Command) { c.Op = "pause"; c.Seq = 3 }), ErrCodeRange, ""},
 		{"снять запрет, старый seq", with(func(c *Command) { c.Op = OpNoForbidden; c.Seq = 16 }), ErrCodeReplay, ""},
 		{"снять запрет, чужой pc", with(func(c *Command) { c.Op = OpNoForbidden; c.PC = "pc2" }), ErrCodeNotPaired, ""},
+		// Закончить перерыв (D-123): как «снять запрет» — delta нет, иначе range без траты seq.
+		{"закончить перерыв", with(func(c *Command) { c.Op = OpEndBreak }), "", OpEndBreak},
+		{"закончить перерыв с delta", with(func(c *Command) { c.Op = OpEndBreak; c.Delta = 5 }), ErrCodeRange, ""},
+		{"закончить перерыв с delta, старый seq", with(func(c *Command) { c.Op = OpEndBreak; c.Delta = -5; c.Seq = 3 }), ErrCodeRange, ""},
+		{"закончить перерыв, старый seq", with(func(c *Command) { c.Op = OpEndBreak; c.Seq = 16 }), ErrCodeReplay, ""},
 	}
 	for _, c := range cases {
 		cmd, _, code := CheckCommand(st, sign(c.cmd), "ph1", now)
@@ -397,7 +472,39 @@ func TestChildReportForbidJSON(t *testing.T) {
 		t.Fatalf("пустой статус запрета в отчёте: %s", old)
 	}
 	act, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Forbid: ForbidActive, ForbidUntilMs: 1763496000000})
-	if !strings.Contains(string(act), `"blocked":false,"forbid":"active","forbidUntilMs":1763496000000,"bankMin":0,`) {
+	if !strings.Contains(string(act), `"blocked":false,"forbid":"active","forbidUntilMs":1763496000000,"rest":"","bankMin":0,`) {
 		t.Fatalf("отчёт с запретом: %s", act)
+	}
+}
+
+// Ловит (протокол 1.6, раздел 6, D-121, D-123): остаток игр 0 («время вышло») пропадает из отчёта
+// (omitempty — телефон решил бы, что компьютер старше 0.8.5); нет поля rest при «перерыва нет»;
+// restUntilMs уходит без перерыва; порядок полей расходится с протоколом.
+func TestChildReportLeftAndRestJSON(t *testing.T) {
+	none, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Rest: RestNone, GamesSec: 3600, GamesLimSec: 3600, GamesLeftSec: 0, VideoSec: 60, VideoLimSec: -1, VideoLeftSec: -1})
+	if want := `{"id":3,"name":"Миша","usedSec":0,"leftSec":0,"extraMin":0,"blocked":false,"rest":"none","bankMin":0,"gamesSec":3600,"gamesLimSec":3600,"gamesLeftSec":0,"videoSec":60,"videoLimSec":-1,"videoLeftSec":-1}`; string(none) != want {
+		t.Fatalf("отчёт без перерыва:\n%s\n%s", none, want)
+	}
+	act, _ := json.Marshal(ChildReport{ID: 3, Name: "Миша", Forbid: ForbidNone, Rest: RestActive, RestUntilMs: 1763491200000, GamesLeftSec: 1200, VideoLeftSec: 1200})
+	if !strings.Contains(string(act), `"forbid":"none","rest":"active","restUntilMs":1763491200000,"bankMin":0,`) || !strings.Contains(string(act), `"gamesLeftSec":1200,`) || !strings.HasSuffix(string(act), `"videoLeftSec":1200}`) {
+		t.Fatalf("отчёт с перерывом: %s", act)
+	}
+}
+
+// Ловит (протокол 1.6, разделы 6, 7, D-119): power уходит в обычном отчёте (телефон писал бы
+// «Компьютер выключен» при каждом отчёте) или теряется в последнем; powerMs без power.
+func TestReportPowerJSON(t *testing.T) {
+	plain, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}})
+	if strings.Contains(string(plain), "power") {
+		t.Fatalf("обычный отчёт с power: %s", plain)
+	}
+	for _, p := range []string{PowerOff, PowerSleep} {
+		last, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}, PendingCount: 2, Power: p, PowerMs: 1763490000000})
+		if !strings.HasSuffix(string(last), `"pendingCount":2,"power":"`+p+`","powerMs":1763490000000}`) {
+			t.Fatalf("последний отчёт: %s", last)
+		}
+	}
+	if PowerOff != "off" || PowerSleep != "sleep" || RestNone != "none" || RestActive != "active" || OpEndBreak != "endBreak" {
+		t.Fatal("строки протокола изменились")
 	}
 }

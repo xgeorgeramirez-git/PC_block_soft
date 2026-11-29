@@ -114,8 +114,15 @@ func New(cfg Config) (*Server, error) {
 		pairPC:   newLimiter(pairFailMax, pairWindow),
 		register: newLimiter(registerMax, registerWindow),
 	}
+	held, err := st.loadHeld()
+	if err != nil {
+		return nil, err
+	}
 	s.mu.Lock()
 	err = s.purge(cfg.Now())
+	if err == nil {
+		s.loadHeldInto(held, cfg.Now())
+	}
 	s.mu.Unlock()
 	if err != nil {
 		return nil, err
@@ -123,10 +130,22 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-// purge удаляет брошенные компьютеры (под s.mu). Очереди и ожидатели удалённых — тоже.
+// purge удаляет брошенные компьютеры (под s.mu). Очереди, ждущие и ожидатели удалённых — тоже;
+// ждущие с прошедшим сроком или отвязанного телефона — у всех.
 func (s *Server) purge(now time.Time) error {
 	s.purgedAt = now
 	gone := s.store.dropStale(now.UnixMilli(), staleAfter.Milliseconds(), s.unseen, unseenAfter.Milliseconds())
+	heldGone := false
+	for _, id := range gone {
+		if b := s.boxes[id]; b != nil && len(b.held) > 0 {
+			heldGone = true
+		}
+	}
+	defer func() {
+		if s.dropHeld("", now) || heldGone {
+			s.persistHeld()
+		}
+	}()
 	if len(gone) == 0 {
 		return nil
 	}
@@ -462,7 +481,7 @@ func (s *Server) hPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b := s.box(pc.ID)
-	msgs := b.q.take(s.now(), s.cfg.MsgTTL, pollBudget)
+	msgs := s.takeForPoll(pc.ID, b)
 	sig := b.signal
 	s.mu.Unlock()
 
@@ -476,10 +495,23 @@ func (s *Server) hPoll(w http.ResponseWriter, r *http.Request) {
 		t.Stop()
 		s.mu.Lock()
 		b.lastSeen = s.now()
-		msgs = b.q.take(s.now(), s.cfg.MsgTTL, pollBudget)
+		if s.boxes[pc.ID] == b { // компьютер не удалён чисткой, пока шёл опрос
+			msgs = s.takeForPoll(pc.ID, b)
+		}
 		s.mu.Unlock()
 	}
 	s.ok(w, map[string]any{"messages": msgs})
+}
+
+// takeForPoll — сообщения одного опроса (под s.mu): сначала ждущие (истёкшие убираются из списка и
+// файла), затем очередь, всё в общем бюджете pollBudget; хотя бы одно, если есть что выдать.
+func (s *Server) takeForPoll(pcID string, b *pcBox) []Msg {
+	now := s.now()
+	if len(b.held) > 0 && s.dropHeld(pcID, now) {
+		s.persistHeld()
+	}
+	out, used := b.takeHeld(now, pollBudget)
+	return append(out, b.q.takeAfter(now, s.cfg.MsgTTL, pollBudget-used, len(out) > 0)...)
 }
 
 type replyReq struct {
@@ -504,8 +536,17 @@ func (s *Server) hReply(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusBadRequest, "bad_request")
 		return
 	}
+	// Ответ на ждущее снимает его со списка, даже если телефон уже не ждёт (протокол 1.6, раздел 3).
+	wasHeld := s.box(pc.ID).removeHeld(in.ReplyTo, in.To)
+	if wasHeld {
+		s.persistHeld()
+	}
 	wt := s.waiters[in.ReplyTo]
 	if wt == nil || wt.pcID != pc.ID || wt.phoneID != in.To {
+		if wasHeld {
+			s.ok(w, nil)
+			return
+		}
 		s.fail(w, http.StatusNotFound, "not_found")
 		return
 	}
@@ -571,6 +612,9 @@ func (s *Server) hUnpair(w http.ResponseWriter, r *http.Request) {
 				s.cfg.Log.Printf("запись %s: %v", storeFile, err)
 				s.fail(w, http.StatusInternalServerError, "internal")
 				return
+			}
+			if s.dropHeld(pc.ID, s.now()) { // ждущие отвязанного телефона не дойдут до ребёнка
+				s.persistHeld()
 			}
 			s.ok(w, nil)
 			return
@@ -687,6 +731,9 @@ func (s *Server) hPhonePair(w http.ResponseWriter, r *http.Request) {
 		s.fail(w, http.StatusInternalServerError, "internal")
 		return
 	}
+	if s.dropHeld(pcID, s.now()) { // шестая привязка выбросила самый старый телефон с его ждущими
+		s.persistHeld()
+	}
 	s.ok(w, map[string]any{"pcId": pcID, "phoneId": phoneID, "phoneToken": tok, "reply": reply})
 }
 
@@ -723,6 +770,9 @@ func addPhone(list []phoneRec, ph phoneRec) []phoneRec {
 type sendReq struct {
 	Kind string          `json:"kind"`
 	Body json.RawMessage `json:"body"`
+	// HoldUntilMs — срок ждущего сообщения (только note, протокол 1.6, раздел 3). Не целое
+	// число — ошибка разбора тела, 400.
+	HoldUntilMs *int64 `json:"holdUntilMs"`
 }
 
 func (s *Server) hPhoneSend(w http.ResponseWriter, r *http.Request) {
@@ -741,6 +791,10 @@ func (s *Server) hPhoneSend(w http.ResponseWriter, r *http.Request) {
 	if !kindRe.MatchString(in.Kind) || in.Kind == "pair1" {
 		s.mu.Unlock()
 		s.fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	if in.HoldUntilMs != nil {
+		s.sendHeld(w, r, ph, in) // отпускает s.mu сам
 		return
 	}
 	msgID, err := s.newID()
@@ -766,6 +820,73 @@ func (s *Server) hPhoneSend(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	s.ok(w, map[string]any{"reply": reply})
+}
+
+// sendHeld — phone/send с holdUntilMs (вызывается под s.mu, отпускает его): сообщение ложится
+// в список ждущих компьютера и в held.json; ответ компьютера за ReplyWait — {"reply"}, нет —
+// {"queued":true}, а сообщение ждёт дальше до срока.
+func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, in sendReq) {
+	now := s.now()
+	until := *in.HoldUntilMs
+	if in.Kind != "note" || until <= now.UnixMilli() || until > now.Add(heldMaxAhead).UnixMilli() {
+		s.mu.Unlock()
+		s.fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	b := s.box(ph.PCID)
+	if len(b.held) >= heldMaxPerPC {
+		s.mu.Unlock()
+		s.fail(w, http.StatusServiceUnavailable, "busy")
+		return
+	}
+	msgID, err := s.newID()
+	if err != nil {
+		s.mu.Unlock()
+		s.fail(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	msg := Msg{ID: msgID, From: ph.ID, Kind: in.Kind, Body: in.Body}
+	b.held = append(b.held, heldMsg{Msg: msg, PCID: ph.PCID, HoldUntilMs: until, AcceptedMs: now.UnixMilli()})
+	if err := s.store.saveHeld(s.heldList()); err != nil {
+		b.removeHeld(msgID, ph.ID)
+		s.mu.Unlock()
+		s.cfg.Log.Printf("запись %s: %v", heldFile, err)
+		s.fail(w, http.StatusInternalServerError, "internal")
+		return
+	}
+	wt := &waiter{pcID: ph.PCID, phoneID: ph.ID, ch: make(chan Msg, 1)}
+	s.waiters[msgID] = wt
+	b.notify()
+	s.mu.Unlock()
+
+	reply, ok := s.awaitHeldReply(r.Context(), msgID, wt)
+	if !ok {
+		s.ok(w, map[string]any{"queued": true})
+		return
+	}
+	s.ok(w, map[string]any{"reply": reply})
+}
+
+// awaitHeldReply ждёт ответа компьютера на ждущее до ReplyWait. В отличие от awaitReply сообщение
+// не убирается: оно ждёт компьютер до holdUntilMs, снимается только ожидатель телефона.
+func (s *Server) awaitHeldReply(ctx context.Context, msgID string, wt *waiter) (Msg, bool) {
+	t := time.NewTimer(s.cfg.ReplyWait)
+	defer t.Stop()
+	select {
+	case m := <-wt.ch:
+		return m, true
+	case <-t.C:
+	case <-ctx.Done():
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.waiters, msgID)
+	select {
+	case m := <-wt.ch: // ответ успел прийти в последний момент
+		return m, true
+	default:
+		return Msg{}, false
+	}
 }
 
 // awaitReply ждёт ответа компьютера до ReplyWait. Не дождались — сообщение убирается из очереди

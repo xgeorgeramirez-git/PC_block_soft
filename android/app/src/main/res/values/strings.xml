@@ -26,6 +26,8 @@
     <string name="pc_offline_since">Компьютер не на связи с %1$s</string>
     <string name="pc_offline">Компьютер не на связи</string>
     <string name="pc_checking">Проверяем связь…</string>
+    <string name="pc_power_off">Компьютер выключен в %1$s</string>
+    <string name="pc_power_sleep">Компьютер спит с %1$s</string>
     <string name="data_at">Данные на %1$s</string>
     <string name="no_data">Компьютер ещё не прислал данные. Они появятся, когда компьютер будет на связи.</string>
     <string name="no_children">На компьютере нет детей с правилами.</string>
@@ -43,6 +45,10 @@
     <string name="btn_no_forbidden">Снять запрет на сегодня</string>
     <string name="btn_no_forbidden_desc">Снять запрет на сегодня, %1$s</string>
     <string name="forbid_cleared">Запрет на сегодня снят</string>
+    <string name="btn_end_break">Закончить перерыв</string>
+    <string name="rest_until">Перерыв на отдых до %1$s</string>
+    <string name="rest_now">Перерыв на отдых</string>
+    <string name="child_no_total_limit">Без общего лимита</string>
     <string name="cmd_sending">Отправляем…</string>
     <string name="cmd_done">Готово</string>
 
@@ -78,6 +84,7 @@
     <string name="note_mark_read">Прочитано</string>
     <string name="note_mark_shown">Показано</string>
     <string name="note_mark_expired">Не доставлено</string>
+    <string name="note_queued">Сообщение ждёт: компьютер не в сети. Оно придёт, когда компьютер включат, до конца дня</string>
 
     <!-- Статистика за сегодня (FR-43) -->
     <string name="btn_stats">Статистика за сегодня</string>
@@ -119,6 +126,7 @@
     <!-- Длительности и время -->
     <string name="dur_min">%1$d мин</string>
     <string name="dur_hm">%1$d ч %2$02d мин</string>
+    <string name="dur_h">%1$d ч</string>
     <string name="dur_less_min">меньше минуты</string>
     <string name="time_other_day">%1$s %2$s</string>
 
@@ -169,6 +177,52 @@
     <string name="err_promo_range">Проверьте код и минуты</string>
     <string name="err_decide_range">Не удалось отправить решение, обновите список</string>
 
+    <!-- Протокол 1.6: правила с телефона (5е), конец перерыва (5б), сообщение после срока (5а) -->
+    <string name="err_rules_changed">Правила изменились на компьютере. Загрузите их заново</string>
+    <string name="err_rules_invalid">Проверьте значения, отмеченные красным</string>
+    <string name="err_pc_old_rules">Обновите программу на компьютере до версии 0.8.5</string>
+    <string name="err_note_expired">День уже закончился. Сообщение не доставлено</string>
+
+    <!-- Лимиты и запретные часы с телефона (FR-48, протокол 1.6, 5е); тексты ошибок — как окно (texts.go) -->
+    <string name="rules_err_over_day">Не больше 24 ч</string>
+    <string name="rules_err_negative">Не меньше 0 мин</string>
+    <string name="rules_err_same">Начало и конец совпадают</string>
+    <string name="rules_err_range">Время должно быть от 00:00 до 23:59</string>
+    <string name="rules_err_day_full">Не больше 6 промежутков в день</string>
+    <string name="card_rules">Лимиты и запретные часы</string>
+    <string name="rules_title">Правила %1$s</string>
+    <string name="rules_loading">Загружаем правила…</string>
+    <string name="rules_none_yet">Правила появятся, когда компьютер будет на связи</string>
+    <string name="rules_reload">Загрузить заново</string>
+    <string name="rules_not_loaded">Не удалось загрузить правила с компьютера</string>
+    <string name="rules_not_loaded_ro">Не удалось загрузить правила с компьютера. Пока их можно только посмотреть</string>
+    <string name="rules_tab_limits">Лимиты</string>
+    <string name="rules_tab_forbid">Запретные часы</string>
+    <string name="rules_copy_monday">Как в понедельник: на все будни</string>
+    <string name="rules_copy_saturday">Как в субботу: на воскресенье</string>
+    <string name="rules_col_total">Общее</string>
+    <string name="rules_col_games">Игры</string>
+    <string name="rules_col_video">Видео и соцсети</string>
+    <string name="rules_unlimited">Без лимита</string>
+    <string name="rules_hours">Часы</string>
+    <string name="rules_minutes">Минуты</string>
+    <string name="rules_none">Запретных часов нет</string>
+    <string name="rules_interval">с %1$s до %2$s</string>
+    <string name="rules_until_morning">до утра %1$s</string>
+    <string name="rules_add">Добавить</string>
+    <string name="rules_iv_title">%1$s: запретные часы</string>
+    <string name="rules_iv_from">С</string>
+    <string name="rules_iv_to">До</string>
+    <string name="rules_iv_done">Готово</string>
+    <string name="rules_iv_edit_desc">%1$s, изменить: с %2$s до %3$s</string>
+    <string name="rules_iv_delete_desc">%1$s, удалить: с %2$s до %3$s</string>
+    <string name="rules_save">Сохранить</string>
+    <string name="rules_reset">Отменить изменения</string>
+    <string name="rules_save_offline">Сохранить можно, когда компьютер на связи</string>
+    <string name="rules_save_fix">Сначала исправьте значения, отмеченные красным</string>
+    <string name="rules_leave_title">Сохранить изменения?</string>
+    <string name="rules_leave_discard">Не сохранять</string>
+
     <!-- Нижнее меню (FR-45) -->
     <string name="tab_kids">Дети</string>
     <string name="tab_promos">Промокоды</string>
@@ -183,36 +237,35 @@
     <string name="card_own">Своё</string>
     <string name="card_bank_btn">В копилку</string>
     <string name="card_bank_desc">Положить в копилку, %1$s</string>
-    <string name="card_bank_min">%1$d мин</string>
-    <string name="card_bank_min_desc">В копилке %1$d мин</string>
+    <string name="card_bank_min">%1$s</string>
+    <string name="card_bank_min_desc">В копилке %1$s</string>
     <string name="card_left_of">осталось из %1$s</string>
     <string name="card_left_desc">Осталось %1$s из %2$s</string>
     <string name="card_left_short">осталось %1$s</string>
     <string name="card_open_desc">%1$s, %2$s. Открыть карточку</string>
-    <string name="card_games_of">Игры %1$d из %2$d мин</string>
-    <string name="card_games">Игры %1$d мин</string>
-    <string name="card_video_of">Видео и соцсети %1$d из %2$d мин</string>
-    <string name="card_video">Видео и соцсети %1$d мин</string>
     <string name="card_note">Написать сообщение</string>
+    <string name="card_games_label">Игры</string>
+    <string name="card_video_label">Видео и соцсети</string>
+    <string name="card_cat_used">%1$s %2$s</string>
+    <string name="card_cat_over">%1$s: время вышло</string>
+    <string name="card_cat_left">%1$s: осталось %2$s из %3$s</string>
 
     <!-- Копилка (FR-44, D-113) -->
     <string name="bank_title">Копилка %1$s</string>
     <string name="bank_now">Сейчас в копилке</string>
-    <string name="bank_min">%1$d мин</string>
+    <string name="bank_min">%1$s</string>
     <string name="bank_field">Сколько минут положить</string>
     <string name="bank_hint">От 1 до 600 минут за раз</string>
     <string name="bank_clear">Обнулить копилку</string>
-    <string name="bank_clear_text_one">%1$d минута пропадёт. Телефон спросит ещё раз, прежде чем обнулить.</string>
-    <string name="bank_clear_text_few">Все %1$d минуты пропадут. Телефон спросит ещё раз, прежде чем обнулить.</string>
-    <string name="bank_clear_text_many">Все %1$d минут пропадут. Телефон спросит ещё раз, прежде чем обнулить.</string>
-    <string name="bank_clear_confirm">Обнулить копилку %1$s? Пропадут все %2$d мин</string>
+    <string name="bank_clear_text">В копилке %1$s, всё пропадёт. Телефон спросит ещё раз, прежде чем обнулить.</string>
+    <string name="bank_clear_confirm">Обнулить копилку %1$s? В ней %2$s, всё пропадёт</string>
     <string name="bank_clear_yes">Обнулить</string>
 
     <!-- Промокоды (FR-45, 8.3.10) -->
     <string name="promo_title">Промокоды</string>
     <string name="promo_tab_active">Действующие</string>
     <string name="promo_tab_used">Использованные</string>
-    <string name="promo_min">%1$d мин</string>
+    <string name="promo_min">%1$s</string>
     <string name="promo_created">создан %1$s</string>
     <string name="promo_used">использован %1$s в %2$s, %3$s</string>
     <string name="promo_child_gone">ребёнок удалён</string>
@@ -267,6 +320,25 @@
     <string name="settings_about">О приложении</string>
     <string name="settings_font">Шрифт Inter: лицензия SIL OFL 1.1</string>
     <string name="settings_close">Закрыть</string>
+
+    <string-array name="weekdays_full">
+        <item>Понедельник</item>
+        <item>Вторник</item>
+        <item>Среда</item>
+        <item>Четверг</item>
+        <item>Пятница</item>
+        <item>Суббота</item>
+        <item>Воскресенье</item>
+    </string-array>
+    <string-array name="weekdays_short">
+        <item>пн</item>
+        <item>вт</item>
+        <item>ср</item>
+        <item>чт</item>
+        <item>пт</item>
+        <item>сб</item>
+        <item>вс</item>
+    </string-array>
 
     <string-array name="months_gen">
         <item>января</item>

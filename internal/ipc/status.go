@@ -157,25 +157,6 @@ func hasVideoLimit(d core.Decision) bool {
 	return !d.VideoUnlimited && (d.VideoLimitS > 0 || d.CloseVideo)
 }
 
-// GamesCardText — строка игр карточки «Сегодня» (ТЗ 8.3.2 п.3): «Игры 40 мин из 1 ч». usedS —
-// игры за день (прошедшее время, вниз), limitS — лимит игр с доп. временем; без отдельного
-// лимита игр — пусто.
-func GamesCardText(usedS, limitS int, unlimited bool) string {
-	if unlimited {
-		return ""
-	}
-	return "Игры " + core.FormatDuration(usedS) + " из " + core.FormatLimit(limitS/60)
-}
-
-// VideoCardText — строка видео карточки «Сегодня» по образцу GamesCardText: «Видео 10 мин из
-// 20 мин»; без отдельного лимита видео — пусто.
-func VideoCardText(usedS, limitS int, unlimited bool) string {
-	if unlimited {
-		return ""
-	}
-	return "Видео " + core.FormatDuration(usedS) + " из " + core.FormatLimit(limitS/60)
-}
-
 // ChildStatusAdmin — статус учётки, которая стала администратором (R1): ограничения не действуют.
 func ChildStatusAdmin(name string) ChildStatus {
 	return ChildStatus{

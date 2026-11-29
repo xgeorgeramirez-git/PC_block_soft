@@ -43,16 +43,18 @@ type fakeStore struct {
 	failGetSetting   bool                      // GetSetting возвращает ошибку
 	setSettingErr    func(key string) error    // не nil: SetSetting сначала спрашивает её (M7)
 
-	failLimits   bool // GetDayLimits возвращает ошибку
-	failSave     bool // SaveDayState возвращает ошибку
-	failEvents   bool // AppendEvent возвращает ошибку
-	failAuth     bool // GetAuth возвращает ошибку
-	failSetAuth  bool // SetAuth возвращает ошибку (оборванная настройка, M4)
-	failSchedule bool // GetSchedule возвращает ошибку
-	failEndMode  bool // GetEndMode возвращает ошибку
-	failPrograms bool // ListPrograms возвращает ошибку
-	failMerge    bool // MergePrograms возвращает ошибку, ничего не меняя (RM4-11)
-	mergeCalls   int  // сколько раз вызван MergePrograms
+	failLimits      bool // GetDayLimits возвращает ошибку
+	failSetLimits   bool // SetDayLimits возвращает ошибку (FR-48, R-6)
+	failSetSchedule bool // SetSchedule возвращает ошибку (FR-48, R-6)
+	failSave        bool // SaveDayState возвращает ошибку
+	failEvents      bool // AppendEvent возвращает ошибку
+	failAuth        bool // GetAuth возвращает ошибку
+	failSetAuth     bool // SetAuth возвращает ошибку (оборванная настройка, M4)
+	failSchedule    bool // GetSchedule возвращает ошибку
+	failEndMode     bool // GetEndMode возвращает ошибку
+	failPrograms    bool // ListPrograms возвращает ошибку
+	failMerge       bool // MergePrograms возвращает ошибку, ничего не меняя (RM4-11)
+	mergeCalls      int  // сколько раз вызван MergePrograms
 
 	endModes    map[int64]string           // режим «Когда время вышло» (M3); нет записи — "lock"
 	programs    map[string]Program         // программы по пути (M3)
@@ -835,6 +837,9 @@ func (f *fakeStore) SetBypass(id int64, detail string) error {
 func (f *fakeStore) SetDayLimits(id int64, week [7]core.DayLimit) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failSetLimits {
+		return errFake
+	}
 	f.limits[id] = week
 	return nil
 }
@@ -865,6 +870,9 @@ func (f *fakeStore) GetSchedule(id int64) ([]core.Interval, error) {
 func (f *fakeStore) SetSchedule(id int64, intervals []core.Interval) error {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if f.failSetSchedule {
+		return errFake
+	}
 	cp := make([]core.Interval, len(intervals))
 	copy(cp, intervals)
 	f.schedule[id] = cp

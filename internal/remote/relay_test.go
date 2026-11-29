@@ -40,7 +40,8 @@ type miniRelay struct {
 	toPC        func(*Msg)                                     // посредник: сообщение телефона → компьютеру
 	toPhone     func(*Msg)                                     // посредник: ответ компьютера → телефону
 	reqHeader   []http.Header
-	reportSizes []int // размеры тел запросов pc/report
+	reportSizes []int         // размеры тел запросов pc/report
+	reportHang  time.Duration // pc/report отвечает не раньше (или по отмене запроса)
 }
 
 func newMiniRelay(t testing.TB) *miniRelay {
@@ -196,6 +197,18 @@ func (r *miniRelay) hReport(w http.ResponseWriter, q *http.Request, _ string) {
 	if err != nil || json.Unmarshal(raw, &in) != nil {
 		r.fail(w, 400, "bad_request")
 		return
+	}
+	r.mu.Lock()
+	hang := r.reportHang
+	r.mu.Unlock()
+	if hang > 0 {
+		t := time.NewTimer(hang)
+		select {
+		case <-t.C:
+		case <-q.Context().Done():
+			t.Stop()
+			return
+		}
 	}
 	r.mu.Lock()
 	r.reportSizes = append(r.reportSizes, len(raw))

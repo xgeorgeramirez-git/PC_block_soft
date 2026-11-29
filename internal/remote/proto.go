@@ -40,7 +40,7 @@ const (
 	NoteQueued  = "queued"  // ждёт ребёнка на экране
 	NoteShown   = "shown"   // плашка на экране ребёнка («Доставлено»)
 	NoteRead    = "read"    // нажал «Понял» или вышло время показа
-	NoteExpired = "expired" // 10 минут ждало ребёнка и погасло
+	NoteExpired = "expired" // наступил exp (без exp — 10 минут) без показа, или пришло после exp
 )
 
 // Действия команды (поле "op", разделы 5б–5д). Пустое — доп. время (телефон 0.8.0/0.8.1).
@@ -54,6 +54,22 @@ const (
 	OpPromoGen    = "promoGen"    // count, len, charset, min
 	OpPromoDelete = "promoDelete" // code
 	OpDecide      = "decide"      // key, cat (5д), child 0
+	// Протокол 1.6.
+	OpRulesGet = "rulesGet" // прочитать лимиты и запретные часы ребёнка (5е)
+	OpRulesSet = "rulesSet" // сохранить limits и/или forbid с их версиями (5е)
+	OpEndBreak = "endBreak" // закончить перерыв на отдых (5б, D-123), delta нет
+)
+
+// Перерыв на отдых ребёнка в отчёте (ChildReport.Rest, раздел 6, D-123).
+const (
+	RestNone   = "none"   // перерыва нет
+	RestActive = "active" // идёт сейчас (RestUntilMs — его конец)
+)
+
+// Последний отчёт перед выключением и сном (Report.Power, разделы 6, 7, D-119).
+const (
+	PowerOff   = "off"   // выключается или перезагружается
+	PowerSleep = "sleep" // уходит в сон или гибернацию
 )
 
 // Состав придуманных кодов (поле charset, раздел 5г) — те же строки, что ipc.Charset*.
@@ -86,6 +102,11 @@ const (
 	MaxPending         = 10  // строк pending в отчёте не больше
 	MaxPathRunes       = 120 // путь в pending не длиннее, знаков
 	pendingKeyBytes    = 16
+	// Раздел 5е: вид частей правил (числа минут и «7 дней» — правила окна, их проверяет служба).
+	MaxRulesVerLen  = 64 // версия части — непустая строка не длиннее
+	MaxForbidPerDay = 6  // промежутков запретных часов у одного дня не больше
+	MaxForbidTotal  = 42 // всего за неделю
+	maxRuleInt      = 999999999
 )
 
 // Запретные часы ребёнка сегодня в отчёте (ChildReport.Forbid, раздел 6).
@@ -101,6 +122,9 @@ const (
 	MaxNoteRunes = 300 // знаков Unicode после обрезки пробелов по краям
 	MaxNoteLines = 5   // переводов строк
 	maxNoteIDLen = 64
+	// MaxNoteHold — срок сообщения не дальше ts + 26 ч (протокол 1.6, раздел 5а: конец дня по часам
+	// телефона с запасом на смену пояса).
+	MaxNoteHold = 26 * time.Hour
 )
 
 // Коды отказа команды (поле error ответа cmdr, протокол, раздел 5).
@@ -115,6 +139,10 @@ const (
 	ErrCodePromoExists = "promo_exists" // такой код уже есть (действующий или использованный)
 	ErrCodePromoGen    = "promo_gen"    // не хватило разных кодов
 	ErrCodeNotFound    = "not_found"    // кода нет среди действующих / программа уже решена
+	// Протокол 1.6.
+	ErrCodeExpired = "expired" // сообщение пришло позже своего exp (5а, R-3)
+	ErrCodeInvalid = "invalid" // правила не по правилам окна: message и field — как у окна (5е)
+	ErrCodeChanged = "changed" // версия части не совпала: правила поменяли на компьютере (5е)
 )
 
 const (
@@ -195,6 +223,11 @@ type Command struct {
 	CharsetRaw json.RawMessage `json:"charset,omitempty"`
 	KeyRaw     json.RawMessage `json:"key,omitempty"`
 	CatRaw     json.RawMessage `json:"cat,omitempty"`
+	// Поля раздела 5е как пришли (PL-85), в порядке протокола и сборки телефона.
+	LimitsVerRaw json.RawMessage `json:"limitsVer,omitempty"`
+	LimitsRaw    json.RawMessage `json:"limits,omitempty"`
+	ForbidVerRaw json.RawMessage `json:"forbidVer,omitempty"`
+	ForbidRaw    json.RawMessage `json:"forbid,omitempty"`
 	// Разобранные CheckCommand: Code — у promoCreate заглавными (R26), у promoDelete — после
 	// обрезки пробелов; Charset — Charset*; Key — id строки pending; Cat — Cat*.
 	Code    string `json:"-"`
@@ -204,6 +237,54 @@ type Command struct {
 	Min     int    `json:"-"`
 	Count   int    `json:"-"`
 	Len     int    `json:"-"`
+	// Разобранные части rulesSet (5е): HasLimits/HasForbid — часть есть в команде (пустой forbid —
+	// «запретных часов нет», не «часть не меняется»); у каждой своя версия.
+	Limits    []RuleLimit    `json:"-"`
+	LimitsVer string         `json:"-"`
+	HasLimits bool           `json:"-"`
+	Forbid    []RuleInterval `json:"-"`
+	ForbidVer string         `json:"-"`
+	HasForbid bool           `json:"-"`
+}
+
+// RuleLimit — день недели в правилах телефона (протокол 5е): те же поля и JSON, что ipc.WeekdayLimit.
+type RuleLimit struct {
+	Weekday        int  `json:"weekday"`
+	TotalMin       int  `json:"totalMin"`
+	Unlimited      bool `json:"unlimited"`
+	GamesMin       int  `json:"gamesMin"`
+	GamesUnlimited bool `json:"gamesUnlimited"`
+	VideoMin       int  `json:"videoMin"`
+	VideoUnlimited bool `json:"videoUnlimited"`
+}
+
+// RuleInterval — промежуток запретных часов (протокол 5е): как ipc.Interval (день начала, минуты от
+// полуночи, конец меньше начала — через полночь).
+type RuleInterval struct {
+	Weekday  int `json:"weekday"`
+	StartMin int `json:"startMin"`
+	EndMin   int `json:"endMin"`
+}
+
+// Rules — правила ребёнка в ответе cmdr (протокол 5е): limits — 7 дней по порядку, forbid —
+// нормализованные промежутки по дню и началу; пустые — [] (не null).
+type Rules struct {
+	Child     int64          `json:"child"`
+	LimitsVer string         `json:"limitsVer"`
+	Limits    []RuleLimit    `json:"limits"`
+	ForbidVer string         `json:"forbidVer"`
+	Forbid    []RuleInterval `json:"forbid"`
+}
+
+// RulesOutcome — итог Host.ApplyRules (протокол 5е).
+type RulesOutcome struct {
+	Msg, Code string
+	LastSeq   int64
+	Rules     *Rules // rulesGet, rulesSet ok и changed
+	Field     string // invalid: имя поля окна (limits.N, games.N, video.N, start, end)
+	ForbidIdx *int   // invalid у промежутка: номер в forbid (с 0)
+	// WithReport — rulesSet ok: в ответ — отчёт (раздел 6).
+	WithReport bool
 }
 
 // CmdResult — данные ответа cmdr. LastSeq — только в отказе.
@@ -224,6 +305,10 @@ type CmdResult struct {
 	// promo* при ok и при promo_exists, not_found, вместо report (раздел 5г).
 	Codes  []string   `json:"codes,omitempty"`
 	Promos *PromoList `json:"promos,omitempty"`
+	// Rules — правила у rulesGet, у rulesSet при ok и changed; Field и ForbidIdx — у invalid (5е).
+	Rules     *Rules `json:"rules,omitempty"`
+	Field     string `json:"field,omitempty"`
+	ForbidIdx *int   `json:"forbidIdx,omitempty"`
 }
 
 // PromoList — промокоды в ответе (раздел 5г): active по убыванию createdMs, used — usedMs;
@@ -283,6 +368,10 @@ type Report struct {
 	// сколько ждёт всего, даже когда Pending урезан.
 	Pending      []PendingReport `json:"pending"`
 	PendingCount int             `json:"pendingCount"`
+	// Power, PowerMs — только в последнем отчёте перед выключением (PowerOff) или сном (PowerSleep),
+	// раздел 7; в обычных отчётах полей нет.
+	Power   string `json:"power,omitempty"`
+	PowerMs int64  `json:"powerMs,omitempty"`
 }
 
 // ChildReport — строка ребёнка в отчёте; LeftSec — то же «осталось», что в окне родителя; -1 — сегодня без лимита.
@@ -297,6 +386,10 @@ type ChildReport struct {
 	Forbid string `json:"forbid,omitempty"`
 	// ForbidUntilMs — конец идущего запретного интервала при ForbidActive (часы компьютера).
 	ForbidUntilMs int64 `json:"forbidUntilMs,omitempty"`
+	// Rest — перерыв на отдых (Rest*, раздел 6, D-123), есть всегда (признак компьютера ≥ 0.8.5);
+	// RestUntilMs — конец идущего перерыва при RestActive (часы компьютера).
+	Rest        string `json:"rest"`
+	RestUntilMs int64  `json:"restUntilMs,omitempty"`
 	// Today — «Статистика за сегодня» (FR-43, раздел 6): только в отчёте pc/report, в отчёте внутри
 	// cmdr/noter поля нет; нет и у компьютера старой версии.
 	Today *TodayReport `json:"today,omitempty"`
@@ -304,10 +397,14 @@ type ChildReport struct {
 	BankMin int `json:"bankMin"`
 	// GamesSec, VideoSec — потрачено сегодня на игры и на видео и соцсети, с; GamesLimSec,
 	// VideoLimSec — лимит дня с доп. временем и промокодами, с; −1 — отдельного лимита нет.
-	GamesSec    int64 `json:"gamesSec"`
-	GamesLimSec int64 `json:"gamesLimSec"`
-	VideoSec    int64 `json:"videoSec"`
-	VideoLimSec int64 `json:"videoLimSec"`
+	// GamesLeftSec, VideoLeftSec — остаток на игры и видео сегодня, с (D-121): то же число, что строка
+	// окна родителя; 0 — время вышло; −1 — отдельного лимита нет. Всегда есть (признак ≥ 0.8.5).
+	GamesSec     int64 `json:"gamesSec"`
+	GamesLimSec  int64 `json:"gamesLimSec"`
+	GamesLeftSec int64 `json:"gamesLeftSec"`
+	VideoSec     int64 `json:"videoSec"`
+	VideoLimSec  int64 `json:"videoLimSec"`
+	VideoLeftSec int64 `json:"videoLeftSec"`
 }
 
 // TodayReport — «Итоги» за сегодня окна родителя для телефона (FR-43, раздел 6). Моменты — UTC мс
@@ -345,16 +442,19 @@ type TodayMore struct {
 
 // Note — данные сообщения телефона ребёнку (data в Signed, раздел 5а).
 type Note struct {
-	V       int    `json:"v"`
-	T       string `json:"t"`
-	PC      string `json:"pc"`
-	Phone   string `json:"phone"`
-	Seq     int64  `json:"seq"`
-	TS      int64  `json:"ts"`
-	Child   int64  `json:"child"`
-	ID      string `json:"id"`
-	Text    string `json:"text"`
-	ShowSec int    `json:"showSec"`
+	V     int    `json:"v"`
+	T     string `json:"t"`
+	PC    string `json:"pc"`
+	Phone string `json:"phone"`
+	Seq   int64  `json:"seq"`
+	TS    int64  `json:"ts"`
+	// ExpRaw — срок сообщения (протокол 1.6, D-120) как пришёл, сразу после ts (порядок сборки
+	// телефона): сырым по PL-85, разбирает CheckNote в Exp. Нет поля — сообщение 1.5.
+	ExpRaw  json.RawMessage `json:"exp,omitempty"`
+	Child   int64           `json:"child"`
+	ID      string          `json:"id"`
+	Text    string          `json:"text"`
+	ShowSec int             `json:"showSec"`
 	// StickerRaw и SoundRaw — необязательные поля как пришли (раздел 5а). Сырыми, чтобы неверный
 	// JSON-тип не валил разбор подписанных данных в bad_sig: вид проверяет CheckNote (range).
 	StickerRaw json.RawMessage `json:"sticker,omitempty"`
@@ -363,6 +463,8 @@ type Note struct {
 	// поля sound — 1. Заполняет CheckNote; неизвестный номер не ошибка (подменяет страж).
 	Sticker string `json:"-"`
 	Sound   int    `json:"-"`
+	// Exp — разобранный срок, UTC мс (0 — сообщения без exp, правила 1.5). Заполняет CheckNote.
+	Exp int64 `json:"-"`
 }
 
 // NoteReport — строка сообщения в отчёте: состояние и момент последней смены (часы компьютера).
@@ -481,7 +583,9 @@ type header struct {
 // checkSigned — общая часть проверки команды и сообщения (разделы 5, 5а): подпись ключом
 // привязанного телефона → тип typ и версия → pc/phone/отправитель → ts ±5 мин. Подпись — первой:
 // JSON разбирается только из проверенных байтов (раздел 2). into получает данные целиком.
-func checkSigned(st State, s Signed, from string, now time.Time, typ string, into any) (header, []byte, string) {
+// pastOK (вызывается после разбора into) — окно ts одностороннее: отказ stale только при ts позже
+// часов + 5 мин (сообщение с exp могло ждать на сервере часами, протокол 1.6, П1-10).
+func checkSigned(st State, s Signed, from string, now time.Time, typ string, into any, pastOK func() bool) (header, []byte, string) {
 	var h header
 	if st.Phone == nil {
 		return h, nil, ErrCodeNotPaired
@@ -500,7 +604,8 @@ func checkSigned(st State, s Signed, from string, now time.Time, typ string, int
 	if h.PC != st.PCID || h.Phone != st.Phone.ID || from != st.Phone.ID {
 		return h, data, ErrCodeNotPaired
 	}
-	if d := now.UnixMilli() - h.TS; d > MaxSkew.Milliseconds() || d < -MaxSkew.Milliseconds() {
+	d := now.UnixMilli() - h.TS
+	if d < -MaxSkew.Milliseconds() || d > MaxSkew.Milliseconds() && (pastOK == nil || !pastOK()) {
 		return h, data, ErrCodeStale
 	}
 	return h, data, ""
@@ -515,7 +620,7 @@ func checkSigned(st State, s Signed, from string, now time.Time, typ string, int
 // блокировкой). data — подписанные байты (их хэш идёт в ответ cmdr).
 func CheckCommand(st State, s Signed, from string, now time.Time) (Command, []byte, string) {
 	var c Command
-	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c)
+	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c, nil)
 	if code == ErrCodeBadSig {
 		return Command{}, data, code
 	}
@@ -533,11 +638,16 @@ func CheckCommand(st State, s Signed, from string, now time.Time) (Command, []by
 
 // CheckNote — проверка сообщения (раздел 5а) до показа: как команда (подпись, тип, pc/phone, ts),
 // затем текст (1…300 знаков после обрезки, не больше 5 переводов строк), showSec ∈ {0, 10, 30, 60},
-// id, вид sticker и sound (ошибка range) и только потом seq — общий с командами. Текст в ответе уже
-// очищен (NoteText), Sticker и Sound разобраны (нет поля sound — 1).
+// id, вид sticker, sound и exp (ошибка range) и только потом seq — общий с командами. Текст в ответе
+// уже очищен (NoteText), Sticker, Sound и Exp разобраны (нет поля sound — 1).
+//
+// Сообщение с exp (протокол 1.6, D-120): ts < exp ≤ ts + 26 ч (иначе range); окно ts одностороннее —
+// stale только при ts позже часов + 5 мин; seq с LastSeq не сверяется (повтор служба отсекает по
+// id, R-2); истёкшее (часы позже exp) здесь не отклоняется — состояние expired записывает служба
+// (R-3). Без exp — правила 1.5.
 func CheckNote(st State, s Signed, from string, now time.Time) (Note, []byte, string) {
 	var n Note
-	h, data, code := checkSigned(st, s, from, now, TypeNote, &n)
+	h, data, code := checkSigned(st, s, from, now, TypeNote, &n, func() bool { return n.ExpRaw != nil })
 	if code == ErrCodeBadSig {
 		return Note{}, data, code
 	}
@@ -547,14 +657,42 @@ func CheckNote(st State, s Signed, from string, now time.Time) (Note, []byte, st
 	text, ok := NoteText(n.Text)
 	sticker, okSticker := noteSticker(n.StickerRaw)
 	sound, okSound := noteSound(n.SoundRaw)
-	if !ok || !validShowSec(n.ShowSec) || !validNoteID(n.ID) || !okSticker || !okSound {
+	exp, okExp := noteExp(n.ExpRaw, h.TS)
+	if !ok || !validShowSec(n.ShowSec) || !validNoteID(n.ID) || !okSticker || !okSound || !okExp {
 		return n, data, ErrCodeRange
 	}
-	n.Text, n.Sticker, n.Sound = text, sticker, sound
-	if h.Seq <= st.LastSeq {
+	n.Text, n.Sticker, n.Sound, n.Exp = text, sticker, sound, exp
+	if n.ExpRaw == nil && h.Seq <= st.LastSeq {
 		return n, data, ErrCodeReplay
 	}
 	return n, data, ""
+}
+
+// noteExp — срок сообщения: нет поля — 0 (сообщение 1.5), иначе JSON-число записью целого без
+// знака, дробной части и степени, ts < exp ≤ ts + MaxNoteHold.
+func noteExp(raw json.RawMessage, ts int64) (int64, bool) {
+	if raw == nil {
+		return 0, true
+	}
+	exp, ok := rawUint(raw)
+	return exp, ok && exp > 0 && exp > ts && exp <= ts+MaxNoteHold.Milliseconds()
+}
+
+// rawUint — поле как JSON-число записью неотрицательного целого (до 18 цифр, без ведущих нулей,
+// дробной части и степени; строка, null — false).
+func rawUint(raw json.RawMessage) (int64, bool) {
+	t := bytes.TrimSpace(raw)
+	if len(t) == 0 || len(t) > 18 || len(t) > 1 && t[0] == '0' {
+		return 0, false
+	}
+	var n int64
+	for _, c := range t {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		n = n*10 + int64(c-'0')
+	}
+	return n, true
 }
 
 // NoteText очищает текст сообщения: переводы строк \r\n и \r — \n, табуляция — пробел, прочие
@@ -625,10 +763,14 @@ func checkOp(c *Command) bool {
 	switch c.Op {
 	case "", OpExtra:
 		return true
-	case OpNoForbidden, OpBankClear:
+	case OpNoForbidden, OpBankClear, OpEndBreak:
 		return c.Delta == 0
 	case OpBankAdd:
 		return c.Delta >= 1 && c.Delta <= MaxBankAdd
+	case OpRulesGet:
+		return c.Child > 0 && c.Delta == 0 && c.LimitsRaw == nil && c.LimitsVerRaw == nil && c.ForbidRaw == nil && c.ForbidVerRaw == nil
+	case OpRulesSet:
+		return c.Child > 0 && c.Delta == 0 && checkRules(c)
 	}
 	if c.Child != 0 || c.Delta != 0 {
 		return false
@@ -666,6 +808,139 @@ func checkOp(c *Command) bool {
 		return isKey && isCat && err == nil && len(key) == pendingKeyBytes && known
 	}
 	return false
+}
+
+// checkRules — вид частей rulesSet (раздел 5е): хотя бы одна часть; у каждой своя версия (непустая
+// строка ≤ MaxRulesVerLen); limits — массив объектов RuleLimit, forbid — RuleInterval (неверный
+// JSON-тип, null — false); weekday промежутка 1…7, у дня ≤ MaxForbidPerDay, всего ≤ MaxForbidTotal.
+// Версия без своей части не мешает (часть не меняется). Числа минут и «7 дней» — правила окна, их
+// проверяет служба (invalid).
+func checkRules(c *Command) bool {
+	c.HasLimits, c.HasForbid = c.LimitsRaw != nil, c.ForbidRaw != nil
+	if !c.HasLimits && !c.HasForbid {
+		return false
+	}
+	version := func(raw json.RawMessage) (string, bool) {
+		v, ok := rawString(raw)
+		return v, ok && v != "" && utf8.RuneCountInString(v) <= MaxRulesVerLen
+	}
+	if c.HasLimits {
+		var okVer, okRows bool
+		c.LimitsVer, okVer = version(c.LimitsVerRaw)
+		c.Limits, okRows = parseRuleLimits(c.LimitsRaw)
+		if !okVer || !okRows {
+			return false
+		}
+	}
+	if c.HasForbid {
+		var okVer, okRows bool
+		c.ForbidVer, okVer = version(c.ForbidVerRaw)
+		c.Forbid, okRows = parseRuleIntervals(c.ForbidRaw)
+		if !okVer || !okRows || len(c.Forbid) > MaxForbidTotal {
+			return false
+		}
+		perDay := map[int]int{}
+		for _, iv := range c.Forbid {
+			perDay[iv.Weekday]++
+			if iv.Weekday < 1 || iv.Weekday > 7 || perDay[iv.Weekday] > MaxForbidPerDay {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+// rawObjects — поле как JSON-массив объектов (каждый — поля как есть); не массив, null, элемент не
+// объект — false. Пустой массив — [] (не nil).
+func rawObjects(raw json.RawMessage) ([]map[string]json.RawMessage, bool) {
+	t := bytes.TrimSpace(raw)
+	var rows []json.RawMessage
+	if len(t) == 0 || t[0] != '[' || json.Unmarshal(t, &rows) != nil {
+		return nil, false
+	}
+	out := make([]map[string]json.RawMessage, 0, len(rows))
+	for _, r := range rows {
+		var m map[string]json.RawMessage
+		if !isObject(r) || json.Unmarshal(r, &m) != nil {
+			return nil, false
+		}
+		out = append(out, m)
+	}
+	return out, true
+}
+
+// ruleFields — разбор полей объекта по именам: целые — rawInt, флаги — rawBool; поля нет — ноль
+// (кроме required). false — неверный вид хотя бы одного поля.
+func ruleFields(m map[string]json.RawMessage, ints map[string]*int, bools map[string]*bool, required string) bool {
+	if _, ok := m[required]; !ok {
+		return false
+	}
+	for name, dst := range ints {
+		if raw, ok := m[name]; ok {
+			n, okN := rawInt(raw, -maxRuleInt, maxRuleInt)
+			if !okN {
+				return false
+			}
+			*dst = n
+		}
+	}
+	for name, dst := range bools {
+		if raw, ok := m[name]; ok {
+			b, okB := rawBool(raw)
+			if !okB {
+				return false
+			}
+			*dst = b
+		}
+	}
+	return true
+}
+
+// parseRuleLimits — limits rulesSet (5е): массив объектов RuleLimit с weekday. Нет ключа
+// videoUnlimited — видео без отдельного лимита, как ipc.WeekdayLimit окна (S-3); остальные флаги без
+// ключа — false, тоже как окно.
+func parseRuleLimits(raw json.RawMessage) ([]RuleLimit, bool) {
+	rows, ok := rawObjects(raw)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RuleLimit, len(rows))
+	for i, m := range rows {
+		l := &out[i]
+		l.VideoUnlimited = true
+		if !ruleFields(m, map[string]*int{"weekday": &l.Weekday, "totalMin": &l.TotalMin, "gamesMin": &l.GamesMin, "videoMin": &l.VideoMin},
+			map[string]*bool{"unlimited": &l.Unlimited, "gamesUnlimited": &l.GamesUnlimited, "videoUnlimited": &l.VideoUnlimited}, "weekday") {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// parseRuleIntervals — forbid rulesSet (5е): массив объектов RuleInterval с weekday.
+func parseRuleIntervals(raw json.RawMessage) ([]RuleInterval, bool) {
+	rows, ok := rawObjects(raw)
+	if !ok {
+		return nil, false
+	}
+	out := make([]RuleInterval, len(rows))
+	for i, m := range rows {
+		iv := &out[i]
+		if !ruleFields(m, map[string]*int{"weekday": &iv.Weekday, "startMin": &iv.StartMin, "endMin": &iv.EndMin}, nil, "weekday") {
+			return nil, false
+		}
+	}
+	return out, true
+}
+
+// rawBool — поле как JSON true или false (строка, число, null — false).
+func rawBool(raw json.RawMessage) (bool, bool) {
+	switch string(bytes.TrimSpace(raw)) {
+	case "true":
+		return true, true
+	case "false":
+		return false, true
+	}
+	return false, false
 }
 
 // rawString — поле как JSON-строка (нет поля, null, число, массив — false).

@@ -17,6 +17,7 @@ import kotlinx.coroutines.withContext
 import ru.atlas404.pcblock.crypto.PhoneKey
 import ru.atlas404.pcblock.net.RelayClient
 import ru.atlas404.pcblock.net.RelayException
+import ru.atlas404.pcblock.net.SendResult
 import ru.atlas404.pcblock.proto.B64
 import ru.atlas404.pcblock.proto.BankRules
 import ru.atlas404.pcblock.proto.Crypto
@@ -27,10 +28,13 @@ import ru.atlas404.pcblock.proto.PromoRules
 import ru.atlas404.pcblock.proto.Proto
 import ru.atlas404.pcblock.proto.ProtoException
 import ru.atlas404.pcblock.proto.RecentStickers
+import ru.atlas404.pcblock.proto.RulesModel
 import ru.atlas404.pcblock.proto.SoundNames
 import ru.atlas404.pcblock.store.Prefs
 import ru.atlas404.pcblock.store.SavedNote
+import ru.atlas404.pcblock.R
 import java.security.SecureRandom
+import java.time.ZoneId
 
 enum class Screen { CONNECT, COMPARE, MAIN }
 
@@ -46,7 +50,11 @@ sealed interface Sub {
     data class Pending(val child: Long) : Sub
     data class Note(val child: Long) : Sub
     data class Stats(val child: Long) : Sub
+    data class Rules(val child: Long) : Sub
 }
+
+/** Итог на экране правил: текст компьютера («Сохранено. Новые правила уже действуют») или ошибка. */
+data class RulesNote(val ok: Boolean, val message: String, val problem: Problem?)
 
 /** Что делали на экране «Промокоды». */
 enum class PromoAct { LIST, CREATE, GEN, DELETE }
@@ -184,11 +192,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var decideNote by mutableStateOf<DecideNote?>(null)
         private set
 
-    /** Компьютер на связи (опрашивал сервер не дальше минуты назад). */
-    val pcOnline: Boolean get() = link is Format.Link.Online
+    // ---------- лимиты и запретные часы (FR-48) ----------
+    /** Экран правил открытого ребёнка; null — не открыт. */
+    var rules by mutableStateOf<RulesModel.State?>(null)
+        private set
+    var rulesBusy by mutableStateOf(false)
+        private set
+    var rulesNote by mutableStateOf<RulesNote?>(null)
+        private set
+
+    /** Правила загружены с компьютера в этот раз (rulesGet): до этого видны сохранённые, только для чтения. */
+    var rulesFresh by mutableStateOf(false)
+        private set
+
+    /** Загрузка rulesGet открытого экрана: ждёт ли экран её (RulesModel.tick). */
+    private var rulesLoader = RulesModel.Loader()
+
+    /** Править можно: компьютер на связи, свежие правила загружены, команда не идёт. */
+    val rulesEditable: Boolean get() = pcOnline && rulesFresh && !rulesBusy && rules?.base != null
+
+    /** Компьютер на связи, выключен или спит: последний отчёт с power главнее связи (раздел 6, D-119). */
+    val pcState: Format.PcState get() = Format.pcState(link, report)
+
+    /** Компьютер на связи (опрашивал сервер не дальше минуты назад) и не прислал «выключаюсь» или «засыпаю». */
+    val pcOnline: Boolean get() = pcState.online
 
     /** Идёт любая отправка: одна команда за раз (общий счёт seq). */
-    val isBusy: Boolean get() = busyChild != null || noteBusy || promoBusy != null || decideBusy != null
+    val isBusy: Boolean get() = busyChild != null || noteBusy || promoBusy != null || decideBusy != null || rulesBusy
 
     private var peer: Proto.Peer? = null
     private var pollJob: Job? = null
@@ -378,8 +408,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             is Sub.Pending -> decideNote = null
             is Sub.Note -> startNote()
             is Sub.Stats -> {}
+            is Sub.Rules -> {
+                rules = RulesModel.open(s.child, prefs.rules.get(s.child))
+                rulesFresh = false
+                rulesNote = null
+                rulesLoader = RulesModel.Loader(want = true, wasOnline = pcOnline)
+            }
         }
         sub = s
+        if (s is Sub.Rules) rulesTick()
     }
 
     /** Закрыть вложенный экран; only — закрыть, только если открыт именно он. */
@@ -401,6 +438,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** «Снять запрет на сегодня» (протокол, раздел 5б): та же нумерация seq, подпись и проверка ответа. */
     fun clearForbidden(childId: Long) {
         runCommand(childId, Proto.OP_NO_FORBIDDEN) { pr, seq, ts -> Proto.noForbiddenData(pr.pcId, pr.phoneId, seq, ts, childId) }
+    }
+
+    /** «Закончить перерыв» (раздел 5б, D-123): ответ «Перерыв закончен» / «Перерыва сейчас нет». */
+    fun endBreak(childId: Long) {
+        runCommand(childId, Proto.OP_END_BREAK) { pr, seq, ts -> Proto.endBreakData(pr.pcId, pr.phoneId, seq, ts, childId) }
     }
 
     /** «Положить N минут» в копилку (раздел 5в): неверное поле (не 1…600) не отправляется. */
@@ -428,6 +470,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (out.repair) needRepair = true
             note = CmdNote(childId, out.problem == null, out.reply?.message.orEmpty(), out.problem)
             refresh()
+        }
+    }
+
+    // ---------- лимиты и запретные часы (протокол, раздел 5е) ----------
+
+    /**
+     * Экран правил открыт, связь или занятость изменились (RulesScreen следит за pcOnline и isBusy):
+     * свежих правил нет — rulesGet уходит, как только компьютер на связи и нет другой команды, и снова —
+     * когда компьютер вернулся на связь (RulesModel.tick).
+     */
+    fun rulesTick() {
+        if (rules == null) return
+        val (next, send) = RulesModel.tick(rulesLoader, rulesFresh, pcOnline, isBusy)
+        rulesLoader = next
+        if (send) loadRules()
+    }
+
+    /** Загрузить правила с компьютера (экран открыт, «Загрузить заново»). Не на связи — остаются сохранённые. */
+    fun loadRules() {
+        val st = rules ?: return
+        if (!pcOnline) return
+        runRules(Proto.OP_RULES_GET, null) { pr, seq, ts -> Proto.rulesGetData(pr.pcId, pr.phoneId, seq, ts, st.child) }
+    }
+
+    /** Правка черновика (поля, «Без лимита», «Как в понедельник», промежутки, «Отменить изменения»). */
+    fun editRules(f: (RulesModel.State) -> RulesModel.State) {
+        val st = rules ?: return
+        if (!rulesEditable) return
+        rules = f(st)
+        rulesNote = null
+    }
+
+    /** «Загрузить заново» после «Правила изменились на компьютере». */
+    fun reloadRules() {
+        val st = rules ?: return
+        if (rulesBusy) return
+        rules = RulesModel.reload(st)
+        rulesNote = null
+        if (st.fresh == null) loadRules()
+    }
+
+    /** «Сохранить»: только изменённые части с их версиями; onSaved — после ok (уход с экрана из «Сохранить изменения?»). */
+    fun saveRules(onSaved: (() -> Unit)? = null) {
+        val st = rules ?: return
+        if (!rulesEditable) return
+        val req = RulesModel.request(st) ?: return
+        runRules(Proto.OP_RULES_SET, onSaved) { pr, seq, ts ->
+            Proto.rulesSetData(pr.pcId, pr.phoneId, seq, ts, st.child, limits = req.limits, forbid = req.forbid)
+        }
+    }
+
+    private fun runRules(op: String, onOk: (() -> Unit)?, build: (Proto.Peer, Long, Long) -> ByteArray) {
+        val child = rules?.child ?: return
+        if (isBusy || peer == null) return
+        rulesBusy = true
+        rulesNote = null
+        viewModelScope.launch {
+            val out = withContext(Dispatchers.IO) { sendCommand(op, build) }
+            rulesBusy = false
+            if (out.repair) needRepair = true
+            val reply = out.reply
+            reply?.report?.let { report = Proto.keepToday(it, report) }
+            // Правила ответа (ok и changed) — последние известные: хранятся для показа без связи.
+            reply?.rules?.takeIf { it.child == child }?.let { prefs.rules.save(it, if (reply.ts > 0) reply.ts else System.currentTimeMillis()) }
+            val cur = rules
+            if (cur != null && cur.child == child && reply != null) {
+                rules = RulesModel.onReply(cur, reply)
+                if (reply.ok && reply.rules != null) rulesFresh = true
+            }
+            rulesNote = RulesNote(out.problem == null, if (op == Proto.OP_RULES_SET) reply?.message.orEmpty() else "", out.problem)
+            if (out.problem == null && onOk != null) onOk()
         }
     }
 
@@ -598,6 +711,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             noteBusy = false
             if (out.repair) needRepair = true
             if (out.saved != null) {
+                // Сервер держит сообщение до конца дня (раздел 3): это не ошибка, на карточке — «ждёт».
+                if (out.queued) note = CmdNote(childId, true, getApplication<Application>().getString(R.string.note_queued), null)
                 notes = prefs.notes.all()
                 recentStickers = prefs.recentStickers
                 fastUntilMs = System.currentTimeMillis() + FAST_WINDOW_MS
@@ -614,7 +729,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private class NoteOutcome(val saved: SavedNote? = null, val problem: Problem? = null, val repair: Boolean = false)
+    private class NoteOutcome(
+        val saved: SavedNote? = null,
+        val problem: Problem? = null,
+        val repair: Boolean = false,
+        val queued: Boolean = false,
+    )
 
     private fun sendNoteNow(childId: Long, text: String, showSec: Int, sticker: String, sound: Int): NoteOutcome {
         fun fail(p: Problem, repair: Boolean = false) = NoteOutcome(problem = p, repair = repair)
@@ -625,18 +745,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // Повтор после обрыва без ответа — тот же id: компьютер не покажет сообщение дважды.
             val id = noteRetry.idFor(childId, text, showSec, sticker, sound) { Proto.newNoteId(rnd) }
             val now = System.currentTimeMillis()
-            val data = Proto.noteData(pr.pcId, pr.phoneId, seq, now, childId, id, text, showSec, sticker, sound)
+            // Сообщение ждёт до конца дня по часам телефона (D-120): exp в подписи и holdUntilMs серверу — одно число.
+            val exp = Format.endOfDay(now, ZoneId.systemDefault())
+            val data = Proto.noteData(pr.pcId, pr.phoneId, seq, now, childId, id, text, showSec, sticker, sound, exp = exp)
             val signed = Crypto.seal(key, data)
-            val m = RelayClient(prefs.url).send(prefs.phoneToken, Proto.KIND_NOTE, Proto.signedToJson(signed))
+            fun accepted(queued: Boolean): NoteOutcome {
+                val n = SavedNote(id, childId, text, showSec, now, expMs = exp)
+                prefs.notes.add(n)
+                // R-15: стикер попадает в «7 последних» только после принятой отправки.
+                if (sticker.isNotEmpty()) prefs.pushRecentSticker(sticker)
+                return NoteOutcome(saved = n, queued = queued)
+            }
+            // Сервер до 1.6 не знает holdUntilMs и отвечает 504, как раньше: «Сообщение не отправлено» (раздел 8).
+            val m = when (val res = RelayClient(prefs.url).sendHeld(prefs.phoneToken, Proto.KIND_NOTE, Proto.signedToJson(signed), exp)) {
+                SendResult.Queued -> {
+                    // Сервер принял и держит: повтор того же текста — уже новое сообщение.
+                    noteRetry.answered()
+                    return accepted(queued = true)
+                }
+                is SendResult.Reply -> res.msg
+            }
             if (m.kind != Proto.KIND_NOTER) throw ProtoException("ожидался noter")
             val reply = Proto.openNoteReply(pr, Proto.signedFromJson(m.body), data)
             noteRetry.answered()
             if (reply.ok) {
-                val n = SavedNote(id, childId, text, showSec, now)
-                prefs.notes.add(n)
-                // R-15: стикер попадает в «7 последних» только после принятой компьютером отправки.
-                if (sticker.isNotEmpty()) prefs.pushRecentSticker(sticker)
-                NoteOutcome(saved = n)
+                accepted(queued = false)
             } else {
                 reply.lastSeq?.let { prefs.raiseSeq(it) }
                 fail(Problem.fromNote(reply.error))
@@ -697,6 +830,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genCodes = emptyList()
         decideBusy = null
         decideNote = null
+        rules = null
+        rulesBusy = false
+        rulesNote = null
+        rulesFresh = false
+        rulesLoader = RulesModel.Loader()
         recentStickers = prefs.recentStickers
     }
 

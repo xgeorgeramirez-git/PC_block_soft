@@ -98,7 +98,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
                     Column {
                         MutedText(stringResource(R.string.bank_now), size = 14)
                         Text(
-                            stringResource(R.string.bank_min, balance),
+                            stringResource(R.string.bank_min, limitText(balance.toLong())),
                             fontSize = 32.sp,
                             fontWeight = FontWeight.ExtraBold,
                             color = Tok.Ink,
@@ -148,17 +148,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
 
             AppCard {
                 Text(stringResource(R.string.bank_clear), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink)
-                MutedText(
-                    Format.plural(
-                        balance,
-                        Format.Plural(
-                            stringResource(R.string.bank_clear_text_one),
-                            stringResource(R.string.bank_clear_text_few),
-                            stringResource(R.string.bank_clear_text_many),
-                        ),
-                    ),
-                    size = 14,
-                )
+                MutedText(stringResource(R.string.bank_clear_text, limitText(balance.toLong())), size = 14)
                 PlainButton(stringResource(R.string.bank_clear), onClick = { askClear = true }, enabled = online && !locked, danger = true)
                 if (!online) OfflineHint(vm.lastSeenMs)
             }
@@ -166,7 +156,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
         if (askClear) {
             AlertDialog(
                 onDismissRequest = { askClear = false },
-                text = { Text(stringResource(R.string.bank_clear_confirm, name, balance), fontSize = 16.sp, color = Tok.Ink) },
+                text = { Text(stringResource(R.string.bank_clear_confirm, name, limitText(balance.toLong())), fontSize = 16.sp, color = Tok.Ink) },
                 confirmButton = {
                     TextButton(
                         onClick = {
