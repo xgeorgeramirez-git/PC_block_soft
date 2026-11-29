@@ -33,6 +33,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.listSaver
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -57,6 +58,12 @@ import ru.atlas404.pcblock.proto.RulesModel
 /** Правка промежутка: index −1 — новый. */
 private data class IvEdit(val weekday: Int, val index: Int, val start: String, val end: String)
 
+/** Открытый диалог промежутка переживает поворот экрана (поля диалога — свои rememberSaveable). */
+private val IvEditSaver = listSaver<IvEdit?, Any>(
+    save = { e -> if (e == null) emptyList() else listOf(e.weekday, e.index, e.start, e.end) },
+    restore = { l -> if (l.size == 4) IvEdit(l[0] as Int, l[1] as Int, l[2] as String, l[3] as String) else null },
+)
+
 /**
  * «Правила Миши» (FR-48, UX-сценарии 4 и 5): вкладки «Лимиты» и «Запретные часы» — те же правила и тексты,
  * что вкладки ребёнка в окне родителя; «данные на HH:MM»; есть изменения — внизу «Сохранить» и
@@ -69,7 +76,7 @@ fun RulesScreen(vm: AppViewModel, childId: Long) {
     val name = Format.genitive(child?.name.orEmpty())
     var tab by rememberSaveable { mutableStateOf(0) }
     var askLeave by rememberSaveable { mutableStateOf(false) }
-    var ivEdit by remember { mutableStateOf<IvEdit?>(null) }
+    var ivEdit by rememberSaveable(stateSaver = IvEditSaver) { mutableStateOf<IvEdit?>(null) }
     val online = vm.pcOnline
     val busy = vm.isBusy
     // Компьютер вернулся на связь или закончилась другая команда — загрузка правил, если их ещё нет.
