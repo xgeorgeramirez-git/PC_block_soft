@@ -213,7 +213,7 @@ type run struct {
 	credCh chan struct{} // закрывается при смене токена
 	// Под credMu (протокол 1.6, раздел 7): key — ключ компьютера после ensureRegistered (для
 	// FinalReport вне горутины отправки, П1-9); final — ушёл последний отчёт (Power*): обычные
-	// отчёты не шлются до Resume (sleep) или остановки (off), П1-6; step — отмена шага опроса
+	// отчёты не шлются до Resume или остановки связи, П1-6, R-10; step — отмена шага опроса
 	// (запрос и пауза) для Resume; resumed — Resume был во время шага.
 	key     *ecdsa.PrivateKey
 	final   string
@@ -251,13 +251,14 @@ func (r *run) stepCtx() (context.Context, context.CancelFunc) {
 	return ctx, cancel
 }
 
-// resume — Resume: идущий шаг опроса (запрос или пауза) обрывается, последний отчёт «сон» снят.
+// resume — Resume: идущий шаг опроса (запрос или пауза) обрывается, последний отчёт снят — любой:
+// «выключен» тоже приходит при уходе в сон без вошедших пользователей (R-10, быстрый запуск
+// Windows 11), а связь при этом не выключается. Настоящая остановка службы выключает связь, и
+// Resume тогда до поколения не доходит.
 func (r *run) resume() {
 	r.credMu.Lock()
 	defer r.credMu.Unlock()
-	if r.final == PowerSleep {
-		r.final = ""
-	}
+	r.final = ""
 	r.resumed = true
 	if r.step != nil {
 		r.step()
@@ -454,8 +455,8 @@ func (l *Link) Changed() { l.push(action{kind: actReport}, nil) }
 // false — связь выключена, телефона нет, идёт привязка, не ушло за срок или ошибка.
 //
 // Шлёт не через очередь заданий отправки (она может быть занята): токен — run.creds(), ключ —
-// закэшированный на поколении (П1-9). После вызова обычные отчёты не уходят: при off — до
-// остановки связи, при sleep — до Resume (П1-6), иначе следующий отчёт стёр бы power на сервере.
+// закэшированный на поколении (П1-9). После вызова обычные отчёты не уходят до Resume или остановки
+// связи (П1-6, R-10: off бывает и при сне), иначе следующий отчёт стёр бы power на сервере.
 func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bool {
 	l.mu.Lock()
 	r := l.run
