@@ -2059,6 +2059,63 @@ function Wait-RemoteState([string]$State, [double]$Seconds) {
   }
 }
 
+# --- Остановка службы и события питания (раунд 0.8.5: S67, S68) ----------------------------------------
+# Останавливает службу тем же путём, что Windows при выключении: Stop, Shutdown и PreShutdown диспетчера служб
+# в winhost/service_windows.go зовут один h.stop() (учёт дня, последний отчёт телефону, П1-14). Ждёт Stopped.
+# Возвращает секунды от команды до состояния Stopped (S67 сравнивает их с недоступным сервером связи).
+function Stop-ServiceAsShutdown([double]$Seconds = 60) {
+  Close-PipeConn
+  $script:Token = ""
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Stop-Service -Name $script:ServiceName -Force
+  Wait-Until { (Get-ServiceState) -eq "Stopped" } $Seconds "служба остановлена"
+  $secs = $sw.Elapsed.TotalSeconds
+  Write-Log ("Служба остановлена (как при выключении Windows) за {0:N1} с" -f $secs)
+  return $secs
+}
+
+# Запускает остановленную службу без перезаписи TestMode и ждёт ответа в тестовом режиме (как Restart-PcbService).
+# Пауза часов ядра живёт в памяти службы: поставленная сценарием (Suspend-Clock) включается снова.
+# NoSessionParts — не ждать значка и стража в сеансе (S68: сеанс помечается заблокированным сразу после Hello).
+function Start-PcbService([switch]$NoSessionParts) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  Close-PipeConn
+  $script:Token = ""
+  Start-Service -Name $script:ServiceName
+  Wait-Until { (Get-ServiceState) -eq "Running" } 40 "служба в состоянии Running после запуска"
+  Wait-Until { try { $h = Send-Pcb "Hello"; $h.ok -and $h.payload.testMode } catch { Close-PipeConn; $false } } 40 "служба отвечает в тестовом режиме"
+  if ($script:ClockPausedByUs) { [void](Set-ClockPaused $true) }
+  if (-not $NoSessionParts) { Wait-SessionParts }
+  Write-Log ("Служба запущена за {0:N1} с{1}" -f $sw.Elapsed.TotalSeconds, $(if ($script:ClockPausedByUs) { ", часы ядра снова на паузе" } else { "" }))
+}
+
+# Тестовое событие питания (TestPower: suspend или resume), тот же путь, что событие диспетчера служб
+# (OnPower). Ответ приходит после последнего отчёта телефону (не дольше 5 с).
+function Invoke-TestPower([string]$Event) {
+  $sw = [Diagnostics.Stopwatch]::StartNew()
+  $r = Send-Pcb "TestPower" @{ event = $Event } "" 20000
+  Assert-Reply $r "TestPower $Event"
+  Write-Log ("Событие питания: {0} (TestPower), ответ службы за {1:N1} с" -f $Event, $sw.Elapsed.TotalSeconds)
+}
+
+# Строки журнала работы службы о последнем отчёте телефону и событиях питания — для текста проверки.
+function Get-FinalReportLog([int]$Last = 10) {
+  $f = Join-Path (Join-Path $script:Data "logs") "service.log"
+  if (-not (Test-Path -LiteralPath $f)) { return "журнала service.log нет" }
+  $l = @(Get-Content -LiteralPath $f -Tail 800 -Encoding UTF8 -ErrorAction SilentlyContinue | Where-Object { $_ -match 'последний отчёт|последнего отчёта|Тестовое событие питания|Выход из сна' }) | Select-Object -Last $Last
+  if ($l.Count -eq 0) { return "строк о последнем отчёте нет" }
+  return ($l -join ' | ')
+}
+
+# Ребёнок ChildId в подписанном отчёте телефону (status), если отчёт не старше AfterMs (UTC мс); иначе $null.
+# Весь вывод status — в $script:LastPhoneStatus.
+function Get-ReportChild([int64]$ChildId, [int64]$AfterMs = 0) {
+  $script:LastPhoneStatus = (Invoke-Phone @("status")).Result
+  $st = $script:LastPhoneStatus
+  if (-not $st.report -or [int64]$st.reportTs -lt $AfterMs) { return $null }
+  return @(List $st.children) | Where-Object { [int64]$_.id -eq $ChildId } | Select-Object -First 1
+}
+
 # Сетевые соединения процессов PC Block (служба и все PCBlock.exe): TCP без TimeWait (закрытые соединения,
 # которые ждёт ОС, — не соединения программы) и UDP. NFR-1: при выключенной связи список пуст.
 function Get-PcbNetConns {
