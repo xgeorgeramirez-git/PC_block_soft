@@ -333,7 +333,7 @@ describe("меню окна родителя", () => {
     await user.click(item);
     expect(item.getAttribute("aria-current")).toBe("page");
     const versions = (await screen.findAllByRole("heading", { level: 3 })).map((h) => h.textContent);
-    expect(versions[0]).toBe("Версия 0.8.4. Новый вид, копилка и промокоды с телефона");
+    expect(versions[0]).toBe("Версия 0.8.5. Сообщение ждёт до конца дня, правила с телефона");
     expect(screen.queryByRole("heading", { name: "Помощь" })).toBeNull();
   });
 
