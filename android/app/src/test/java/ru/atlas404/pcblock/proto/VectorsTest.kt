@@ -234,7 +234,7 @@ class VectorsTest {
             ),
             Charsets.UTF_8,
         )
-        assertEquals(goJson.dropLast(1) + ",\"sound\":1}", ours)
+        assertEquals(goJson, ours) // байты целиком: телефон пишет sound всегда, вектор Go тоже
         // Срок — ближайшая полночь по Москве после ts (D-120).
         assertEquals(o.getLong("exp"), Format.endOfDay(o.getLong("ts"), java.time.ZoneId.of("Europe/Moscow")))
     }

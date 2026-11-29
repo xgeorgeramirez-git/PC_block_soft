@@ -199,7 +199,8 @@ const (
 // (exp — 19.11.2025 00:00 МСК), стикер 033.
 func vectorNoteExp() Note {
 	return Note{V: 1, T: TypeNote, PC: "pc-vector", Phone: "phone-vector", Seq: 27, TS: 1763490013000, ExpRaw: json.RawMessage(`1763499600000`),
-		Child: 3, ID: "ICEiIyQlJicoKSorLC0uLw", Text: "Иди ужинать", ShowSec: 0, StickerRaw: json.RawMessage(`"033"`)}
+		Child: 3, ID: "ICEiIyQlJicoKSorLC0uLw", Text: "Иди ужинать", ShowSec: 0, StickerRaw: json.RawMessage(`"033"`),
+		SoundRaw: json.RawMessage(`1`)} // телефон всегда пишет sound (Proto.noteData), и по умолчанию 1
 }
 
 // vectorRules — правила Миши: будни 2 ч (игры 1 ч, видео без лимита), выходные без общего лимита
@@ -723,7 +724,7 @@ func checkVectors16(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
 	// Сообщение со сроком: exp сразу после ts (порядок сборки телефона); ждало 3 ч на сервере, а
 	// компьютер уже принял команды с большим номером — принимается (П1-10, R-2).
 	noteJSON, _ := json.Marshal(vectorNoteExp())
-	want := `{"v":1,"t":"note","pc":"pc-vector","phone":"phone-vector","seq":27,"ts":1763490013000,"exp":1763499600000,"child":3,"id":"ICEiIyQlJicoKSorLC0uLw","text":"Иди ужинать","showSec":0,"sticker":"033"}`
+	want := `{"v":1,"t":"note","pc":"pc-vector","phone":"phone-vector","seq":27,"ts":1763490013000,"exp":1763499600000,"child":3,"id":"ICEiIyQlJicoKSorLC0uLw","text":"Иди ужинать","showSec":0,"sticker":"033","sound":1}`
 	if string(noteJSON) != want || v.NoteExpJSON != want {
 		t.Fatalf("сборка data сообщения 1.6 изменилась:\n%s\n%s", noteJSON, v.NoteExpJSON)
 	}
@@ -731,7 +732,7 @@ func checkVectors16(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
 	if HashData([]byte(v.NoteExpJSON)) != v.NoteExpHash {
 		t.Fatal("хэш сообщения 1.6 не сошёлся")
 	}
-	if n, _, code := CheckNote(st(40), v.NoteExp, "phone-vector", time.UnixMilli(1763490013000+3*3600000)); code != "" || n.Exp != 1763499600000 || n.Sticker != "033" {
+	if n, _, code := CheckNote(st(40), v.NoteExp, "phone-vector", time.UnixMilli(1763490013000+3*3600000)); code != "" || n.Exp != 1763499600000 || n.Sticker != "033" || n.Sound != 1 {
 		t.Fatalf("сообщение 1.6 отклонено: %q %+v", code, n)
 	}
 	// Команды 1.6: байты (литералы), подписи телефона, хэши, разбор.

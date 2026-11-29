@@ -121,12 +121,12 @@
     "data": "eyJ2IjoxLCJ0IjoicmVwb3J0IiwicGMiOiJwYy12ZWN0b3IiLCJwaG9uZSI6InBob25lLXZlY3RvciIsInRzIjoxNzYzNDkwMDEyMDAwLCJjaGlsZHJlbiI6W3siaWQiOjMsIm5hbWUiOiLQnNC40YjQsCIsInVzZWRTZWMiOjM2MDAsImxlZnRTZWMiOjE4MDAsImV4dHJhTWluIjoxNSwiYmxvY2tlZCI6ZmFsc2UsImZvcmJpZCI6Im5vbmUiLCJiYW5rTWluIjo0NSwiZ2FtZXNTZWMiOjI0MDAsImdhbWVzTGltU2VjIjozNjAwLCJ2aWRlb1NlYyI6NjAwLCJ2aWRlb0xpbVNlYyI6MTgwMH0seyJpZCI6NCwibmFtZSI6ItCa0L7Qu9GPIiwidXNlZFNlYyI6NjAwLCJsZWZ0U2VjIjozMDAwLCJleHRyYU1pbiI6MCwiYmxvY2tlZCI6ZmFsc2UsImZvcmJpZCI6Im5vbmUiLCJiYW5rTWluIjowLCJnYW1lc1NlYyI6MzAwLCJnYW1lc0xpbVNlYyI6LTEsInZpZGVvU2VjIjowLCJ2aWRlb0xpbVNlYyI6LTF9XSwicGVuZGluZyI6W3siaWQiOiJUZ093NEo1MVNlbzBTNnlLNjZiSGd3IiwibmFtZSI6IlN1cGVyR2FtZSIsInB1YiI6IiIsInBhdGgiOiJDOlxcVXNlcnNcXE1pc2hhXFxEb3dubG9hZHNcXFN1cGVyR2FtZVxcZ2FtZS5leGUiLCJraWRzIjpbeyJpZCI6MywidHJpZXMiOjN9XSwidHJpZXMiOjMsImxhc3RNcyI6MTc2MzQ4ODAwMDAwMH1dLCJwZW5kaW5nQ291bnQiOjF9",
     "sig": "MEYCIQDsfzRqmOQg5WDGS4BBWPutZcJ-mB9_FoPpctEV_qPWEQIhAJEs-6hOMKjdfxKqxmPaSAzOavw9YGkWbQrZnZUW5TX_"
   },
-  "noteExpJson": "{\"v\":1,\"t\":\"note\",\"pc\":\"pc-vector\",\"phone\":\"phone-vector\",\"seq\":27,\"ts\":1763490013000,\"exp\":1763499600000,\"child\":3,\"id\":\"ICEiIyQlJicoKSorLC0uLw\",\"text\":\"Иди ужинать\",\"showSec\":0,\"sticker\":\"033\"}",
+  "noteExpJson": "{\"v\":1,\"t\":\"note\",\"pc\":\"pc-vector\",\"phone\":\"phone-vector\",\"seq\":27,\"ts\":1763490013000,\"exp\":1763499600000,\"child\":3,\"id\":\"ICEiIyQlJicoKSorLC0uLw\",\"text\":\"Иди ужинать\",\"showSec\":0,\"sticker\":\"033\",\"sound\":1}",
   "noteExp": {
-    "data": "eyJ2IjoxLCJ0Ijoibm90ZSIsInBjIjoicGMtdmVjdG9yIiwicGhvbmUiOiJwaG9uZS12ZWN0b3IiLCJzZXEiOjI3LCJ0cyI6MTc2MzQ5MDAxMzAwMCwiZXhwIjoxNzYzNDk5NjAwMDAwLCJjaGlsZCI6MywiaWQiOiJJQ0VpSXlRbEppY29LU29yTEMwdUx3IiwidGV4dCI6ItCY0LTQuCDRg9C20LjQvdCw0YLRjCIsInNob3dTZWMiOjAsInN0aWNrZXIiOiIwMzMifQ",
-    "sig": "MEUCIQDOP3K3bXbOMSpOJu7lrHFtbYZeJHkLcDMWM8VmxzgprgIgEgLRzIlDKfTMF6-P5JX-QTaPXPMrMORH29K3BQ5sR6c"
+    "data": "eyJ2IjoxLCJ0Ijoibm90ZSIsInBjIjoicGMtdmVjdG9yIiwicGhvbmUiOiJwaG9uZS12ZWN0b3IiLCJzZXEiOjI3LCJ0cyI6MTc2MzQ5MDAxMzAwMCwiZXhwIjoxNzYzNDk5NjAwMDAwLCJjaGlsZCI6MywiaWQiOiJJQ0VpSXlRbEppY29LU29yTEMwdUx3IiwidGV4dCI6ItCY0LTQuCDRg9C20LjQvdCw0YLRjCIsInNob3dTZWMiOjAsInN0aWNrZXIiOiIwMzMiLCJzb3VuZCI6MX0",
+    "sig": "MEUCIQDGeOfwwwzMnKl4J9fUIulw52eSw5GMzR_e1-mfuPZJNQIgXz-1T4CLiJ7N16B_JzFthR54KelM1CbIHKtJmauCuic"
   },
-  "noteExpHash": "maiok4LmDksS8te31NiBm5RlPl8v8xSaYDB-BbKP6t8",
+  "noteExpHash": "1f-_CSHJxNVWnlt9rKHislktkU5tZKT9MfytCx81BOI",
   "cmdRulesGetJson": "{\"v\":1,\"t\":\"cmd\",\"pc\":\"pc-vector\",\"phone\":\"phone-vector\",\"seq\":28,\"ts\":1763490014000,\"child\":3,\"op\":\"rulesGet\"}",
   "cmdRulesGet": {
     "data": "eyJ2IjoxLCJ0IjoiY21kIiwicGMiOiJwYy12ZWN0b3IiLCJwaG9uZSI6InBob25lLXZlY3RvciIsInNlcSI6MjgsInRzIjoxNzYzNDkwMDE0MDAwLCJjaGlsZCI6Mywib3AiOiJydWxlc0dldCJ9",
