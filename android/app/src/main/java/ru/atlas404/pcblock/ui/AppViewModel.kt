@@ -205,6 +205,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var rulesFresh by mutableStateOf(false)
         private set
 
+    /** Загрузка rulesGet открытого экрана: ждёт ли экран её (RulesModel.tick). */
+    private var rulesLoader = RulesModel.Loader()
+
     /** Править можно: компьютер на связи, свежие правила загружены, команда не идёт. */
     val rulesEditable: Boolean get() = pcOnline && rulesFresh && !rulesBusy && rules?.base != null
 
@@ -409,10 +412,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 rules = RulesModel.open(s.child, prefs.rules.get(s.child))
                 rulesFresh = false
                 rulesNote = null
+                rulesLoader = RulesModel.Loader(want = true, wasOnline = pcOnline)
             }
         }
         sub = s
-        if (s is Sub.Rules) loadRules()
+        if (s is Sub.Rules) rulesTick()
     }
 
     /** Закрыть вложенный экран; only — закрыть, только если открыт именно он. */
@@ -471,7 +475,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     // ---------- лимиты и запретные часы (протокол, раздел 5е) ----------
 
-    /** Загрузить правила с компьютера (экран открыт, «Обновить»). Не на связи — остаются сохранённые. */
+    /**
+     * Экран правил открыт, связь или занятость изменились (RulesScreen следит за pcOnline и isBusy):
+     * свежих правил нет — rulesGet уходит, как только компьютер на связи и нет другой команды, и снова —
+     * когда компьютер вернулся на связь (RulesModel.tick).
+     */
+    fun rulesTick() {
+        if (rules == null) return
+        val (next, send) = RulesModel.tick(rulesLoader, rulesFresh, pcOnline, isBusy)
+        rulesLoader = next
+        if (send) loadRules()
+    }
+
+    /** Загрузить правила с компьютера (экран открыт, «Загрузить заново»). Не на связи — остаются сохранённые. */
     fun loadRules() {
         val st = rules ?: return
         if (!pcOnline) return
@@ -818,6 +834,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         rulesBusy = false
         rulesNote = null
         rulesFresh = false
+        rulesLoader = RulesModel.Loader()
         recentStickers = prefs.recentStickers
     }
 

@@ -29,6 +29,7 @@ import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,6 +70,11 @@ fun RulesScreen(vm: AppViewModel, childId: Long) {
     var tab by rememberSaveable { mutableStateOf(0) }
     var askLeave by rememberSaveable { mutableStateOf(false) }
     var ivEdit by remember { mutableStateOf<IvEdit?>(null) }
+    val online = vm.pcOnline
+    val busy = vm.isBusy
+    // Компьютер вернулся на связь или закончилась другая команда — загрузка правил, если их ещё нет.
+    LaunchedEffect(online, busy) { vm.rulesTick() }
+    val hint = RulesModel.loadHint(vm.rulesFresh, st?.changed == true, online, busy)
     val dirty = st != null && RulesModel.dirty(st)
     val editable = vm.rulesEditable
     val canSave = editable && st != null && RulesModel.request(st) != null
@@ -93,10 +99,21 @@ fun RulesScreen(vm: AppViewModel, childId: Long) {
             // ---------- состояние ----------
             when {
                 st?.base != null -> MutedText(stringResource(R.string.data_at, clockText(st.asOfMs)), size = 14)
-                vm.rulesBusy -> MutedText(stringResource(R.string.rules_loading), size = 14)
-                else -> MutedText(stringResource(R.string.rules_none_yet), size = 14)
+                hint == RulesModel.LoadHint.LOADING -> MutedText(stringResource(R.string.rules_loading), size = 14)
+                hint != RulesModel.LoadHint.RETRY -> MutedText(stringResource(R.string.rules_none_yet), size = 14)
             }
             if (!vm.pcOnline) OfflineHint(vm.lastSeenMs)
+            if (hint == RulesModel.LoadHint.RETRY) {
+                AppCard(gap = 10.dp) {
+                    Text(
+                        stringResource(if (st?.base != null) R.string.rules_not_loaded_ro else R.string.rules_not_loaded),
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = Tok.Ink,
+                    )
+                    MainButton(stringResource(R.string.rules_reload), onClick = { vm.loadRules() }, enabled = !busy)
+                }
+            }
             if (st?.changed == true) {
                 AppCard(gap = 10.dp) {
                     Text(stringResource(R.string.err_rules_changed), fontSize = 15.sp, fontWeight = FontWeight.Medium, color = Tok.RemainRed)

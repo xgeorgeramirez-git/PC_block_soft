@@ -74,6 +74,39 @@ object RulesModel {
     fun open(child: Long, stored: RulesBook.Entry?): State =
         if (stored != null) fromRules(child, stored.rules, stored.ts) else State(child, null, 0, emptyList(), emptyList())
 
+    /**
+     * Загрузка rulesGet на открытом экране: want — экран ждёт загрузку (открыт или компьютер вернулся на
+     * связь), wasOnline — связь при прошлой проверке.
+     */
+    data class Loader(val want: Boolean = false, val wasOnline: Boolean = false)
+
+    /**
+     * Связь или занятость изменились (и экран открыт): новый Loader и слать ли rulesGet сейчас. Свежих
+     * правил нет и компьютер вернулся на связь — загрузку ждать снова; шлём, когда на связи и нет другой
+     * команды. После отправки want снят: неудачный ответ сам по кругу не повторяется (seq тратится) —
+     * для него «Загрузить заново».
+     */
+    fun tick(l: Loader, fresh: Boolean, online: Boolean, busy: Boolean): Pair<Loader, Boolean> {
+        val want = !fresh && (l.want || (!l.wasOnline && online))
+        val send = want && online && !busy
+        return Loader(want = want && !send, wasOnline = online) to send
+    }
+
+    /** Что показать, пока свежих правил с компьютера нет (правила только для чтения). */
+    enum class LoadHint { NONE, LOADING, OFFLINE, RETRY }
+
+    /**
+     * NONE — свежие загружены (или ждут «Загрузить заново» после changed — своя карточка); LOADING — идёт
+     * команда; OFFLINE — пояснение «Компьютер не на связи с HH:MM»; RETRY — на связи, но загрузить не
+     * удалось: пояснение и «Загрузить заново».
+     */
+    fun loadHint(fresh: Boolean, changed: Boolean, online: Boolean, busy: Boolean): LoadHint = when {
+        fresh || changed -> LoadHint.NONE
+        busy -> LoadHint.LOADING
+        !online -> LoadHint.OFFLINE
+        else -> LoadHint.RETRY
+    }
+
     /** Пришли правила (rulesGet, ok, «Загрузить заново»): черновик = правила компьютера. */
     fun loaded(s: State, r: Proto.Rules, ts: Long): State = fromRules(s.child, r, ts)
 

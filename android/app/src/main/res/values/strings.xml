@@ -194,6 +194,8 @@
     <string name="rules_loading">Загружаем правила…</string>
     <string name="rules_none_yet">Правила появятся, когда компьютер будет на связи</string>
     <string name="rules_reload">Загрузить заново</string>
+    <string name="rules_not_loaded">Не удалось загрузить правила с компьютера</string>
+    <string name="rules_not_loaded_ro">Не удалось загрузить правила с компьютера. Пока их можно только посмотреть</string>
     <string name="rules_tab_limits">Лимиты</string>
     <string name="rules_tab_forbid">Запретные часы</string>
     <string name="rules_copy_monday">Как в понедельник: на все будни</string>

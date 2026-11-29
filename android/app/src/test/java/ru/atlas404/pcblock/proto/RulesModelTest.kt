@@ -275,4 +275,46 @@ class RulesModelTest {
         assertEquals(7, o.getJSONArray("limits").length())
         assertEquals(rules, Proto.parseRulesJson(Proto.rulesJson(rules)))
     }
+    /**
+     * Ловит (ревью 0.8.5, п. 2): экран открыли без связи или первая загрузка не удалась (stale, 504) —
+     * компьютер вернулся на связь, а rulesGet так и не ушёл (экран навсегда «только для чтения»);
+     * открыли, пока шла другая команда, — загрузка молча потерялась; неудачный ответ повторяется сам
+     * по кругу (тратит seq); загружено — шлёт снова.
+     */
+    @Test
+    fun loaderRetriesOnReconnectAndAfterBusy() {
+        fun step(l: RulesModel.Loader, fresh: Boolean, online: Boolean, busy: Boolean) = RulesModel.tick(l, fresh, online, busy)
+
+        // Открыли без связи: не шлём, пока нет связи; связь вернулась — шлём один раз.
+        var (l, send) = step(RulesModel.Loader(want = true, wasOnline = false), false, false, false)
+        assertFalse(send)
+        step(l, false, false, false).also { l = it.first; assertFalse(it.second) }
+        step(l, false, true, false).also { l = it.first; assertTrue("связь вернулась — rulesGet", it.second) }
+        // Ответ не пришёл (504, stale): занятость снялась, связь та же — сами не повторяем.
+        step(l, false, true, true).also { l = it.first; assertFalse(it.second) }
+        step(l, false, true, false).also { l = it.first; assertFalse("неудачный ответ повторён сам", it.second) }
+        // Связь пропала и вернулась — снова загружаем.
+        step(l, false, false, false).also { l = it.first; assertFalse(it.second) }
+        step(l, false, true, false).also { l = it.first; assertTrue("после возврата связи — rulesGet", it.second) }
+
+        // Открыли, пока шла другая команда: ждём её конца и загружаем.
+        var b = RulesModel.Loader(want = true, wasOnline = true)
+        step(b, false, true, true).also { b = it.first; assertFalse(it.second) }
+        step(b, false, true, false).also { b = it.first; assertTrue("после другой команды — rulesGet", it.second) }
+
+        // Загружено: ни возврат связи, ни конец команды не шлют повторно.
+        var f = RulesModel.Loader(want = false, wasOnline = false)
+        step(f, true, true, false).also { f = it.first; assertFalse(it.second) }
+        assertFalse(RulesModel.tick(RulesModel.Loader(want = true, wasOnline = true), true, true, false).second)
+    }
+
+    /** Ловит: без свежих правил на связи нет ни пояснения, ни кнопки «Загрузить заново». */
+    @Test
+    fun loadHintExplainsReadOnly() {
+        assertEquals(RulesModel.LoadHint.NONE, RulesModel.loadHint(fresh = true, changed = false, online = true, busy = false))
+        assertEquals(RulesModel.LoadHint.NONE, RulesModel.loadHint(fresh = false, changed = true, online = true, busy = false))
+        assertEquals(RulesModel.LoadHint.LOADING, RulesModel.loadHint(fresh = false, changed = false, online = true, busy = true))
+        assertEquals(RulesModel.LoadHint.OFFLINE, RulesModel.loadHint(fresh = false, changed = false, online = false, busy = false))
+        assertEquals(RulesModel.LoadHint.RETRY, RulesModel.loadHint(fresh = false, changed = false, online = true, busy = false))
+    }
 }
