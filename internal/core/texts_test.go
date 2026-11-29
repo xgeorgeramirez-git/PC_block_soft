@@ -78,6 +78,17 @@ func TestFormatLimit(t *testing.T) {
 }
 
 // Ловит: строка «Сегодня: …» без «из» при лимите или с «из 0 мин» без лимита (ТЗ 8.2.3).
+// Ловит: в запретные часы строка «Сегодня: 57 мин из 10 ч» без слова «использовано» — ребёнок
+// принимает её за остаток (D-124, 8.2.3 п. 2); вариант без лимита теряет слово.
+func TestUsedForbiddenText(t *testing.T) {
+	if got, want := UsedForbiddenText(57*60, 600, false), "Использовано сегодня: 57 мин из 10 ч"; got != want {
+		t.Errorf("UsedForbiddenText(57 мин, 600) = %q, want %q", got, want)
+	}
+	if got, want := UsedForbiddenText(57*60, 0, true), "Использовано сегодня: 57 мин"; got != want {
+		t.Errorf("UsedForbiddenText без лимита = %q, want %q", got, want)
+	}
+}
+
 func TestUsedText(t *testing.T) {
 	if got, want := UsedText(7200, 120, false), "Сегодня: 2 ч 00 мин из 2 ч"; got != want {
 		t.Errorf("UsedText(7200, 120) = %q, want %q", got, want)

@@ -237,6 +237,10 @@ func TestEngineStudyOnly(t *testing.T) {
 		if d.CloseReason != "Сейчас нельзя пользоваться компьютером. Доступна только учёба" || d.Until != "Можно снова: завтра в 07:00" {
 			t.Fatalf("тексты: %q, %q", d.CloseReason, d.Until)
 		}
+		// D-124: в запретные часы строка использования одна и та же при любом режиме окончания.
+		if d.Used != "Использовано сегодня: 0 мин" {
+			t.Fatalf("Used = %q, want «Использовано сегодня: 0 мин»", d.Used)
+		}
 	})
 	t.Run("пауза", func(t *testing.T) {
 		c := &fakeClock{t: at(16, 0, 0)}

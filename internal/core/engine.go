@@ -645,6 +645,7 @@ func (e *Engine) decide(st DayState, fire bool) Decision {
 		}
 	case inForbidden:
 		d.Status, d.Until = StatusForbidden, UntilForbidden(now, forbiddenEnd)
+		d.Used = UsedForbiddenText(st.TotalS, limitMin, unl) // D-124: не читается как остаток
 		e.endMode(&d, LockForbidden, ReasonForbidden, StudyOnlyForbiddenPlateText)
 		quench(&e.gwarn, grem, gunl, fire)
 		quench(&e.vwarn, vrem, vunl, fire)

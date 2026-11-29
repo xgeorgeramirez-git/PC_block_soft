@@ -575,6 +575,9 @@ function statusCore(child: MockChild, nowMs: number): ChildStatus {
   const usedText = limit.unlimited
     ? `Сегодня: ${formatDuration(child.usedS)}`
     : `Сегодня: ${formatDuration(child.usedS)} из ${formatLimit(limitMin)}`;
+  const usedForbidden = limit.unlimited
+    ? `Использовано сегодня: ${formatDuration(child.usedS)}`
+    : `Использовано сегодня: ${formatDuration(child.usedS)} из ${formatLimit(limitMin)}`;
 
   // Пауза (R11) сильнее запретных часов и лимита, как decide ядра: ограничения не действуют.
   if (child.pauseUntil) {
@@ -595,7 +598,8 @@ function statusCore(child: MockChild, nowMs: number): ChildStatus {
   }
 
   if (child.forbiddenUntil) {
-    const reason = "Сейчас нельзя пользоваться компьютером";
+    // D-124, как ядро: причина названа, строка использования не читается как остаток.
+    const reason = "Запретные часы";
     return {
       ...base,
       status: "forbidden",
@@ -609,7 +613,7 @@ function statusCore(child: MockChild, nowMs: number): ChildStatus {
       lock: "forbidden",
       reason,
       until: child.forbiddenUntil,
-      used: usedText,
+      used: usedForbidden,
       closeGames: true,
       studyOnly: endMode === "study_only",
     };

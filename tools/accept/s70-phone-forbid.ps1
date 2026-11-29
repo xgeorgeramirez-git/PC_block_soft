@@ -68,6 +68,11 @@ Invoke-Scenario "S70" "Запретные часы с телефона: пт 21:
       $now = [DateTimeOffset]::FromUnixTimeMilliseconds((Get-CoreNowMs)).ToLocalTime()
       Write-Log "Экран запретных часов в $($now.ToString('ddd HH:mm')): $(Format-GuardState $g)"
       Assert-That ($now.DayOfWeek -eq [DayOfWeek]::Friday -and $now.Hour -eq 21 -and $now.Minute -le 3) "Экран запретных часов в $($now.ToString('ddd HH:mm')), ждали пятницу 21:00…21:03"
+      # D-124: заголовок «Запретные часы», строка «Использовано сегодня: …».
+      $st = Get-Status
+      Write-Log "Статус: причина «$($st.reason)», «$($st.until)», «$($st.used)»"
+      Assert-That ($st.reason -eq "Запретные часы") "Причина «$($st.reason)», ждали «Запретные часы»"
+      Assert-That ([string]$st.used -like "Использовано сегодня: *") "Строка «$($st.used)», ждали «Использовано сегодня: …»"
       Start-Sleep -Milliseconds 700
       Save-Screen "s70-forbid-lock"
     }

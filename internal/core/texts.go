@@ -8,7 +8,7 @@ import (
 // Тексты экрана блокировки (ТЗ 8.2.3): ребёнку на «ты», без длинных тире (NFR-11).
 const (
 	ReasonTimeUp        = "Время на сегодня закончилось"
-	ReasonForbidden     = "Сейчас нельзя пользоваться компьютером"
+	ReasonForbidden     = "Запретные часы" // D-124: причина названа, как в окне родителя
 	ReasonBypass        = "Попытка обойти защиту"
 	defaultBypassDetail = "Защита программы была нарушена"
 	untilPrefix         = "Можно снова: "
@@ -110,10 +110,21 @@ func CategoryLine(label string, usedS, limitS int, leftS int64) (text string, ov
 // UsedText — строка экрана блокировки «Сегодня: 2 ч 00 мин из 2 ч»; limitMin — лимит
 // дня вместе с доп. временем; без лимита — «Сегодня: 40 мин».
 func UsedText(totalS, limitMin int, unlimited bool) string {
+	return usedLine("Сегодня: ", totalS, limitMin, unlimited)
+}
+
+// UsedForbiddenText — та же строка в запретные часы (D-124, 8.2.3 п. 2): «Использовано сегодня:
+// 57 мин из 10 ч». Время ещё не кончилось, и без слова «использовано» ребёнок принимает число
+// за остаток; без лимита — «Использовано сегодня: 57 мин».
+func UsedForbiddenText(totalS, limitMin int, unlimited bool) string {
+	return usedLine("Использовано сегодня: ", totalS, limitMin, unlimited)
+}
+
+func usedLine(prefix string, totalS, limitMin int, unlimited bool) string {
 	if unlimited {
-		return "Сегодня: " + FormatDuration(totalS)
+		return prefix + FormatDuration(totalS)
 	}
-	return "Сегодня: " + FormatDuration(totalS) + " из " + FormatLimit(limitMin)
+	return prefix + FormatDuration(totalS) + " из " + FormatLimit(limitMin)
 }
 
 // weekdayAcc — день недели в винительном падеже с предлогом: «в среду», «во вторник».

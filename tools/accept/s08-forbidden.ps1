@@ -39,8 +39,11 @@ Invoke-Scenario "S8" "Запретный интервал: блокировка 
     Suspend-Clock
     Write-Log "Экран показан: $(Format-GuardState $g)"
     $st = Get-Status
-    Write-Log "Статус: $($st.status), причина «$($st.reason)», «$($st.until)»; плашки до блокировки: $((Get-WarnThresholds $g) -join ',')"
+    Write-Log "Статус: $($st.status), причина «$($st.reason)», «$($st.until)», «$($st.used)»; плашки до блокировки: $((Get-WarnThresholds $g) -join ',')"
     Assert-That ($st.lock -eq "forbidden") "Вид блокировки '$($st.lock)', ждали forbidden"
+    # D-124: причина названа, строка использования не читается как остаток.
+    Assert-That ($st.reason -eq "Запретные часы") "Причина «$($st.reason)», ждали «Запретные часы»"
+    Assert-That ([string]$st.used -like "Использовано сегодня: * из *") "Строка «$($st.used)», ждали «Использовано сегодня: … из …»"
     $thr = (Get-WarnThresholds $g) -join ","
     Assert-That ($thr -eq "30,15,5" -or $thr -eq "30,15,5,1") "Плашки перед интервалом: $thr, ждали 30,15,5 (и 1)"
     Assert-NoRepeatWarnings $g "S8"

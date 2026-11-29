@@ -508,6 +508,9 @@ describe("команды окна ребёнка", () => {
   it("запретные часы сейчас: статус forbidden с блокировкой и временем конца", () => {
     const st = statusOf(mockChild({ forbiddenUntil: "Можно снова: сегодня в 07:00" }), Date.now());
     expect(st).toMatchObject({ status: "forbidden", lock: "forbidden", until: "Можно снова: сегодня в 07:00" });
+    // D-124, как ядро: причина названа, строка использования с «Использовано сегодня».
+    expect(st.reason).toBe("Запретные часы");
+    expect(st.used).toMatch(/^Использовано сегодня: /);
   });
 
   it("OpenWindow: запоминает вид окна; незнакомый вид отклоняется", async () => {
