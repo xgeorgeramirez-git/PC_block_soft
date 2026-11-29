@@ -896,7 +896,9 @@ func ruleFields(m map[string]json.RawMessage, ints map[string]*int, bools map[st
 	return true
 }
 
-// parseRuleLimits — limits rulesSet (5е): массив объектов RuleLimit с weekday.
+// parseRuleLimits — limits rulesSet (5е): массив объектов RuleLimit с weekday. Нет ключа
+// videoUnlimited — видео без отдельного лимита, как ipc.WeekdayLimit окна (S-3); остальные флаги без
+// ключа — false, тоже как окно.
 func parseRuleLimits(raw json.RawMessage) ([]RuleLimit, bool) {
 	rows, ok := rawObjects(raw)
 	if !ok {
@@ -905,6 +907,7 @@ func parseRuleLimits(raw json.RawMessage) ([]RuleLimit, bool) {
 	out := make([]RuleLimit, len(rows))
 	for i, m := range rows {
 		l := &out[i]
+		l.VideoUnlimited = true
 		if !ruleFields(m, map[string]*int{"weekday": &l.Weekday, "totalMin": &l.TotalMin, "gamesMin": &l.GamesMin, "videoMin": &l.VideoMin},
 			map[string]*bool{"unlimited": &l.Unlimited, "gamesUnlimited": &l.GamesUnlimited, "videoUnlimited": &l.VideoUnlimited}, "weekday") {
 			return nil, false

@@ -70,6 +70,11 @@ func TestCheckCommandRulesValid(t *testing.T) {
 			RuleLimit{Weekday: 1, TotalMin: 90, GamesMin: 60, VideoUnlimited: true}},
 		{"начало равно концу и минуты вне суток", `"op":"rulesSet","forbidVer":"F1","forbid":[{"weekday":1,"startMin":600,"endMin":600},{"weekday":2,"startMin":-5,"endMin":2000}]`,
 			false, true, "", "F1", 0, 2, RuleLimit{}},
+		// Без ключа videoUnlimited — видео без отдельного лимита, как WeekdayLimit окна (S-3); без
+		// unlimited и gamesUnlimited — false, тоже как окно.
+		{"день без флагов «Без лимита»", `"op":"rulesSet","limitsVer":"L1","limits":` + ruleWeek(func(i int) string {
+			return `{"weekday":` + itoa(int64(i)) + `,"totalMin":90,"gamesMin":60}`
+		}), true, false, "L1", "", 7, 0, RuleLimit{Weekday: 1, TotalMin: 90, GamesMin: 60, VideoUnlimited: true}},
 		{"версия 64 знака", `"op":"rulesSet","limitsVer":"` + strings.Repeat("v", 64) + `","limits":` + week, true, false, strings.Repeat("v", 64), "", 7, 0,
 			RuleLimit{Weekday: 1, TotalMin: 90, GamesMin: 60, VideoUnlimited: true}},
 	}
