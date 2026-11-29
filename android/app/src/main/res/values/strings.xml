@@ -258,7 +258,7 @@
     <string name="bank_hint">От 1 до 600 минут за раз</string>
     <string name="bank_clear">Обнулить копилку</string>
     <string name="bank_clear_text">В копилке %1$s, всё пропадёт. Телефон спросит ещё раз, прежде чем обнулить.</string>
-    <string name="bank_clear_confirm">Обнулить копилку %1$s? Пропадут все %2$s</string>
+    <string name="bank_clear_confirm">Обнулить копилку %1$s? В ней %2$s, всё пропадёт</string>
     <string name="bank_clear_yes">Обнулить</string>
 
     <!-- Промокоды (FR-45, 8.3.10) -->

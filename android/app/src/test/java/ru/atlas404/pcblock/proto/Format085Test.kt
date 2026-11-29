@@ -32,7 +32,8 @@ class Format085Test {
     fun bankTextsUseHoursAndMinutes() {
         assertEquals("2 ч 30 мин", lim(150))
         assertEquals("В копилке 2 ч 30 мин", Strings["card_bank_min_desc"].format(lim(150)))
-        assertEquals("Обнулить копилку Миши? Пропадут все 2 ч 30 мин", Strings["bank_clear_confirm"].format("Миши", lim(150)))
+        assertEquals("Обнулить копилку Миши? В ней 2 ч 30 мин, всё пропадёт", Strings["bank_clear_confirm"].format("Миши", lim(150)))
+        assertEquals("Обнулить копилку Миши? В ней 45 мин, всё пропадёт", Strings["bank_clear_confirm"].format("Миши", lim(45)))
         assertEquals("45 мин", Strings["card_bank_min"].format(lim(45)))
         assertEquals("1 ч", Strings["bank_min"].format(lim(60)))
         assertEquals(
