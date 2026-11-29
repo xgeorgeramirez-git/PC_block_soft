@@ -1874,3 +1874,35 @@ func TestLinkEndBreak(t *testing.T) {
 		t.Fatalf("Host вызван %d раз, нужно 3", n)
 	}
 }
+
+// Ловит (протокол 5а: отчёт уходит сразу при смене состояния): сообщение пришло после срока, служба
+// записала expired — ответ noter без отчёта, а pc/report не отправлен; телефон увидит отметку
+// «не доставлено» только с отчётом раз в ReportEvery (в проде 60 с).
+func TestLinkNoteExpiredSendsReport(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	_, _, _, before := g.r.snapshot()
+	g.h.mu.Lock()
+	g.h.noteCode = ErrCodeExpired
+	g.h.notes = []NoteReport{{ID: "n-late", Child: 3, State: NoteExpired, AtMs: g.clock.Ms()}}
+	g.h.mu.Unlock()
+	now := g.clock.Ms()
+	// Подпись телефона свежая (ts < exp), а срок по часам службы уже прошёл: решает служба (R-3).
+	n := Note{V: 1, T: TypeNote, PC: "pc-x", Phone: "ph1", Seq: 1, TS: now, Child: 3, ID: "n-late", Text: "Иди ужинать",
+		ExpRaw: json.RawMessage(fmt.Sprint(now + 1000))}
+	raw, _ := json.Marshal(n)
+	s, _ := Sign(phone, raw)
+	if _, ok := g.r.sendFrom("ph1", KindNote, s, noReply*2); !ok {
+		t.Fatal("нет ответа на сообщение после срока")
+	}
+	waitFor(t, "pc/report с отметкой expired", func() bool {
+		_, _, _, reps := g.r.snapshot()
+		if len(reps) <= len(before) {
+			return false
+		}
+		data, _ := Verify(&pcKey.PublicKey, reps[len(reps)-1])
+		return bytes.Contains(data, []byte(`"id":"n-late"`))
+	})
+}

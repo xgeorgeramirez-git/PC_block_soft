@@ -1253,6 +1253,11 @@ func (w *worker) onNote(m Msg, v any, perr error) {
 		return
 	}
 	w.reply(m, st, s, now, answer{kind: KindNoteR, typ: TypeNoteR, seq: note.Seq, code: code, lastSeq: lastSeq})
+	if code == ErrCodeExpired {
+		// Служба записала отметку «не доставлено» (R-3): отказ идёт без отчёта, а отметка — смена
+		// состояния сообщения, отчёт уходит сразу (раздел 5а), не через ReportEvery.
+		w.reportDue = true
+	}
 }
 
 // answer — что сказать телефону на команду или сообщение. promo — команда промокодов: ответ без
