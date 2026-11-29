@@ -26,7 +26,9 @@ import ru.atlas404.pcblock.proto.AutoSize
 /**
  * Подпись в одну строку (ТЗ 8.0 п. 10, D-116): шрифт уменьшается по ширине места от size до 10 sp
  * (AutoSize.pick, измерение TextMeasurer с текущим системным масштабом шрифта), без переноса и без
- * многоточия. Место без предела по ширине — исходный размер.
+ * многоточия. Место без предела по ширине — исходный размер. Размер пересчитывается и при смене
+ * системного масштаба шрифта (fontScale в ключах remember). Не поместилась и при 10 sp — обрезается по
+ * краю (Clip): так короче, чем перенос, ломающий высоту кнопок.
  */
 @Composable
 fun AutoSizeText(
@@ -40,10 +42,11 @@ fun AutoSizeText(
     align: Alignment = Alignment.CenterStart,
 ) {
     val measurer = rememberTextMeasurer()
+    val fontScale = LocalDensity.current.fontScale
     BoxWithConstraints(modifier, contentAlignment = align) {
         val maxW = constraints.maxWidth
         val bounded = constraints.hasBoundedWidth
-        val sp = remember(text, maxW, size, fontWeight, style) {
+        val sp = remember(text, maxW, size, fontWeight, style, fontScale, measurer) {
             if (!bounded) {
                 size.value
             } else {
@@ -83,7 +86,7 @@ fun AutoSizeIconText(
         val maxW = constraints.maxWidth
         val bounded = constraints.hasBoundedWidth
         val extra = with(density) { (iconSize + gap).roundToPx() }
-        val choice = remember(text, maxW, size, fontWeight, style, extra) {
+        val choice = remember(text, maxW, size, fontWeight, style, extra, density.fontScale, measurer) {
             if (!bounded) {
                 AutoSize.Choice(size.value, true)
             } else {
