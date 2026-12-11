@@ -1360,6 +1360,14 @@ func TestCancelUnknown(t *testing.T) {
 	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `{"holdId":1}`), 400, "bad_request")
 	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `not json`), 400, "bad_request")
 	expect(t, e.post("/v1/phone/cancel", "", `{"holdId":"x"}`), 401, "unauthorized")
+	// Проверка обновления на VPS (deploy/relay/README.md, «Обновление до 1.7», шаг 5): новый сервер
+	// отвечает на пустую отмену без токена {"error":"unauthorized", старый — {"error":"not_found".
+	if r := e.post("/v1/phone/cancel", "", `{}`); r.Code != 401 || !strings.HasPrefix(r.Raw, `{"error":"unauthorized"`) {
+		t.Fatalf("пустая отмена без токена: %d %s", r.Code, r.Raw)
+	}
+	if r := e.post("/v1/phone/nothing", "", `{}`); !strings.HasPrefix(r.Raw, `{"error":"not_found"`) {
+		t.Fatalf("неизвестный путь: %d %s", r.Code, r.Raw)
+	}
 	expect(t, e.post("/v1/phone/cancel", p.pcToken, `{"holdId":"x"}`), 401, "unauthorized")
 	if r := e.get("/v1/phone/cancel", p.phoneToken); r.Code != http.StatusMethodNotAllowed && r.Code != http.StatusNotFound {
 		t.Fatalf("GET cancel: %d", r.Code)
