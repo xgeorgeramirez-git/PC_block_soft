@@ -121,6 +121,38 @@ type vectors struct {
 	CmdrRulesInvalid     Signed `json:"cmdrRulesInvalid"`
 	ReportV16JSON        string `json:"reportV16Json"`
 	ReportV16            Signed `json:"reportV16"`
+
+	// Протокол 1.7 (раздел 5ж): ждущее действие «+15» с exp и id сразу после ts (data байт в байт,
+	// подпись ключом телефона, хэш для cmdr).
+	CmdHeldJSON string `json:"cmdHeldJson"`
+	CmdHeld     Signed `json:"cmdHeld"`
+	CmdHeldHash string `json:"cmdHeldHash"`
+}
+
+// vectorCmdHeld — ждущее «+15» (5ж): seq 31, exp — полночь по Москве после ts, id — 16 байт 0x30…0x3F.
+func vectorCmdHeld() Command {
+	return Command{V: 1, T: TypeCmd, PC: "pc-vector", Phone: "phone-vector", Seq: 31, TS: 1763490000000,
+		ExpRaw: json.RawMessage(`1763503200000`), IDRaw: json.RawMessage(`"MDEyMzQ1Njc4OTo7PD0-Pw"`), Child: 3, Delta: 15}
+}
+
+// checkVectors17 — векторы протокола 1.7: байты, подпись, хэш, разбор компьютером.
+func checkVectors17(t *testing.T, v vectors, phone *ecdsa.PrivateKey) {
+	t.Helper()
+	held, _ := json.Marshal(vectorCmdHeld())
+	want := `{"v":1,"t":"cmd","pc":"pc-vector","phone":"phone-vector","seq":31,"ts":1763490000000,"exp":1763503200000,"id":"MDEyMzQ1Njc4OTo7PD0-Pw","child":3,"delta":15}`
+	if string(held) != want || v.CmdHeldJSON != want {
+		t.Fatalf("сборка data ждущего действия изменилась:\n%s\n%s", held, v.CmdHeldJSON)
+	}
+	data, err := Verify(&phone.PublicKey, v.CmdHeld)
+	if err != nil || string(data) != want || HashData(data) != v.CmdHeldHash {
+		t.Fatalf("cmdHeld: подпись, данные или хэш не сошлись: %v", err)
+	}
+	// Ждало 2 ч, компьютер уже принял команды с большим номером — принимается (5ж).
+	st := State{PCID: "pc-vector", Phone: &Phone{ID: "phone-vector", Pub: v.PhonePub}, LastSeq: 40}
+	c, _, code := CheckCommand(st, v.CmdHeld, "phone-vector", time.UnixMilli(1763490000000+2*3600000))
+	if code != "" || c.Exp != 1763503200000 || c.ID != "MDEyMzQ1Njc4OTo7PD0-Pw" || GateOf(c).Op != OpExtra || c.Delta != 15 {
+		t.Fatalf("ждущее действие векторов: %q %+v", code, c)
+	}
 }
 
 // vectorPendingPath — путь ждущей программы векторов (ключ решения службы).
@@ -414,6 +446,7 @@ func writeVectors(t *testing.T) {
 		t.Fatal(err)
 	}
 	noteExpJSON, _ := json.Marshal(vectorNoteExp())
+	heldJSON, _ := json.Marshal(vectorCmdHeld())
 	op16JSON := map[string][]byte{}
 	for name, c := range vectorOps16() {
 		op16JSON[name], _ = json.Marshal(c)
@@ -490,6 +523,8 @@ func writeVectors(t *testing.T) {
 		CmdrRulesJSON: string(cmdrR), CmdrRules: sign(pc, cmdrR, v.CmdrRulesJSON, v.CmdrRules),
 		CmdrRulesInvalidJSON: string(cmdrRI), CmdrRulesInvalid: sign(pc, cmdrRI, v.CmdrRulesInvalidJSON, v.CmdrRulesInvalid),
 		ReportV16JSON: string(rep16), ReportV16: sign(pc, rep16, v.ReportV16JSON, v.ReportV16),
+
+		CmdHeldJSON: string(heldJSON), CmdHeld: sign(phone, heldJSON, v.CmdHeldJSON, v.CmdHeld), CmdHeldHash: HashData(heldJSON),
 	}
 	raw, _ := json.MarshalIndent(out, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(vectorsPath), 0o755); err != nil {
@@ -701,6 +736,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	checkVectors16(t, v, pc, phone)
+	checkVectors17(t, v, phone)
 	// Команда векторов проходит проверку компьютера.
 	st := State{PCID: "pc-vector", Phone: &Phone{ID: "phone-vector", Pub: v.PhonePub}, LastSeq: 16}
 	if _, _, code := CheckCommand(st, v.Cmd, "phone-vector", time.UnixMilli(vectorCommand().TS)); code != "" {

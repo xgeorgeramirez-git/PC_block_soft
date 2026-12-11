@@ -72,7 +72,7 @@ func TestNoteExpIgnoresSeq(t *testing.T) {
 	h, _, _, id := expHarness(t)
 	host := remoteHost{h.svc}
 	gen := h.remoteLink().Gen()
-	if _, code, _ := host.ApplyCommand(gen, 5, id, 15); code != "" {
+	if _, code, _ := host.ApplyCommand(gen, remote.ActGate{Seq: 5}, id, 15); code != "" {
 		t.Fatalf("+15: %q", code)
 	}
 	code, last := host.ApplyNote(gen, expNote(1, id, "e1", h.real.Now().Add(time.Hour)))
@@ -85,7 +85,7 @@ func TestNoteExpIgnoresSeq(t *testing.T) {
 	if code, _ := host.ApplyNote(gen, expNote(9, id, "e2", h.real.Now().Add(time.Hour))); code != "" {
 		t.Fatalf("второе: %q", code)
 	}
-	if _, code, _ := host.ApplyCommand(gen, 6, id, 15); code != "" {
+	if _, code, _ := host.ApplyCommand(gen, remote.ActGate{Seq: 6}, id, 15); code != "" {
 		t.Fatalf("команда 6 после сообщения с seq 9: %q (сообщение записало свой номер)", code)
 	}
 }

@@ -127,7 +127,7 @@ func ipcIntervals(ivs []remote.RuleInterval) []ipc.Interval {
 // (takeRemoteSeq) → ребёнок (no_child) → правила из базы (не прочитались — stale, PL-93) → сверка
 // версий (changed со свежими правилами) → запись общими функциями окна (saveWeekLimits, saveForbid) с
 // источником «телефон» → applyRules и remoteChanged один раз. rulesGet: номер → ребёнок → правила.
-func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome {
+func (h remoteHost) ApplyRules(gen int64, g remote.ActGate, c remote.Command) remote.RulesOutcome {
 	s := h.s
 	defer h.lockRemote()()
 	if c.Op == remote.OpRulesSet {
@@ -142,7 +142,7 @@ func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome 
 			}
 		}
 	}
-	if code, last := s.takeRemoteSeq(gen, c.Seq); code != "" {
+	if code, last := s.takeRemoteSeq(gen, g.Seq); code != "" {
 		return remote.RulesOutcome{Code: code, LastSeq: last}
 	}
 	cs := s.children[c.Child]

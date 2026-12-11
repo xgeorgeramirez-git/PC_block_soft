@@ -26,8 +26,8 @@ func (h remoteHost) lockRemote() func() {
 
 // ApplyBank — «Положить в копилку» и «Обнулить копилку» с телефона (FR-44, протокол 5в): grantBonus и
 // clearBonus окна с источником «телефон» (причина «С телефона», журнал «… с телефона»).
-func (h remoteHost) ApplyBank(gen, seq, childID int64, op string, delta int) (string, string, int64) {
-	s := h.s
+func (h remoteHost) ApplyBank(gen int64, g remote.ActGate, childID int64, op string, delta int) (string, string, int64) {
+	s, seq := h.s, g.Seq
 	defer h.lockRemote()()
 	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
 		return "", code, last
@@ -62,10 +62,10 @@ func (h remoteHost) ApplyBank(gen, seq, childID int64, op string, delta int) (st
 
 // ApplyPromo — промокоды с телефона (FR-45, протокол 5г): createPromo, generatePromos, deletePromo и
 // promoLists окна с источником «телефон». Список — в ответе при ok и при promo_exists, not_found.
-func (h remoteHost) ApplyPromo(gen int64, c remote.Command) remote.PromoOutcome {
+func (h remoteHost) ApplyPromo(gen int64, g remote.ActGate, c remote.Command) remote.PromoOutcome {
 	s := h.s
 	defer h.lockRemote()()
-	if code, last := s.takeRemoteSeq(gen, c.Seq); code != "" {
+	if code, last := s.takeRemoteSeq(gen, g.Seq); code != "" {
 		return remote.PromoOutcome{Code: code, LastSeq: last}
 	}
 	s.real = s.cfg.RealNow()
@@ -146,8 +146,8 @@ func promoListOf(active, used []ipc.PromoView) *remote.PromoList {
 // ApplyDecide — решение о незнакомой программе с телефона (FR-47, протокол 5д): ждущая с тем же
 // ключом PendingKey(путь) решается decideProgram окна с источником «телефон» (запись, журнал,
 // плашки детям, отчёт). Нет такой ждущей — not_found («Решение уже принято»).
-func (h remoteHost) ApplyDecide(gen, seq int64, key, cat string) (string, string, int64) {
-	s := h.s
+func (h remoteHost) ApplyDecide(gen int64, g remote.ActGate, key, cat string) (string, string, int64) {
+	s, seq := h.s, g.Seq
 	defer h.lockRemote()()
 	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
 		return "", code, last
@@ -210,8 +210,8 @@ func (h remoteHost) Pending() ([]remote.PendingReport, int) {
 // ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123) под одной s.mu: номер записан до
 // эффекта (takeRemoteSeq) → ребёнок → та же функция, что экран перерыва (endBreak, источник
 // «телефон»). Перерыва нет — ok «Перерыва сейчас нет», журнал не пишется.
-func (h remoteHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
-	s := h.s
+func (h remoteHost) ApplyEndBreak(gen int64, g remote.ActGate, childID int64) (string, string, int64) {
+	s, seq := h.s, g.Seq
 	defer h.lockRemote()()
 	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
 		return "", code, last

@@ -261,6 +261,51 @@ func (r *miniRelay) sendFrom(from, kind string, body any, wait time.Duration) (M
 	}
 }
 
+// sendBatch — телефон from кладёт сообщения одной пачкой (один опрос их выдаст вместе, как ждущие
+// у сервера 1.7) и ждёт ответов до wait; ответ — по порядку сообщений, нет ответа — ok false.
+func (r *miniRelay) sendBatch(from, kind string, bodies []any, wait time.Duration) ([]Msg, []bool) {
+	chs := make([]chan Msg, len(bodies))
+	ids := make([]string, len(bodies))
+	r.mu.Lock()
+	for i, b := range bodies {
+		raw, err := json.Marshal(b)
+		if err != nil {
+			r.mu.Unlock()
+			r.t.Fatal(err)
+		}
+		m := Msg{ID: r.id("m"), From: from, Kind: kind, Body: raw}
+		chs[i], ids[i] = make(chan Msg, 1), m.ID
+		r.waiters[m.ID] = chs[i]
+		r.queue = append(r.queue, m)
+	}
+	close(r.signal)
+	r.signal = make(chan struct{})
+	r.mu.Unlock()
+	out, ok := make([]Msg, len(bodies)), make([]bool, len(bodies))
+	deadline := time.After(wait)
+	for i, ch := range chs {
+		select {
+		case out[i] = <-ch:
+			ok[i] = true
+		case <-deadline:
+			r.mu.Lock()
+			for _, id := range ids[i:] {
+				delete(r.waiters, id)
+			}
+			r.mu.Unlock()
+			return out, ok
+		}
+	}
+	return out, ok
+}
+
+// reportCount — сколько отчётов pc/report принято.
+func (r *miniRelay) reportCount() int {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return len(r.reports)
+}
+
 func (r *miniRelay) revokeAll() {
 	r.mu.Lock()
 	r.pcs = map[string]string{}

@@ -177,7 +177,7 @@ func TestRemoteNoForbiddenSeqFirst(t *testing.T) {
 		return nil
 	}
 	h.store.mu.Unlock()
-	if msg, code, last := host.ApplyNoForbidden(l.Gen(), 1, id); code != remote.ErrCodeStale || msg != "" || last != 0 {
+	if msg, code, last := host.ApplyNoForbidden(l.Gen(), remote.ActGate{Seq: 1}, id); code != remote.ErrCodeStale || msg != "" || last != 0 {
 		t.Fatalf("номер не записан: %q %q %d", msg, code, last)
 	}
 	if h.engState(id).NoForbidden {
@@ -186,13 +186,13 @@ func TestRemoteNoForbiddenSeqFirst(t *testing.T) {
 	h.store.mu.Lock()
 	h.store.setSettingErr = nil
 	h.store.mu.Unlock()
-	if _, code, _ := host.ApplyNoForbidden(l.Gen()+1000, 1, id); code != remote.ErrCodeStale || h.engState(id).NoForbidden {
+	if _, code, _ := host.ApplyNoForbidden(l.Gen()+1000, remote.ActGate{Seq: 1}, id); code != remote.ErrCodeStale || h.engState(id).NoForbidden {
 		t.Fatalf("чужое поколение: %q", code)
 	}
-	if msg, code, last := host.ApplyNoForbidden(l.Gen(), 1, id); code != "" || msg != "Запрет на сегодня снят" || last != 1 {
+	if msg, code, last := host.ApplyNoForbidden(l.Gen(), remote.ActGate{Seq: 1}, id); code != "" || msg != "Запрет на сегодня снят" || last != 1 {
 		t.Fatalf("снять запрет: %q %q %d", msg, code, last)
 	}
-	if _, code, last := host.ApplyNoForbidden(l.Gen(), 1, id); code != remote.ErrCodeReplay || last != 1 {
+	if _, code, last := host.ApplyNoForbidden(l.Gen(), remote.ActGate{Seq: 1}, id); code != remote.ErrCodeReplay || last != 1 {
 		t.Fatalf("повтор: %q %d", code, last)
 	}
 }

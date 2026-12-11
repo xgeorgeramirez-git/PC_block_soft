@@ -42,7 +42,7 @@ func TestEndBreakFromPhone(t *testing.T) {
 	if rep := h.childReport(); rep.Rest != remote.RestNone || rep.RestUntilMs != 0 {
 		t.Fatalf("до перерыва: rest %q до %d", rep.Rest, rep.RestUntilMs)
 	}
-	if msg, code, _ := host.ApplyEndBreak(gen, 1, id); code != "" || msg != "Перерыва сейчас нет" {
+	if msg, code, _ := host.ApplyEndBreak(gen, remote.ActGate{Seq: 1}, id); code != "" || msg != "Перерыва сейчас нет" {
 		t.Fatalf("без перерыва: %q %q", msg, code)
 	}
 	reps := h.run(65, activeSample)
@@ -54,7 +54,7 @@ func TestEndBreakFromPhone(t *testing.T) {
 		t.Fatalf("во время перерыва: rest %q до %d, экран до %d", rep.Rest, rep.RestUntilMs, st.RestUntilMs)
 	}
 	changed := h.countChanged()
-	msg, code, last := host.ApplyEndBreak(gen, 2, id)
+	msg, code, last := host.ApplyEndBreak(gen, remote.ActGate{Seq: 2}, id)
 	if code != "" || msg != "Перерыв закончен" || last != 2 {
 		t.Fatalf("команда: %q %q %d", msg, code, last)
 	}
@@ -70,16 +70,16 @@ func TestEndBreakFromPhone(t *testing.T) {
 	if changed() == 0 {
 		t.Fatal("отчёт телефону не запрошен")
 	}
-	if msg, code, _ := host.ApplyEndBreak(gen, 3, id); code != "" || msg != "Перерыва сейчас нет" {
+	if msg, code, _ := host.ApplyEndBreak(gen, remote.ActGate{Seq: 3}, id); code != "" || msg != "Перерыва сейчас нет" {
 		t.Fatalf("повтор: %q %q", msg, code)
 	}
 	if got := strings.Join(h.journalTexts(core.EvRestEnded), "|"); got != "Миша: перерыв на отдых закончен с телефона" {
 		t.Fatalf("журнал: %q", got)
 	}
-	if _, code, _ := host.ApplyEndBreak(gen, 4, 999); code != remote.ErrCodeNoChild {
+	if _, code, _ := host.ApplyEndBreak(gen, remote.ActGate{Seq: 4}, 999); code != remote.ErrCodeNoChild {
 		t.Fatalf("неизвестный ребёнок: %q", code)
 	}
-	if _, code, _ := host.ApplyEndBreak(gen, 4, id); code != remote.ErrCodeReplay {
+	if _, code, _ := host.ApplyEndBreak(gen, remote.ActGate{Seq: 4}, id); code != remote.ErrCodeReplay {
 		t.Fatalf("повтор seq: %q", code)
 	}
 }
