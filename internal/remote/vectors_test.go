@@ -475,6 +475,10 @@ func writeVectors(t *testing.T) {
 	// Отчёт 1.5 — байты компьютера 0.8.4 (без gamesLeftSec, rest, power): телефон 0.8.5 проверяет по
 	// ним «компьютер старше 0.8.5». Уже записанный не пересобирается.
 	repP = legacy(v.ReportPendingJSON, repP)
+	// Отчёт и ответ с отчётом 1.6 — байты компьютера 0.8.6 (без held, acts): телефон 0.8.7 проверяет
+	// по ним «компьютер не выполняет ждущие действия». Уже записанные не пересобираются.
+	rep16 = legacy(v.ReportV16JSON, rep16)
+	cmdrR = legacy(v.CmdrRulesJSON, cmdrR)
 	ops := vectorOps()
 	opJSON := map[string][]byte{}
 	for name, c := range ops {
@@ -802,11 +806,18 @@ func checkVectors16(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
 	if parsed["rulesGet"].Op != OpRulesGet || parsed["endBreak"].Op != OpEndBreak {
 		t.Fatalf("rulesGet, endBreak: %+v %+v", parsed["rulesGet"], parsed["endBreak"])
 	}
-	// Ответы rulesSet: байты — как после fitReply, подпись компьютера, поля.
-	cmdrR, _ := fitReply(vectorCmdrRules(v.CmdRulesSetHash), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
+	// Ответы rulesSet: отказ — байты как после fitReply; удачный с отчётом — байты компьютера 0.8.6
+	// (без полей 1.7: признак старого компьютера для телефона 0.8.7). Подписи компьютера, поля.
 	cmdrRI, _ := fitReply(vectorCmdrRulesInvalid(v.CmdRulesSetHash), KindCmdR, "msg-vector", "phone-vector", MaxReportBody)
-	if string(cmdrR) != v.CmdrRulesJSON || string(cmdrRI) != v.CmdrRulesInvalidJSON {
-		t.Fatalf("сборка ответов rulesSet изменилась:\n%s\n%s\n%s\n%s", cmdrR, v.CmdrRulesJSON, cmdrRI, v.CmdrRulesInvalidJSON)
+	if string(cmdrRI) != v.CmdrRulesInvalidJSON {
+		t.Fatalf("сборка отказа rulesSet изменилась:\n%s\n%s", cmdrRI, v.CmdrRulesInvalidJSON)
+	}
+	for _, old := range []string{v.CmdrRulesJSON, v.ReportV16JSON} {
+		for _, f := range []string{`"held"`, `"acts"`} {
+			if bytes.Contains([]byte(old), []byte(f)) {
+				t.Fatalf("вектор компьютера 0.8.6 с полем 1.7 %s: %.120s", f, old)
+			}
+		}
 	}
 	check("cmdrRules", &v.CmdrRules, &pc.PublicKey, v.CmdrRulesJSON)
 	check("cmdrRulesInvalid", &v.CmdrRulesInvalid, &pc.PublicKey, v.CmdrRulesInvalidJSON)
@@ -824,11 +835,8 @@ func checkVectors16(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
 			t.Fatalf("отказ invalid без %s: %s", part, v.CmdrRulesInvalidJSON)
 		}
 	}
-	// Отчёт 1.6: байты — как после fitReport, подпись компьютера, поля.
-	rep16, _ := fitReport(vectorReportV16(), MaxReportBody)
-	if string(rep16) != v.ReportV16JSON {
-		t.Fatalf("сборка отчёта 1.6 изменилась:\n%s\n%s", rep16, v.ReportV16JSON)
-	}
+	// Отчёт 1.6: байты компьютера 0.8.6 (выше), подпись компьютера, поля. Сборку fitReport с полями
+	// 1.7 проверяет вектор отчёта 1.7.
 	check("reportV16", &v.ReportV16, &pc.PublicKey, v.ReportV16JSON)
 	for _, part := range []string{
 		`"forbid":"none","rest":"active","restUntilMs":1763491200000,"bankMin":45,"gamesSec":3600,"gamesLimSec":3600,"gamesLeftSec":0,"videoSec":600,"videoLimSec":1800,"videoLeftSec":1200}`,
