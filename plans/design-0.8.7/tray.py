@@ -26,13 +26,13 @@ def ic(v,i,px,label=None):
     a = f'role="img" aria-label="{label}"' if label else 'aria-hidden="true"'
     return f'<svg width="{px}" height="{px}" {a}><use href="#{v}{i}"/></svg>'
 def row(v, title, note):
-    cells=''.join(f'''<div style="display: flex; flex-direction: column; align-items: center; gap: 10px; width: 100px">
+    cells=''.join(f'''<div style="display: flex; flex-direction: column; align-items: center; gap: 10px; width: 104px">
       {ic(v,s[0],88,s[1])}
-      <div style="display: flex; align-items: flex-end; gap: 8px; height: 34px">{ic(v,s[0],32)}{ic(v,s[0],24)}{ic(v,s[0],20)}{ic(v,s[0],16)}</div>
+      <div style="display: flex; align-items: flex-end; gap: 4px; height: 34px">{ic(v,s[0],32)}{ic(v,s[0],24)}{ic(v,s[0],20)}{ic(v,s[0],16)}</div>
       <div style="font-weight: 700; font-size: 12px; line-height: 1.25; color: #DCE4FF; text-align: center">{s[1]}</div></div>''' for s in ST)
     return f'''<section style="{panel('#132C8A','#3A5DD6',22)}; padding: 18px 20px 20px; display: flex; flex-direction: column; gap: 14px">
       <div style="display: flex; align-items: baseline; gap: 14px"><h2 style="margin: 0; {outl(24,WAIT,3)}">{title}</h2><span style="font-weight: 600; font-size: 15px; color: #DCE4FF">{note}</span></div>
-      <div style="display: flex; gap: 8px; flex-wrap: wrap">{cells}</div></section>'''
+      <div style="display: flex; gap: 4px; flex-wrap: wrap">{cells}</div></section>'''
 def bar(v, dark, scale):
     bg, fg = ('#1F1F1F','#FFFFFF') if dark else ('#EEF0F3','#1B1F23')
     px = 16*scale
