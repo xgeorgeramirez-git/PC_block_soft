@@ -144,8 +144,26 @@ func TestTakeHeldSkipsExpired(t *testing.T) {
 		{Msg: Msg{ID: "old", From: "ph", Kind: "note", Body: json.RawMessage(`{}`)}, PCID: "pc", HoldUntilMs: 1000, AcceptedMs: 1},
 		{Msg: Msg{ID: "new", From: "ph", Kind: "note", Body: json.RawMessage(`{}`)}, PCID: "pc", HoldUntilMs: 1001, AcceptedMs: 2},
 	}
-	out, _ := b.takeHeld(time.UnixMilli(1000), pollBudget)
+	out, _, _ := b.takeHeld(time.UnixMilli(1000), pollBudget)
 	if len(out) != 1 || out[0].ID != "new" {
 		t.Fatalf("выдано %v, ждали только new", out)
+	}
+}
+
+// Ловит: held.json пишется в порядке id при совпавшем моменте приёма — после перезапуска сервера
+// компьютер получит ждущие не в порядке отправки (R-10).
+func TestHeldListKeepsAcceptOrder(t *testing.T) {
+	s := &Server{boxes: map[string]*pcBox{}}
+	b := s.box("pc1")
+	for _, id := range []string{"z", "a", "m"} {
+		b.held = append(b.held, heldMsg{Msg: Msg{ID: id}, PCID: "pc1", AcceptedMs: 1000})
+	}
+	s.box("pc0").held = append(s.box("pc0").held, heldMsg{Msg: Msg{ID: "q"}, PCID: "pc0", AcceptedMs: 999})
+	var got []string
+	for _, h := range s.heldList() {
+		got = append(got, h.Msg.ID)
+	}
+	if strings.Join(got, ",") != "q,z,a,m" {
+		t.Fatalf("порядок held.json %v, ждали q,z,a,m (по приёму, внутри компьютера — как в списке)", got)
 	}
 }

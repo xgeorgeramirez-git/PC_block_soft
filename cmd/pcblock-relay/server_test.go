@@ -109,6 +109,9 @@ func TestFullCircle(t *testing.T) {
 	if rr := r.M["reply"].(map[string]any); rr["kind"] != "pair2r" || rr["body"].(map[string]any)["nPc"] != "PPP" {
 		t.Fatalf("reply pair2: %s", r.Raw)
 	}
+	if _, ok := r.M["holdId"]; ok {
+		t.Fatalf("holdId у обычного сообщения (только у ждущих): %s", r.Raw)
+	}
 
 	// Отчёт и статус.
 	e.clock.Add(3 * time.Second)
@@ -733,14 +736,25 @@ const t0Ms int64 = 1795003200000
 
 // heldNote — тело phone/send ждущего сообщения со сроком untilMs.
 func heldNote(untilMs int64, body string) string {
-	return `{"kind":"note","holdUntilMs":` + strconv.FormatInt(untilMs, 10) + `,"body":` + body + `}`
+	return heldSend("note", untilMs, body)
 }
 
+// heldSend — тело phone/send ждущего сообщения вида kind со сроком untilMs.
+func heldSend(kind string, untilMs int64, body string) string {
+	return `{"kind":"` + kind + `","holdUntilMs":` + strconv.FormatInt(untilMs, 10) + `,"body":` + body + `}`
+}
+
+var holdIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{22}$`)
+
+// expectQueued — ответ {"queued":true,"holdId"} без reply (протокол 1.7, раздел 3).
 func expectQueued(t *testing.T, r resp) {
 	t.Helper()
 	expect(t, r, 200, "")
 	if r.M["queued"] != true || r.M["reply"] != nil {
 		t.Fatalf("ждали {\"queued\":true} без reply: %s", r.Raw)
+	}
+	if !holdIDRe.MatchString(r.str("holdId")) {
+		t.Fatalf("у ждущего нет holdId (16 байт base64url): %s", r.Raw)
 	}
 }
 
@@ -863,23 +877,31 @@ func TestHeldSurvivesRestart(t *testing.T) {
 	}
 }
 
-// Ловит: нет предела ждущих — один телефон забивает файл и память сервера; или предел ждущих
-// мешает обычным командам (они в своей очереди).
-func TestHeldMax20Busy(t *testing.T) {
+// Ловит: нет предела ждущих — один телефон забивает файл и память сервера; или предел считается
+// отдельно для сообщений и действий (100 вместо 50), или остался прежний 20 (родитель за вечер
+// упирается в «занято»); или предел ждущих мешает обычным командам (они в своей очереди).
+func TestHeldMax50Busy(t *testing.T) {
 	e := newEnv(t, tcfg{ReplyWait: 5 * time.Millisecond})
 	p := e.pair()
-	for i := 0; i < 20; i++ {
-		expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
+	for i := 0; i < 50; i++ {
+		kind := "note"
+		if i%2 == 1 {
+			kind = "cmd"
+		}
+		expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldSend(kind, t0Ms+3600*1000, `{}`)))
 	}
+	expect(t, e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `{}`)), 503, "busy")
 	expect(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)), 503, "busy")
-	if n := e.s.heldLen(p.pcID); n != 20 {
-		t.Fatalf("ждущих %d, ждали 20", n)
+	if n := e.s.heldLen(p.pcID); n != 50 {
+		t.Fatalf("ждущих %d, ждали 50", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 50 {
+		t.Fatalf("в held.json %d, ждали 50", n)
 	}
 	expect(t, e.post("/v1/phone/send", p.phoneToken, `{"kind":"cmd","body":{}}`), 504, "pc_offline")
 }
 
-// Ловит: сервер принимает срок в прошлом, дальше 26 ч, не число, или срок у команды — команда
-// с holdUntilMs выполнилась бы через сутки после «не отправлено» (FR-40).
+// Ловит: сервер принимает срок в прошлом, дальше 26 ч или не число — у сообщения и у действия.
 func TestHeldBadHoldUntil400(t *testing.T) {
 	e := newEnv(t, tcfg{ReplyWait: 5 * time.Millisecond})
 	p := e.pair()
@@ -889,7 +911,9 @@ func TestHeldBadHoldUntil400(t *testing.T) {
 		heldNote(t0Ms+26*3600*1000+1, `{}`),
 		`{"kind":"note","holdUntilMs":"1795006800000","body":{}}`,
 		`{"kind":"note","holdUntilMs":1795006800000.5,"body":{}}`,
-		`{"kind":"cmd","holdUntilMs":1795006800000,"body":{}}`,
+		heldSend("cmd", t0Ms, `{}`),
+		heldSend("cmd", t0Ms+26*3600*1000+1, `{}`),
+		`{"kind":"cmd","holdUntilMs":"1795006800000","body":{}}`,
 	}
 	for _, b := range bad {
 		expect(t, e.post("/v1/phone/send", p.phoneToken, b), 400, "bad_request")
@@ -957,6 +981,9 @@ func TestHeldReplyWhilePhoneWaits(t *testing.T) {
 	rep, _ := r.M["reply"].(map[string]any)
 	if rep["kind"] != "noter" || r.M["queued"] != nil {
 		t.Fatalf("ждали reply noter без queued: %s", r.Raw)
+	}
+	if r.str("holdId") != m[0]["id"] {
+		t.Fatalf("ответ на ждущее без holdId = id сообщения %v: %s", m[0]["id"], r.Raw)
 	}
 	if n := e.s.heldLen(p.pcID); n != 0 {
 		t.Fatalf("после ответа ждущих %d", n)
@@ -1086,5 +1113,326 @@ func TestEvictedPhoneHeldDropped(t *testing.T) {
 	}
 	if n := heldOnDisk(t, e.dir); n != 0 {
 		t.Fatalf("ждущее выброшенного телефона осталось в held.json: %d", n)
+	}
+}
+
+// ---------- ждущие действия и отмена (протокол 1.7, раздел 3) ----------
+
+// heldIDs — id ждущих компьютера по порядку выдачи (для тестов, где телефон ещё ждёт ответа).
+func heldIDs(s *Server, pcID string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	out := []string{}
+	if b := s.boxes[pcID]; b != nil {
+		for _, h := range b.held {
+			out = append(out, h.Msg.ID)
+		}
+	}
+	return out
+}
+
+// cancelHeld — phone/cancel телефона token для holdID.
+func (e *env) cancelHeld(token, holdID string) resp {
+	e.t.Helper()
+	return e.post("/v1/phone/cancel", token, `{"holdId":"`+holdID+`"}`)
+}
+
+// expectCancel проверяет ответ отмены: canceled и наличие handed:true.
+func expectCancel(t *testing.T, r resp, canceled, handed bool) {
+	t.Helper()
+	expect(t, r, 200, "")
+	if r.M["canceled"] != canceled {
+		t.Fatalf("canceled %v, ждали %v: %s", r.M["canceled"], canceled, r.Raw)
+	}
+	if h, ok := r.M["handed"]; handed && h != true || !handed && ok {
+		t.Fatalf("handed %v, ждали %v: %s", h, handed, r.Raw)
+	}
+}
+
+// Ловит: действие с holdUntilMs отклоняется (400, как в 1.6) или живёт 10 с, как обычная команда, —
+// «+15» выключенному компьютеру не дойдёт (FR-49); или holdId не совпадает с id сообщения, которое
+// получит компьютер (телефон не сопоставит итог в отчёте); или ответ компьютера не снимает его.
+func TestHeldCmdWaitsForOfflinePC(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 100 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+10*3600*1000, `{"data":"C1","sig":"S1"}`))
+	expectQueued(t, r)
+	holdID := r.str("holdId")
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("ждущее действие попало в очередь команд: %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 1 {
+		t.Fatalf("в held.json %d записей, ждали 1", n)
+	}
+
+	e.clock.Add(2 * time.Hour)
+	m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken))
+	if len(m) != 1 || m[0]["kind"] != "cmd" || m[0]["from"] != p.phoneID || m[0]["id"] != holdID {
+		t.Fatalf("через 2 ч ждали одно cmd от телефона с id = holdId %s: %v", holdID, m)
+	}
+	if b, _ := json.Marshal(m[0]["body"]); string(b) != `{"data":"C1","sig":"S1"}` {
+		t.Fatalf("тело изменилось: %s", b)
+	}
+	expect(t, e.post("/v1/pc/reply", p.pcToken, `{"to":"`+p.phoneID+`","replyTo":"`+holdID+`","kind":"cmdr","body":{}}`), 200, "")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после ответа осталось ждущих %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("после ответа в held.json %d записей", n)
+	}
+	e.clock.Add(2 * time.Minute)
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("отвеченное действие выдано снова: %v", m)
+	}
+}
+
+// Ловит: срок принят у служебного вида (pair2, report, ответы) — такие сообщения ждали бы сутки
+// вне своего автомата; или pair1 через phone/send проходит с holdUntilMs в обход кода привязки.
+func TestHeldPairKind400(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 5 * time.Millisecond})
+	p := e.pair()
+	for _, kind := range []string{"pair2", "pair1", "report", "cmdr", "noter", "notes"} {
+		expect(t, e.post("/v1/phone/send", p.phoneToken, heldSend(kind, t0Ms+3600*1000, `{}`)), 400, "bad_request")
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после отказов ждущих %d", n)
+	}
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("после отказов в очереди %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n > 0 {
+		t.Fatalf("после отказов в held.json %d", n)
+	}
+}
+
+// Ловит: ждущие выдаются не по времени приёма (компьютер выполнит «−15» раньше «+30»), в том числе
+// после перезапуска сервера, когда моменты приёма совпали до миллисекунды (порядок по id).
+func TestHeldOrderMixed(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, tcfg{Dir: dir, ReplyWait: 5 * time.Millisecond})
+	p := e.pair()
+	bodies := []string{`"A"`, `"B"`, `"C"`, `"D"`, `"E"`, `"F"`}
+	kinds := []string{"note", "cmd", "cmd", "cmd", "note", "cmd"}
+	for i := range bodies {
+		expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldSend(kinds[i], t0Ms+3600*1000, bodies[i])))
+	}
+	order := func(m []map[string]any) string {
+		var out []string
+		for _, x := range m {
+			b, _ := json.Marshal(x["body"])
+			out = append(out, x["kind"].(string)+":"+strings.Trim(string(b), `"`))
+		}
+		return strings.Join(out, ",")
+	}
+	const want = "note:A,cmd:B,cmd:C,cmd:D,note:E,cmd:F"
+	if got := order(msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken))); got != want {
+		t.Fatalf("опрос выдал %q, ждали по приёму %q", got, want)
+	}
+	e2 := newEnv(t, tcfg{Dir: dir, Clock: e.clock})
+	if got := order(msgs(t, e2.get("/v1/pc/poll?wait=0", p.pcToken))); got != want {
+		t.Fatalf("после перезапуска выдано %q, ждали по приёму %q", got, want)
+	}
+}
+
+// Ловит: действие без holdUntilMs (телефон до 0.8.7, сервер до 1.7 у телефона) стало ждущим —
+// телефону сказали «не отправлено», а компьютер выполнит его позже (раздел 8).
+func TestCmdWithoutHoldStill504(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 50 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, `{"kind":"cmd","body":{}}`)
+	expect(t, r, 504, "pc_offline")
+	if _, ok := r.M["holdId"]; ok {
+		t.Fatalf("holdId у обычной команды: %s", r.Raw)
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("команда без срока стала ждущей: %d", n)
+	}
+	if n := e.s.queueLen(p.pcID); n != 0 {
+		t.Fatalf("в очереди осталось %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n > 0 {
+		t.Fatalf("held.json: %d", n)
+	}
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("команда «не отправлено» выдана компьютеру: %v", m)
+	}
+}
+
+// Ловит: отмена не убирает невыданное (компьютер утром выполнит отменённое «+15») или убирает его
+// только из памяти (после перезапуска сервера вернётся); или телефон, ещё ждущий ответа на это
+// сообщение, получает ошибку вместо {"queued":true,"holdId"}.
+func TestCancelBeforeGiven(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 400 * time.Millisecond})
+	p := e.pair()
+	snd := e.async(req{method: "POST", path: "/v1/phone/send", token: p.phoneToken, body: heldSend("cmd", t0Ms+3600*1000, `{}`)})
+	waitFor(t, 2*time.Second, func() bool { return e.s.heldLen(p.pcID) == 1 })
+	id := heldIDs(e.s, p.pcID)[0]
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), true, false)
+	r := wait(t, snd, 3*time.Second)
+	expectQueued(t, r)
+	if r.str("holdId") != id {
+		t.Fatalf("holdId %q, ждали %q: %s", r.str("holdId"), id, r.Raw)
+	}
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("после отмены ждущих %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("после отмены в held.json %d", n)
+	}
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
+		t.Fatalf("отменённое выдано компьютеру: %v", m)
+	}
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), false, false)
+}
+
+// Ловит: отмена выданного убирает его (компьютер мог уже выполнить — телефон написал бы
+// «Отменено» при выполненном действии) или отвечает «нет такого» без handed; или после отказа в
+// отмене ответ компьютера уже не снимает ждущее.
+func TestCancelAfterGiven(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `{}`))
+	expectQueued(t, r)
+	id := r.str("holdId")
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
+		t.Fatalf("опрос: %v", m)
+	}
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), false, true)
+	if n := e.s.heldLen(p.pcID); n != 1 {
+		t.Fatalf("отмена выданного убрала его: ждущих %d", n)
+	}
+	e.clock.Add(2 * time.Minute) // и после окна повторной выдачи — всё ещё «у компьютера»
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), false, true)
+	expect(t, e.post("/v1/pc/reply", p.pcToken, `{"to":"`+p.phoneID+`","replyTo":"`+id+`","kind":"cmdr","body":{}}`), 200, "")
+	if n := e.s.heldLen(p.pcID); n != 0 {
+		t.Fatalf("ответ не снял ждущее: %d", n)
+	}
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), false, false)
+}
+
+// Ловит: перезапуск сервера между выдачей и ответом забывает, что действие уже у компьютера, — отмена
+// удаляет его и телефон пишет «Отменено», хотя компьютер его выполнил.
+func TestCancelHandedSurvivesRestart(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, tcfg{Dir: dir, ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `{}`))
+	expectQueued(t, r)
+	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
+		t.Fatalf("опрос: %v", m)
+	}
+	e2 := newEnv(t, tcfg{Dir: dir, Clock: e.clock})
+	expectCancel(t, e2.cancelHeld(p.phoneToken, r.str("holdId")), false, true)
+	if n := e2.s.heldLen(p.pcID); n != 1 {
+		t.Fatalf("после перезапуска отмена выданного убрала его: %d", n)
+	}
+}
+
+// Ловит: телефон отменяет чужое ждущее — второй телефон того же компьютера или телефон другого
+// компьютера (holdId попал к нему) — сервер ищет только по holdId.
+func TestCancelForeignPhone(t *testing.T) {
+	e := newEnv(t, tcfg{PollMax: 2 * time.Second, ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	_, secondTok := e.pairPhone(p.pcToken)
+	other := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `{}`))
+	expectQueued(t, r)
+	id := r.str("holdId")
+	expectCancel(t, e.cancelHeld(secondTok, id), false, false)
+	expectCancel(t, e.cancelHeld(other.phoneToken, id), false, false)
+	if n := e.s.heldLen(p.pcID); n != 1 {
+		t.Fatalf("чужая отмена убрала ждущее: %d", n)
+	}
+	if n := heldOnDisk(t, e.dir); n != 1 {
+		t.Fatalf("held.json после чужой отмены: %d", n)
+	}
+	expectCancel(t, e.cancelHeld(p.phoneToken, id), true, false)
+}
+
+// Ловит: отмена без holdId или с мусором отвечает 200 (телефон решит «нет такого») или 500;
+// отмена без токена проходит.
+func TestCancelUnknown(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	expectCancel(t, e.cancelHeld(p.phoneToken, "AAAAAAAAAAAAAAAAAAAAAA"), false, false)
+	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `{}`), 400, "bad_request")
+	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `{"holdId":""}`), 400, "bad_request")
+	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `{"holdId":1}`), 400, "bad_request")
+	expect(t, e.post("/v1/phone/cancel", p.phoneToken, `not json`), 400, "bad_request")
+	expect(t, e.post("/v1/phone/cancel", "", `{"holdId":"x"}`), 401, "unauthorized")
+	expect(t, e.post("/v1/phone/cancel", p.pcToken, `{"holdId":"x"}`), 401, "unauthorized")
+	if r := e.get("/v1/phone/cancel", p.phoneToken); r.Code != http.StatusMethodNotAllowed && r.Code != http.StatusNotFound {
+		t.Fatalf("GET cancel: %d", r.Code)
+	}
+}
+
+// Ловит: отменённое удалено только из памяти — после перезапуска сервера (обновление на VPS) оно
+// снова ждёт компьютер и выполнится; или отмена одного снимает и соседние ждущие.
+func TestCancelPersists(t *testing.T) {
+	dir := t.TempDir()
+	e := newEnv(t, tcfg{Dir: dir, ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	r1 := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `"first"`))
+	expectQueued(t, r1)
+	r2 := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `"second"`))
+	expectQueued(t, r2)
+	expectCancel(t, e.cancelHeld(p.phoneToken, r1.str("holdId")), true, false)
+	if n := heldOnDisk(t, dir); n != 1 {
+		t.Fatalf("после отмены в held.json %d, ждали 1", n)
+	}
+	e2 := newEnv(t, tcfg{Dir: dir, Clock: e.clock})
+	m := msgs(t, e2.get("/v1/pc/poll?wait=0", p.pcToken))
+	if len(m) != 1 || m[0]["id"] != r2.str("holdId") || m[0]["body"] != "second" {
+		t.Fatalf("после перезапуска ждали только второе: %v", m)
+	}
+}
+
+// Ловит: сервер 1.7 не сообщает, что умеет ждущие действия, — телефон 0.8.7 шлёт их по-старому
+// (504 при выключенном компьютере); или порядок и состав признаков другие, чем в протоколе.
+func TestStatusFeatures(t *testing.T) {
+	e := newEnv(t, tcfg{})
+	p := e.pair()
+	st := e.get("/v1/phone/status", p.phoneToken)
+	expect(t, st, 200, "")
+	if !strings.Contains(st.Raw, `"features":["holdNote","holdCmd"]`) {
+		t.Fatalf("ждали features [holdNote, holdCmd]: %s", st.Raw)
+	}
+}
+
+// Ловит: held.json не переписался после отмены, а телефону ответили «Отменено» — после перезапуска
+// сервера отменённое вернётся и выполнится; сбой записи — 500, ждущее на месте.
+func TestCancelSaveFailure500(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+3600*1000, `{}`))
+	expectQueued(t, r)
+	f := filepath.Join(e.dir, "held.json")
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(f, 0o700); err != nil { // переименование временного файла в папку не удаётся
+		t.Fatal(err)
+	}
+	expect(t, e.cancelHeld(p.phoneToken, r.str("holdId")), 500, "internal")
+	if ids := heldIDs(e.s, p.pcID); len(ids) != 1 || ids[0] != r.str("holdId") {
+		t.Fatalf("после сбоя записи ждущее пропало из памяти: %v", ids)
+	}
+	if err := os.Remove(f); err != nil {
+		t.Fatal(err)
+	}
+	expectCancel(t, e.cancelHeld(p.phoneToken, r.str("holdId")), true, false)
+}
+
+// Ловит: отмена ждущего с прошедшим сроком отвечает «Отменено» — телефон должен написать «компьютер
+// не включали» (срок прошёл, сервер его уже не держит).
+func TestCancelExpired(t *testing.T) {
+	e := newEnv(t, tcfg{ReplyWait: 20 * time.Millisecond})
+	p := e.pair()
+	r := e.post("/v1/phone/send", p.phoneToken, heldSend("cmd", t0Ms+30*60*1000, `{}`))
+	expectQueued(t, r)
+	e.clock.Add(30 * time.Minute) // ровно срок, часовая чистка ещё не идёт
+	expectCancel(t, e.cancelHeld(p.phoneToken, r.str("holdId")), false, false)
+	if n := heldOnDisk(t, e.dir); n != 0 {
+		t.Fatalf("истёкшее осталось в held.json: %d", n)
 	}
 }
