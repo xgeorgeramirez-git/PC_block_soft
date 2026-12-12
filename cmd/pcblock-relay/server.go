@@ -832,6 +832,8 @@ var heldKinds = map[string]bool{"note": true, "cmd": true}
 // sendHeld — phone/send с holdUntilMs (вызывается под s.mu, отпускает его): сообщение ложится
 // в список ждущих компьютера и в held.json; ответ компьютера за ReplyWait — {"reply","holdId"},
 // нет — {"queued":true,"holdId"}, а сообщение ждёт дальше до срока. holdId — id сообщения.
+// Повтор того же телефона с тем же видом и теми же байтами data, пока прежняя запись ждёт
+// (выданная тоже), новой записи не создаёт: ответ — как на прежнюю, с её holdId.
 func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, in sendReq) {
 	now := s.now()
 	until := *in.HoldUntilMs
@@ -841,26 +843,33 @@ func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, i
 		return
 	}
 	b := s.box(ph.PCID)
-	if len(b.held) >= heldMaxPerPC {
-		s.mu.Unlock()
-		s.fail(w, http.StatusServiceUnavailable, "busy")
-		return
+	// Повтор после обрыва связи (те же байты data) — прежняя запись и её holdId, новой нет.
+	msgID, again := b.heldRetry(ph.ID, in.Kind, in.Body, now)
+	if !again {
+		if len(b.held) >= heldMaxPerPC {
+			s.mu.Unlock()
+			s.fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		var err error
+		msgID, err = s.newID()
+		if err != nil {
+			s.mu.Unlock()
+			s.fail(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		msg := Msg{ID: msgID, From: ph.ID, Kind: in.Kind, Body: in.Body}
+		b.held = append(b.held, heldMsg{Msg: msg, PCID: ph.PCID, HoldUntilMs: until, AcceptedMs: now.UnixMilli()})
+		if err := s.store.saveHeld(s.heldList()); err != nil {
+			b.removeHeld(msgID, ph.ID)
+			s.mu.Unlock()
+			s.cfg.Log.Printf("запись %s: %v", heldFile, err)
+			s.fail(w, http.StatusInternalServerError, "internal")
+			return
+		}
 	}
-	msgID, err := s.newID()
-	if err != nil {
-		s.mu.Unlock()
-		s.fail(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	msg := Msg{ID: msgID, From: ph.ID, Kind: in.Kind, Body: in.Body}
-	b.held = append(b.held, heldMsg{Msg: msg, PCID: ph.PCID, HoldUntilMs: until, AcceptedMs: now.UnixMilli()})
-	if err := s.store.saveHeld(s.heldList()); err != nil {
-		b.removeHeld(msgID, ph.ID)
-		s.mu.Unlock()
-		s.cfg.Log.Printf("запись %s: %v", heldFile, err)
-		s.fail(w, http.StatusInternalServerError, "internal")
-		return
-	}
+	// Ожидатель повтора заменяет ожидателя первой попытки: её соединение оборвалось, ответ
+	// компьютера нужен повтору (первая по сроку ожидания получит {"queued":true}).
 	wt := &waiter{pcID: ph.PCID, phoneID: ph.ID, ch: make(chan Msg, 1)}
 	s.waiters[msgID] = wt
 	b.notify()
@@ -937,7 +946,9 @@ func (s *Server) awaitHeldReply(ctx context.Context, msgID string, wt *waiter) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.waiters, msgID)
+	if s.waiters[msgID] == wt { // повтор отправки мог поставить своего ожидателя — его не трогаем
+		delete(s.waiters, msgID)
+	}
 	select {
 	case m := <-wt.ch: // ответ успел прийти в последний момент
 		return m, true

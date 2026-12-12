@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -195,6 +196,36 @@ func (b *pcBox) cancelHeld(id, from string) (canceled, handed bool) {
 		return b.removeHeld(id, from), false
 	}
 	return false, false
+}
+
+// heldRetry — ждущее телефона from того же вида kind с теми же байтами data, что в body, ещё
+// живое (протокол 1.7, раздел 3): телефон повторяет неотвеченное после обрыва связи теми же
+// байтами data, подпись при этом другая (ECDSA случайна). Сравниваются только сырые байты data,
+// подписанные поля не разбираются (PL-85). Нет data (телефон до 0.8.7, тело не объект) — не повтор.
+func (b *pcBox) heldRetry(from, kind string, body json.RawMessage, now time.Time) (id string, ok bool) {
+	data := signedData(body)
+	if data == nil {
+		return "", false
+	}
+	nowMs := now.UnixMilli()
+	for _, h := range b.held {
+		if h.Msg.From == from && h.Msg.Kind == kind && h.HoldUntilMs > nowMs &&
+			bytes.Equal(signedData(h.Msg.Body), data) {
+			return h.Msg.ID, true
+		}
+	}
+	return "", false
+}
+
+// signedData — сырые байты поля data подписанного блока; nil — поля нет, null или тело не объект.
+func signedData(body json.RawMessage) []byte {
+	var sb struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(body, &sb) != nil || len(sb.Data) == 0 || bytes.Equal(sb.Data, []byte("null")) {
+		return nil
+	}
+	return sb.Data
 }
 
 // removeHeld убирает ждущее id, отправленное телефоном from; true — было.
