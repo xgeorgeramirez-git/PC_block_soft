@@ -100,7 +100,7 @@ describe("Группы: «Объединить» (сценарий 3)", () => {
     expect(payloads("GroupCreate")).toEqual([{ name: "Minecraft", paths: [LAUNCHER, HELPER, JAVAW] }]);
     expect(screen.queryByRole("dialog")).toBeNull();
     const row = rowOf("Minecraft");
-    expect(within(row).getByRole("button", { name: "3 программы" }).getAttribute("aria-expanded")).toBe("false");
+    expect(within(row).getByRole("button", { name: /3 программы$/ }).getAttribute("aria-expanded")).toBe("false");
     expect((within(row).getByRole("combobox", { name: "Категория для «Minecraft»" }) as HTMLSelectElement).value).toBe("games");
     expect(within(row).getByText("2 ч 10 мин")).toBeTruthy();
     expect(within(allBlock()).queryByRole("row", { name: "javaw" })).toBeNull();
@@ -254,7 +254,7 @@ describe("Группы: строка группы (8.3.4 п. 7)", () => {
     const row = rowOf("Minecraft");
     expect(within(row).getByText("2 ч 10 мин")).toBeTruthy();
     expect(within(allBlock()).queryByRole("row", { name: "javaw" })).toBeNull();
-    const toggle = within(row).getByRole("button", { name: "2 программы" });
+    const toggle = within(row).getByRole("button", { name: /2 программы$/ });
     expect(toggle.getAttribute("aria-expanded")).toBe("false");
     await user.click(toggle);
     expect(toggle.getAttribute("aria-expanded")).toBe("true");
@@ -344,7 +344,7 @@ describe("Группы: «Добавить в группу» (FR-50)", () => {
     await user.click(within(dlg).getByRole("button", { name: "Добавить" }));
     expect(await screen.findByText("Программа добавлена в «Minecraft»")).toBeTruthy();
     expect(payloads("GroupAdd")).toEqual([{ groupId: 3, paths: [BRAVE] }]);
-    expect(within(rowOf("Minecraft")).getByRole("button", { name: "3 программы" })).toBeTruthy();
+    expect(within(rowOf("Minecraft")).getByRole("button", { name: /3 программы$/ })).toBeTruthy();
     expect(within(allBlock()).queryByRole("row", { name: "Brave" })).toBeNull();
     expect(screen.getByRole("button", { name: "Отменить" })).toBeTruthy();
   });
