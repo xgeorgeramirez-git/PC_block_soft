@@ -54,7 +54,7 @@ func (s *Service) setNoForbidden(cs *childState, on bool, src extraSource) bool 
 	s.saveDay(cs)
 	changed := before.NoForbidden != on
 	if changed && on {
-		s.noticeGuards(cs, textNoForbiddenNotice)
+		s.noticeGuards(cs, ipc.NoticeNoForbidden, textNoForbiddenNotice)
 	}
 	if src != extraFromPhone {
 		s.remoteChanged()
@@ -178,7 +178,7 @@ func (s *Service) hRedeemPromo(c *callCtx) ipc.Reply {
 	// показывает сам (дублей нет); код из окна ребёнка — стражу команда-плашка.
 	msg := "Добавлено " + minutesText(minutes)
 	if c.kind != kindGuard {
-		s.noticeGuards(cs, msg)
+		s.noticeGuards(cs, ipc.NoticeAdded, msg)
 	}
 	s.remoteChanged() // телефон увидит новый остаток (FR-40)
 	return ipc.OK(ipc.RedeemPromoReply{Card: s.cardOf(cs), AddedMin: minutes, Message: msg})

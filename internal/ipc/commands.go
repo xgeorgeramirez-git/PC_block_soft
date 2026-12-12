@@ -812,6 +812,17 @@ const (
 	// GuardCmdCloseTab = "closeTab" (commands_m4.go): закрыть вкладку Brave с доменом Domain (RM4-2).
 )
 
+// Виды короткого сообщения стражу (GuardCommand.Notice у GuardCmdNotice; ТЗ 8.0 п. 1, 8.2.2 п. 5): по
+// виду страж выбирает стикер, цвет и строку под заголовком; Text показывается как есть. Пустой вид —
+// сообщение старой службы: страж узнаёт вид по тексту; незнакомый вид — нейтральная плашка.
+const (
+	NoticeAdded       = "added"       // «Добавлено 30 минут»: 017
+	NoticeRemoved     = "removed"     // «Убрано 15 минут», «Доп. время убрано»: 023
+	NoticePause       = "pause"       // «Пауза 1 ч»: 050
+	NoticePauseEnded  = "pauseEnded"  // «Пауза закончилась»: 093
+	NoticeNoForbidden = "noForbidden" // «Сегодня запретные часы не действуют»: 033
+)
+
 // Действия TestGuard (Ruling 5): страж выполняет их через настоящие сообщения своих окон.
 const (
 	TestClick   = "click"   // нажать кнопку Target (Button*)
@@ -838,9 +849,11 @@ type TestGuardAction struct {
 
 // GuardCommand — команда службы стражу в ответе на GuardPoll.
 type GuardCommand struct {
-	Kind string           `json:"kind"` // GuardCmd*
-	Text string           `json:"text,omitempty"`
-	Test *TestGuardAction `json:"test,omitempty"`
+	Kind string `json:"kind"` // GuardCmd*
+	Text string `json:"text,omitempty"`
+	// Notice — вид сообщения GuardCmdNotice (Notice*); пусто — старая служба.
+	Notice string           `json:"notice,omitempty"`
+	Test   *TestGuardAction `json:"test,omitempty"`
 	// Plate — плашка о закрытой программе для GuardCmdBlocked (FR-13, M3).
 	Plate *BlockedPlate `json:"plate,omitempty"`
 	// Domain — домен вкладки для GuardCmdCloseTab (M4, RM4-2).

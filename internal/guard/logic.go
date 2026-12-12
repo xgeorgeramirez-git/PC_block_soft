@@ -410,7 +410,7 @@ type plate struct {
 	path        string
 	canAsk      bool
 	showFor     time.Duration
-	failed      bool // сообщение стража об отказе кнопки (OnPlateFailed): «Не получилось»
+	notice      string // вид короткого сообщения (ipc.PlateNotice): ipc.Notice*, noticeFailed; «» — нейтральный
 }
 
 // life — срок плашки; 0 — без срока: плашка 1 мин держится, пока её не сменит экран блокировки
@@ -952,19 +952,29 @@ func (m *Model) OnBlocked(now time.Time, pl ipc.BlockedPlate) {
 		blockedKind: pl.Kind, path: pl.Path, canAsk: pl.CanAsk && pl.Kind == ipc.BlockedUnknown, showFor: life}
 }
 
-// OnPlateNotice показывает короткое сообщение плашкой (команда кнопки плашки не прошла): 8 с,
-// крестик, без звука. Под экраном блокировки ответ показывает экран, не плашка.
+// OnPlateNotice показывает короткое сообщение плашкой: 8 с, крестик, без звука. Под экраном блокировки
+// ответ показывает экран, не плашка. Вида нет (старая служба) — вид по тексту (legacyNoticeKind).
 func (m *Model) OnPlateNotice(now time.Time, text string) {
-	m.onNotice(now, text, false)
+	m.OnServiceNotice(now, "", text)
+}
+
+// OnServiceNotice — сообщение службы text вида kind (ipc.GuardCommand.Notice, PL-81): стикер и строку
+// под заголовком выбирает вид, текст не разбирается; пустой вид — старая служба, вид по тексту;
+// незнакомый вид — нейтральная плашка.
+func (m *Model) OnServiceNotice(now time.Time, kind, text string) {
+	if kind == "" {
+		kind = legacyNoticeKind(text)
+	}
+	m.onNotice(now, text, kind)
 }
 
 // OnPlateFailed — то же для отказа команды кнопки плашки (Controller.fail): плашка «Не получилось» со
 // стикером 084, текст службы — строкой под заголовком (8.2.2 п. 5).
 func (m *Model) OnPlateFailed(now time.Time, text string) {
-	m.onNotice(now, text, true)
+	m.onNotice(now, text, noticeFailed)
 }
 
-func (m *Model) onNotice(now time.Time, text string, failed bool) {
+func (m *Model) onNotice(now time.Time, text, kind string) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.advance(now)
@@ -972,7 +982,7 @@ func (m *Model) onNotice(now time.Time, text string, failed bool) {
 		return
 	}
 	m.plateSeq++
-	m.blocked = &plate{id: m.plateSeq, kind: plateBlocked, text: text, shownAt: now, blockedKind: ipc.PlateNotice, showFor: blockedLife, failed: failed}
+	m.blocked = &plate{id: m.plateSeq, kind: plateBlocked, text: text, shownAt: now, blockedKind: ipc.PlateNotice, showFor: blockedLife, notice: kind}
 }
 
 // OnPromoResult принимает ответ службы на промокод (R26, D-83…D-85). Принят: панель закрывается, вместо
@@ -1564,37 +1574,65 @@ func (m *Model) leftLine() string {
 	return textLeftPrefix + core.FormatDuration(core.RemainingMinutes(m.dec.RemainingS)*60)
 }
 
-// noticeView заполняет короткую плашку сообщения службы или стража (8.2.2 п. 5): заголовок, строку под
-// ним и цвет; возвращает стикер. Текст службы (Text, GuardState.Plate) не меняется.
+// noticeFailed — вид сообщения стража об отказе кнопки плашки (OnPlateFailed): «Не получилось».
+const noticeFailed = "failed"
+
+// legacyNoticeKind — вид сообщения старой службы без поля Notice, по тексту (как до 0.8.7); незнакомый
+// текст — «» (нейтральная плашка). Только запасной путь: новая служба шлёт вид явно (PL-81).
+func legacyNoticeKind(t string) string {
+	switch {
+	case strings.HasPrefix(t, textFailedTitle):
+		return noticeFailed
+	case strings.HasPrefix(t, "Добавлен"):
+		return ipc.NoticeAdded
+	case strings.HasPrefix(t, "Убрано") || t == textExtraCleared:
+		return ipc.NoticeRemoved
+	case t == textPauseEnded:
+		return ipc.NoticePauseEnded
+	case strings.HasPrefix(t, "Пауза "):
+		return ipc.NoticePause
+	case strings.Contains(t, "запретные часы не действуют"):
+		return ipc.NoticeNoForbidden
+	}
+	return ""
+}
+
+// noticeView заполняет короткую плашку сообщения службы или стража по её виду (8.2.2 п. 5): заголовок,
+// строку под ним и цвет; возвращает стикер. Текст службы (Text, GuardState.Plate) не меняется и не
+// разбирается. Незнакомый вид — нейтральная плашка: текст заголовком, без строки, спокойный стикер 093
+// (как табло при большом остатке, Ruling R-12).
 func (m *Model) noticeView(w *WarningView, p *plate) string {
 	t := p.text
 	w.Title = t
-	switch {
-	case p.failed || strings.HasPrefix(t, textFailedTitle):
+	switch p.notice {
+	case noticeFailed:
 		w.Title, w.Accent = textFailedTitle, LobbyBadRGB
 		w.Sub = textTryAgain
 		if t != textPlateFailed && !strings.HasPrefix(t, textFailedTitle) {
 			w.Sub = t // причина отказа словами службы
 		}
 		return stickerFailed
-	case strings.HasPrefix(t, "Убрано") || t == textExtraCleared:
+	case ipc.NoticeAdded:
+		w.Sub, w.Accent = m.leftLine(), LobbyGoodRGB
+		return stickerAdded
+	case ipc.NoticeRemoved:
 		w.Sub, w.Accent = m.leftLine(), LobbyBadRGB
 		return stickerRemoved
-	case t == textPauseEnded:
+	case ipc.NoticePauseEnded:
 		w.Sub, w.Accent = m.leftLine(), LobbyWhiteRGB
 		return stickerPauseEnded
-	case strings.HasPrefix(t, "Пауза "):
+	case ipc.NoticePause:
 		if m.dec.PauseUntil != "" {
 			w.Sub = textPausedUntil + m.dec.PauseUntil
 		}
 		w.Accent = LobbyWaitRGB
 		return stickerPause
-	case strings.Contains(t, "запретные часы не действуют"):
+	case ipc.NoticeNoForbidden:
 		w.Title, w.Sub, w.Accent = textNoForbiddenTitle, textNoForbiddenSub, LobbyGoodRGB
 		return stickerNoForbidden
 	}
 	w.Accent = LobbyWhiteRGB
-	return stickerPauseEnded
+	return stickerCalm
 }
 
 // minuteTitle — заголовок плашки 1 мин по событию (8.2.2 п. 4): «Осталась 1 минута», «… на игры», «… на

@@ -72,7 +72,7 @@ func (s *Service) hPause(c *callCtx) ipc.Reply {
 	s.afterDecision(cs, d, nil)
 	s.saveDay(cs)
 	msg := "Пауза " + core.FormatLimit(int(dur.Minutes()))
-	s.noticeGuards(cs, msg)
+	s.noticeGuards(cs, ipc.NoticePause, msg)
 	s.remoteChanged() // телефон увидит новый остаток (FR-40)
 	return ipc.OK(ipc.PauseReply{Card: s.cardOf(cs), Message: msg})
 }
@@ -94,7 +94,7 @@ func (s *Service) hEndPause(c *callCtx) ipc.Reply {
 		return ipc.Fail(textPauseNone)
 	}
 	s.saveDay(cs)
-	s.noticeGuards(cs, textPauseEnded)
+	s.noticeGuards(cs, ipc.NoticePauseEnded, textPauseEnded)
 	s.remoteChanged() // телефон увидит, что ребёнок снова под правилами (FR-40)
 	return ipc.OK(ipc.EndPauseReply{Card: s.cardOf(cs), Message: textPauseEnded})
 }
