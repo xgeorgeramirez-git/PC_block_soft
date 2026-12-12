@@ -147,7 +147,8 @@ func vectorReportV17() Report {
 		}}
 }
 
-// vectorCmdHeld — ждущее «+15» (5ж): seq 31, exp — полночь по Москве после ts, id — 16 байт 0x30…0x3F.
+// vectorCmdHeld — ждущее «+15» (5ж, пример протокола): seq 31, exp — местная полночь после ts
+// телефона в поясе UTC+2, id — 16 байт 0x30…0x3F.
 func vectorCmdHeld() Command {
 	return Command{V: 1, T: TypeCmd, PC: "pc-vector", Phone: "phone-vector", Seq: 31, TS: 1763490000000,
 		ExpRaw: json.RawMessage(`1763503200000`), IDRaw: json.RawMessage(`"MDEyMzQ1Njc4OTo7PD0-Pw"`), Child: 3, Delta: 15}

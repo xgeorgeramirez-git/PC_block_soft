@@ -57,6 +57,11 @@ type fakePC struct {
 	videoLeft int64            //
 	rules     remote.Rules     // правила Миши (5е)
 	rulesCmds []remote.Command // принятые rulesSet
+	// Протокол 1.7.
+	cmdData  string             // data последней команды
+	acts     []remote.ActReport // итоги ждущих действий в отчёте
+	cancels  []string           // holdId запросов phone/cancel
+	cancelTo map[string]string  // holdId → "canceled" | "handed" (нет — не найдено)
 }
 
 func newFakePC(t *testing.T) *fakePC {
@@ -70,6 +75,7 @@ func newFakePC(t *testing.T) *fakePC {
 	mux.HandleFunc("POST /v1/phone/pair", f.hPair)
 	mux.HandleFunc("POST /v1/phone/send", f.hSend)
 	mux.HandleFunc("GET /v1/phone/status", f.hStatus)
+	mux.HandleFunc("POST /v1/phone/cancel", f.hCancel)
 	f.srv = httptest.NewServer(mux)
 	t.Cleanup(f.srv.Close)
 	return f
@@ -126,7 +132,31 @@ func (f *fakePC) report() remote.Report {
 		Children: []remote.ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: int64(1800 + f.extra*60), ExtraMin: f.extra, Forbid: f.forbid, ForbidUntilMs: f.forbidEnd,
 			Rest: f.rest, RestUntilMs: f.restUntil, Today: f.today, BankMin: f.bank, GamesLeftSec: f.gamesLeft, VideoLeftSec: f.videoLeft}},
 		Notes:   append([]remote.NoteReport(nil), f.notes...),
-		Pending: append([]remote.PendingReport{}, f.pending...), PendingCount: len(f.pending), Power: f.power, PowerMs: f.powerMs}
+		Pending: append([]remote.PendingReport{}, f.pending...), PendingCount: len(f.pending), Power: f.power, PowerMs: f.powerMs,
+		Held: 1, Acts: append([]remote.ActReport{}, f.acts...)}
+}
+
+// hCancel — phone/cancel сервера 1.7 (без подписи, R-2): ответ по cancelTo.
+func (f *fakePC) hCancel(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		HoldID string `json:"holdId"`
+	}
+	json.NewDecoder(r.Body).Decode(&in)
+	if r.Header.Get("Authorization") != "Bearer tok" || in.HoldID == "" {
+		f.reply(w, 400, map[string]any{"error": "bad_request"})
+		return
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.cancels = append(f.cancels, in.HoldID)
+	switch f.cancelTo[in.HoldID] {
+	case "canceled":
+		f.reply(w, 200, map[string]any{"canceled": true})
+	case "handed":
+		f.reply(w, 200, map[string]any{"canceled": false, "handed": true})
+	default:
+		f.reply(w, 200, map[string]any{"canceled": false})
+	}
 }
 
 func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
@@ -143,6 +173,16 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.holdUntil = in.HoldUntilMs
+	if in.Kind == remote.KindCmd {
+		var s remote.Signed
+		json.Unmarshal(in.Body, &s)
+		data, _ := unb64(s.Data)
+		f.cmdData = string(data)
+		if f.offline && in.HoldUntilMs != nil { // сервер 1.7 держит ждущее действие (holdCmd)
+			f.reply(w, 200, map[string]any{"queued": true, "holdId": "h-cmd"})
+			return
+		}
+	}
 	if f.offline && in.Kind == remote.KindNote {
 		var s remote.Signed
 		json.Unmarshal(in.Body, &s)
@@ -174,7 +214,10 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 			res.Cmd = remote.HashData([]byte("другая"))
 		}
 		if code == "" {
-			f.lastSeq, f.cmdApplied = c.Seq, f.cmdApplied+1
+			if c.ExpRaw == nil { // ждущее действие номер не трогает (5ж)
+				f.lastSeq = c.Seq
+			}
+			f.cmdApplied++
 			msg := "Добавлено"
 			switch c.Op {
 			case "", remote.OpExtra:
@@ -200,7 +243,11 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 			last := f.lastSeq
 			res.Error, res.LastSeq = code, &last
 		}
-		f.reply(w, 200, map[string]any{"reply": remote.Msg{ID: "m3", From: "ph1", Kind: remote.KindCmdR, Body: f.signed(res)}})
+		out := map[string]any{"reply": remote.Msg{ID: "m3", From: "ph1", Kind: remote.KindCmdR, Body: f.signed(res)}}
+		if in.HoldUntilMs != nil {
+			out["holdId"] = "h-cmd"
+		}
+		f.reply(w, 200, out)
 	case remote.KindNote:
 		var s remote.Signed
 		json.Unmarshal(in.Body, &s)
@@ -1003,5 +1050,152 @@ func TestPhoneStatusPowerAndEndBreak(t *testing.T) {
 	}
 	if code, out := runJSON(t, "end-break", "-state", state); code != 1 || out["error"] != errUsage {
 		t.Fatalf("end-break без -child: %d %v", code, out)
+	}
+}
+
+// Ловит (протокол 1.7, раздел 5ж): -hold не шлёт exp и id сразу после ts (байты не как у телефона)
+// или holdUntilMs не равен exp; exp — не местная полночь; без -hold действие уходит ждущим (старые
+// сценарии сломались бы); ответ сервера «ждёт» — ошибка вместо queued с кодом 0; holdId теряется;
+// -id и -exp-raw не уходят как есть (повтор и отказ range не проверить); replay шлёт ждущее без
+// holdUntilMs; status не показывает held и acts.
+func TestPhoneCmdHold(t *testing.T) {
+	f := newFakePC(t)
+	state := pairedPhone(t, f)
+	last := func() (string, *int64) {
+		f.mu.Lock()
+		defer f.mu.Unlock()
+		return f.cmdData, f.holdUntil
+	}
+	// Без -hold — как раньше.
+	if code, out := runJSON(t, "cmd", "-state", state, "-child", "3", "-delta", "15"); code != 0 || out["ok"] != true || out["holdId"] != nil {
+		t.Fatalf("cmd: %d %v", code, out)
+	}
+	if data, hold := last(); strings.Contains(data, `"exp"`) || strings.Contains(data, `"id"`) || hold != nil {
+		t.Fatalf("cmd без -hold: %s %v", data, hold)
+	}
+	// -hold на связи: ответ компьютера и holdId; exp — местная полночь после ts.
+	code, out := runJSON(t, "cmd", "-state", state, "-child", "3", "-delta", "15", "-hold")
+	exp, _ := out["exp"].(float64)
+	id, _ := out["id"].(string)
+	if code != 0 || out["ok"] != true || out["holdId"] != "h-cmd" || out["seq"] != float64(2) || len(id) != 22 {
+		t.Fatalf("cmd -hold: %d %v", code, out)
+	}
+	data, hold := last()
+	var sent struct {
+		TS int64 `json:"ts"`
+	}
+	json.Unmarshal([]byte(data), &sent)
+	if want := fmt.Sprintf(`"ts":%d,"exp":%d,"id":"%s","child":3,"delta":15}`, sent.TS, int64(exp), id); !strings.HasSuffix(data, want) ||
+		hold == nil || *hold != int64(exp) || int64(exp) != nextMidnight(sent.TS, time.Local) {
+		t.Fatalf("cmd -hold: %s holdUntilMs %v, нужно …%s", data, hold, want)
+	}
+	// Компьютер не на связи: сервер держит действие — queued, код 0.
+	f.mu.Lock()
+	f.offline = true
+	f.mu.Unlock()
+	code, out = runJSON(t, "bank", "-state", state, "-child", "3", "-min", "30", "-hold", "-id", "AAECAwQFBgcICQoLDA0ODw")
+	if code != 0 || out["queued"] != true || out["ok"] != false || out["holdId"] != "h-cmd" || out["id"] != "AAECAwQFBgcICQoLDA0ODw" {
+		t.Fatalf("bank -hold без связи: %d %v", code, out)
+	}
+	if data, _ := last(); !strings.Contains(data, `"id":"AAECAwQFBgcICQoLDA0ODw","child":3,"delta":30,"op":"bankAdd"}`) {
+		t.Fatalf("bank -hold -id: %s", data)
+	}
+	// replay ждущего — те же байты и тот же holdUntilMs.
+	before, holdBefore := last()
+	if code, out := runJSON(t, "replay", "-state", state); code != 0 || out["queued"] != true {
+		t.Fatalf("replay ждущего: %d %v", code, out)
+	}
+	if data, hold := last(); data != before || hold == nil || *hold != *holdBefore {
+		t.Fatalf("replay: %s %v", data, hold)
+	}
+	f.mu.Lock()
+	f.offline = false
+	f.mu.Unlock()
+	// -exp-raw уходит как есть (строкой) — компьютер отвечает range; -hold-until отдельно от exp.
+	code, out = runJSON(t, "forbid-off", "-state", state, "-child", "3", "-exp-raw", `"5"`, "-hold-until", "1763500000000")
+	if data, hold := last(); code != 2 || out["error"] != remote.ErrCodeRange || !strings.Contains(data, `,"exp":"5","id":"`) || hold == nil || *hold != 1763500000000 {
+		t.Fatalf("forbid-off -exp-raw: %d %v %s %v", code, out, data, hold)
+	}
+	// -hold=false — не ждущее, даже вместе с -id.
+	if code, _ := runJSON(t, "cmd", "-state", state, "-child", "3", "-delta", "5", "-hold=false"); code != 0 {
+		t.Fatal("cmd -hold=false")
+	}
+	if data, hold := last(); strings.Contains(data, `"exp"`) || hold != nil {
+		t.Fatalf("cmd -hold=false: %s", data)
+	}
+	// status: held и acts.
+	f.mu.Lock()
+	f.acts = []remote.ActReport{{ID: id, Child: 3, Op: remote.OpExtra, State: remote.ActDone, Message: "Добавлено 15 минут", AtMs: 5}}
+	f.mu.Unlock()
+	code, out = runJSON(t, "status", "-state", state)
+	acts, _ := out["acts"].([]any)
+	if code != 0 || out["held"] != float64(1) || len(acts) != 1 || acts[0].(map[string]any)["id"] != id {
+		t.Fatalf("status: %d %v", code, out)
+	}
+	f.mu.Lock()
+	f.acts = nil
+	f.mu.Unlock()
+	if _, out := runJSON(t, "status", "-state", state); out["acts"] == nil {
+		t.Fatalf("status без итогов: acts null (%v)", out)
+	}
+}
+
+// Ловит (протокол 1.7, раздел 3): cancel шлёт не тот holdId или без токена; ответы canceled и
+// handed теряются; отмена без -hold-id уходит на сервер.
+func TestPhoneCancel(t *testing.T) {
+	f := newFakePC(t)
+	state := pairedPhone(t, f)
+	f.mu.Lock()
+	f.cancelTo = map[string]string{"h1": "canceled", "h2": "handed"}
+	f.mu.Unlock()
+	cases := []struct {
+		id               string
+		canceled, handed any
+	}{
+		{"h1", true, nil},
+		{"h2", false, true},
+		{"h3", false, nil},
+	}
+	for _, c := range cases {
+		code, out := runJSON(t, "cancel", "-state", state, "-hold-id", c.id)
+		if code != 0 || out["canceled"] != c.canceled || out["handed"] != c.handed || out["holdId"] != c.id {
+			t.Fatalf("cancel %s: %d %v", c.id, code, out)
+		}
+	}
+	if code, out := runJSON(t, "cancel", "-state", state); code != 1 || out["error"] != errUsage {
+		t.Fatalf("cancel без -hold-id: %d %v", code, out)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if strings.Join(f.cancels, " ") != "h1 h2 h3" {
+		t.Fatalf("на сервер ушли %v", f.cancels)
+	}
+}
+
+// Ловит: тестовый телефон собирает ждущее действие не теми байтами, что вектор cmdHeld Go↔Kotlin
+// (exp и id не сразу после ts, id не строкой), и приёмка проверяет не то, что пошлёт Android.
+func TestHeldCommandVector(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "testdata", "remote", "vectors.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var v struct {
+		CmdHeldJSON string `json:"cmdHeldJson"`
+	}
+	if err := json.Unmarshal(raw, &v); err != nil || v.CmdHeldJSON == "" {
+		t.Fatalf("нет вектора cmdHeld: %v", err)
+	}
+	a := &app{loc: time.FixedZone("EET", 2*3600)} // пояс примера 5ж: полночь — 22:00 UTC
+	c, err := opCommand("cmd", "pc-vector", "phone-vector", 31, 1763490000000, opArgs{child: 3, delta: 15})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hold, err := a.holdCommand(&c, heldArgs{on: true, id: "MDEyMzQ1Njc4OTo7PD0-Pw"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, _ := json.Marshal(c)
+	if string(got) != v.CmdHeldJSON || hold != 1763503200000 {
+		t.Fatalf("ждущее «+15»:\n%s\n%s\nholdUntilMs %d", got, v.CmdHeldJSON, hold)
 	}
 }
