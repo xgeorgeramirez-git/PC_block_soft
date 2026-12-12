@@ -42,7 +42,7 @@ import java.time.ZoneId
 enum class Screen { CONNECT, COMPARE, MAIN }
 
 /** Сборка data команды: компьютер, seq, ts и срок с id ждущего действия (null — без ожидания). */
-internal typealias Build = (Proto.Peer, Long, Long, Proto.Hold?) -> ByteArray
+internal typealias CmdBuild = (Proto.Peer, Long, Long, Proto.Hold?) -> ByteArray
 
 /** Действия «Промокодов»: после их итога список запрашивается заново (5ж). */
 private val PROMO_ACT_OPS = setOf(Proto.OP_PROMO_CREATE, Proto.OP_PROMO_GEN, Proto.OP_PROMO_DELETE)
@@ -505,7 +505,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun runCommand(childId: Long, op: String, label: String, build: Build) {
+    private fun runCommand(childId: Long, op: String, label: String, build: CmdBuild) {
         if (isBusy || peer == null) return
         busyChild = childId
         note = null
@@ -584,7 +584,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun runRules(op: String, label: String = "", onOk: (() -> Unit)?, build: Build) {
+    private fun runRules(op: String, label: String = "", onOk: (() -> Unit)?, build: CmdBuild) {
         val child = rules?.child ?: return
         if (isBusy || peer == null) return
         rulesBusy = true
@@ -664,7 +664,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genCodes = emptyList()
     }
 
-    private fun runPromo(act: PromoAct, op: String, label: String, build: Build) {
+    private fun runPromo(act: PromoAct, op: String, label: String, build: CmdBuild) {
         // Чтение списка не ждёт компьютер (5ж); создать, придумать, удалить — ждут, если умеют сервер и компьютер.
         if (isBusy || peer == null || !(pcOnline || (act != PromoAct.LIST && canHold))) return
         promoBusy = act
@@ -739,7 +739,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * canHold (снят в главном потоке) и действие из раздела 5ж — команда уходит ждущей: exp — полночь телефона,
      * id — новый; label, child и progKey — для строки списка ждущих (подпись, ребёнок, ключ программы).
      */
-    private fun sendCommand(op: String, label: String, child: Long, progKey: String, canHold: Boolean, build: Build): CmdOutcome {
+    private fun sendCommand(op: String, label: String, child: Long, progKey: String, canHold: Boolean, build: CmdBuild): CmdOutcome {
         fun fail(p: Problem, repair: Boolean = false) = CmdOutcome(problem = p, repair = repair)
         val pr = peer ?: return fail(Problem.NOT_PAIRED)
         val key = PhoneKey.load() ?: return fail(Problem.NOT_PAIRED, repair = true)
@@ -938,7 +938,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             // Сервер до 1.6 не знает holdUntilMs и отвечает 504, как раньше: «Сообщение не отправлено» (раздел 8).
             val m = when (val res = RelayClient(prefs.url).sendHeld(prefs.phoneToken, Proto.KIND_NOTE, Proto.signedToJson(signed), exp)) {
-                SendResult.Queued -> {
+                is SendResult.Queued -> {
                     // Сервер принял и держит: повтор того же текста — уже новое сообщение.
                     noteRetry.answered()
                     return accepted(queued = true)
