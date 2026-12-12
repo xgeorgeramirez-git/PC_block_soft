@@ -373,6 +373,66 @@ func TestActsBrokenStale(t *testing.T) {
 	}
 }
 
+// Ловит (PL-64, PL-93): испорченная запись журнала действий считалась пустым журналом — сервер
+// выдаёт уже выполненное действие снова, и оно проходит второй раз; строка в журнал работы на каждое
+// действие; испорченная запись затирается раньше, чем истёк срок хранения всех записей, которые в
+// ней могли быть (граница забывается при перезапуске службы); или служба застревает навсегда.
+func TestActsCorruptStale(t *testing.T) {
+	e := newActsEnv(t)
+	host := e.host()
+	const garbage = `[{"id":"a1","state":"done"` // оборвана посреди записи
+	e.h.store.SetSetting(settingActs, garbage)
+	e.h.forgetActs()
+	for i := 0; i < 3; i++ {
+		if msg, code, _ := host.ApplyCommand(e.gen, e.held("a1", remote.OpExtra, e.id), e.id, 15); code != remote.ErrCodeStale || msg != "" {
+			t.Fatalf("испорченный журнал, выдача %d: %q %q; ждали stale", i+1, msg, code)
+		}
+		e.h.real.Advance(2 * time.Minute) // мимо предела частоты строк журнала работы
+	}
+	if _, _, final := host.RecordAct(e.gen, e.held("r1", remote.OpExtra, e.id), remote.ErrCodeRange); final {
+		t.Fatal("RecordAct при испорченном журнале — окончательный итог")
+	}
+	if got := host.Acts(); got == nil || len(got) != 0 {
+		t.Fatalf("отчёт при испорченном журнале: %#v", got)
+	}
+	if st := e.h.engState(e.id); st.ExtraMin != 0 {
+		t.Fatalf("выполнено при испорченном журнале: доп. время %d", st.ExtraMin)
+	}
+	if n := strings.Count(e.h.logText(), "журнал действий испорчен"); n != 1 {
+		t.Fatalf("строк о порче %d, ждали 1:\n%s", n, e.h.logText())
+	}
+	if v, _, _ := e.h.store.GetSetting(settingActs); v != garbage {
+		t.Fatalf("испорченная запись затёрта до срока: %q", v)
+	}
+	// Перезапуск службы: граница не сдвигается и не забывается. Последнее изменение записи — не позже
+	// первой встречи порчи (дальше служба её не пишет): всё, что в ней могло быть, хранится не дольше
+	// exp ≤ ts + 26 ч, ts ≤ взятие + 5 мин, и сутки с итога.
+	e.h.forgetActs()
+	e.h.real.Advance(remote.MaxNoteHold + remote.MaxSkew - 7*time.Minute) // за минуту до границы
+	if _, code, _ := host.ApplyCommand(e.gen, e.held("a1", remote.OpExtra, e.id), e.id, 15); code != remote.ErrCodeStale {
+		t.Fatalf("до границы после перезапуска: %q, ждали stale", code)
+	}
+	e.h.real.Advance(2 * time.Minute)
+	if msg, code, _ := host.ApplyCommand(e.gen, e.held("a1", remote.OpExtra, e.id), e.id, 15); code != "" || msg != "Добавлено 15 минут" {
+		t.Fatalf("после границы: %q %q, ждали выполнено", msg, code)
+	}
+	if st := e.h.engState(e.id); st.ExtraMin != 15 {
+		t.Fatalf("доп. время %d, ждали 15", st.ExtraMin)
+	}
+	if st := e.h.storedActs(); len(st) != 1 || st[0].ID != "a1" || st[0].State != remote.ActDone {
+		t.Fatalf("журнал после сброса: %+v", st)
+	}
+	if n := strings.Count(e.h.logText(), "журнал действий начат заново"); n != 1 {
+		t.Fatalf("строк о сбросе %d, ждали 1:\n%s", n, e.h.logText())
+	}
+	// Порча снова — новая граница от новой встречи, а не прежняя.
+	e.h.store.SetSetting(settingActs, garbage)
+	e.h.forgetActs()
+	if _, code, _ := host.ApplyCommand(e.gen, e.held("a2", remote.OpExtra, e.id), e.id, 15); code != remote.ErrCodeStale {
+		t.Fatalf("новая порча: %q, ждали stale", code)
+	}
+}
+
 // Ловит (П3в): журнал действий растёт без предела или вытесняет живые записи (их повтор выполнился
 // бы второй раз); переполненный — пишет новое вместо stale.
 func TestActsFullStale(t *testing.T) {

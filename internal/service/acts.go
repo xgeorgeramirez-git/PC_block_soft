@@ -3,6 +3,7 @@ package service
 import (
 	"encoding/json"
 	"sort"
+	"strconv"
 	"time"
 
 	"pcblock/internal/remote"
@@ -26,6 +27,15 @@ const (
 	// читает файл вне s.mu): в отчёт не идёт; старше — компьютер выключился посреди него (unknown).
 	actBusy  = 2 * time.Minute
 	actTaken = "taken" // состояние записи до итога; в отчёте — remote.ActUnknown
+	// settingActsBroken — момент (мс, настоящие часы), когда служба впервые увидела испорченную запись
+	// settingActs; "" — порчи нет.
+	settingActsBroken = "remote.acts.broken"
+	// actsBrokenKeep — сколько после первой встречи порчи испорченная запись не сбрасывается. Служба
+	// её больше не пишет, значит последнее изменение — не позже этого момента; всё, что в ней могло
+	// быть, хранится не дольше: принятое действие — до exp ≤ ts + 26 ч (MaxNoteHold), ts ≤ взятие +
+	// 5 мин (MaxSkew); итог в отчёте — сутки (actKeep меньше). Позже повтор любого такого действия
+	// получает expired и не выполняется — сброс ничего не выполнит второй раз (R-11).
+	actsBrokenKeep = remote.MaxNoteHold + remote.MaxSkew
 )
 
 // actRec — итог ждущего действия по id. Codes, Field, ForbidIdx — для повтора ответа тем же, что
@@ -63,11 +73,15 @@ func (r *actRec) outcome() string {
 type actsState struct {
 	loaded bool
 	list   []*actRec // по порядку приёма
+	// brokenAt — первая встреча испорченной записи (settingActsBroken; 0 — ещё не узнана),
+	// brokenLogged — строка о порче уже в журнале работы (одна на запуск службы, не на действие).
+	brokenAt     int64
+	brokenLogged bool
 }
 
-// loadActs читает журнал, если ещё не прочитан. База не ответила — false: ждущее действие не
-// выполняется (stale, PL-93), попытка — при следующей выдаче. Испорченная запись — пустой журнал со
-// строкой в журнал работы (как очередь сообщений).
+// loadActs читает журнал, если ещё не прочитан. База не ответила или запись испорчена — false:
+// ждущее действие не выполняется (stale, PL-93), попытка — при следующей выдаче; испорченная запись
+// сбрасывается только по actsBrokenKeep (actsCorrupt).
 func (s *Service) loadActs() bool {
 	if s.rem.acts.loaded {
 		return true
@@ -80,12 +94,59 @@ func (s *Service) loadActs() bool {
 	var list []*actRec
 	if ok && v != "" {
 		if err := json.Unmarshal([]byte(v), &list); err != nil {
-			s.cfg.Logf("связь с телефоном: журнал действий не разобран, начат заново: %v", err)
-			list = nil
+			return s.actsCorrupt(err)
 		}
 	}
 	s.rem.acts.list, s.rem.acts.loaded = list, true
 	return true
+}
+
+// actsCorrupt — запись журнала не разобрана: как сбой чтения (false, действие ждёт повтора), одна
+// строка в журнал работы. Когда по настоящим часам прошло actsBrokenKeep с первой встречи порчи
+// (момент хранится в базе и переживает перезапуск), журнал начинается заново: сначала снимается
+// отметка, затем пишется пустой журнал (сбой — снова ждать: новая отметка только позже).
+func (s *Service) actsCorrupt(err error) bool {
+	real := s.cfg.RealNow()
+	at := s.actsBrokenAt(real)
+	until := time.UnixMilli(at).Add(actsBrokenKeep)
+	if !s.rem.acts.brokenLogged {
+		s.rem.acts.brokenLogged = true
+		s.cfg.Logf("связь с телефоном: журнал действий испорчен, действия с телефона ждут до %s: %v",
+			until.In(s.cfg.Loc).Format("02.01 15:04"), err)
+	}
+	if !real.After(until) {
+		return false
+	}
+	if err := s.cfg.Store.SetSetting(settingActsBroken, ""); err != nil {
+		s.logRate("acts-save", "связь с телефоном: журнал действий не начат заново: %v", err)
+		return false
+	}
+	if err := s.writeActs([]*actRec{}); err != nil {
+		s.logRate("acts-save", "связь с телефоном: журнал действий не начат заново: %v", err)
+		return false
+	}
+	s.rem.acts = actsState{loaded: true, list: s.rem.acts.list}
+	s.cfg.Logf("связь с телефоном: журнал действий начат заново: испорченная запись старше срока хранения")
+	return true
+}
+
+// actsBrokenAt — первая встреча порчи: из памяти, из базы или сейчас (записывается в базу; сбой
+// чтения или записи — только в памяти: после перезапуска момент будет позже, граница — тоже).
+func (s *Service) actsBrokenAt(real time.Time) int64 {
+	if s.rem.acts.brokenAt != 0 {
+		return s.rem.acts.brokenAt
+	}
+	at := real.UnixMilli()
+	v, _, err := s.cfg.Store.GetSetting(settingActsBroken)
+	if n, perr := strconv.ParseInt(v, 10, 64); err == nil && perr == nil && n > 0 {
+		at = n
+	} else if err == nil {
+		if werr := s.cfg.Store.SetSetting(settingActsBroken, strconv.FormatInt(at, 10)); werr != nil {
+			s.logRate("acts-save", "связь с телефоном: момент порчи журнала действий не записан: %v", werr)
+		}
+	}
+	s.rem.acts.brokenAt = at
+	return at
 }
 
 // writeActs пишет журнал list целиком и, если удалось, делает его текущим.
