@@ -17,7 +17,7 @@
 | `internal/launch` | 1 (1) | launch разбирает ключи запуска программы: в каком режиме работает PCBlock.exe. |
 | `internal/programs` | 4 (8) | programs — классификация программ по пути exe (веха M3: R12, R13, RM3-1, RM3-12): |
 | `internal/remote` | 6 (11) | remote — связь компьютера с телефоном родителя через сервер связи (M7, FR-40, |
-| `internal/service` | 48 (80) | service — служба PCBlock: фоновая часть, которая считает время за компьютером, |
+| `internal/service` | 48 (81) | service — служба PCBlock: фоновая часть, которая считает время за компьютером, |
 | `internal/service/winhost` | 34 (13) | winhost — Windows-обвязка службы PCBlock: всё, что внутри internal/service |
 | `internal/sites` | 5 (5) | sites — домены сайтов: нормализация ввода родителя и поля адреса Brave, punycode, свои списки родителя и встроенный список «18+». |
 | `internal/sound` | 3 (1) | sound — звук предупреждения заказчика (D-55, FR-9) и звуки сообщения от родителя (FR-41, |
