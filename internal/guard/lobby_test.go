@@ -77,7 +77,8 @@ func TestLobbyShortPlates(t *testing.T) {
 }
 
 // Ловит (8.2.2 п. 5, D-131): у «Добавлено N минут» нет стикера 017, зелёного заголовка или строки
-// «Осталось …» с остатком сразу после добавления; строка не обновляется со статусом службы.
+// «Осталось …» с остатком сразу после добавления; строка не обновляется со статусом службы; в окне нет
+// крестика или он не закрывает плашку.
 func TestLobbyAddedPlate(t *testing.T) {
 	m := NewModel()
 	m.OnDecision(t0, runningDecision(300), false, nil)
@@ -88,12 +89,16 @@ func TestLobbyAddedPlate(t *testing.T) {
 		w.Sub != "Осталось 1 ч 25 мин" || w.Sticker != "017" || w.Accent != 0x9FF0C4 || w.Sound {
 		t.Fatalf("плашка %+v", w)
 	}
-	if lc := LobbyOf(w); lc.Shape != LobbyShort || lc.Close != ButtonNone {
+	if lc := LobbyOf(w); lc.Shape != LobbyShort || lc.Close != ButtonWarningClose {
 		t.Fatalf("содержимое окна %+v", lc)
 	}
 	m.OnDecision(at(2*time.Second), runningDecision(5040), false, nil)
 	if w := m.View(at(2 * time.Second)).Warning; w == nil || w.Sub != "Осталось 1 ч 24 мин" {
 		t.Fatalf("строка не идёт со статусом службы: %+v", w)
+	}
+	m.Press(at(3*time.Second), ButtonWarningClose, "")
+	if w := m.View(at(3 * time.Second)).Warning; w != nil {
+		t.Fatalf("крестик не закрыл «Добавлено»: %+v", w)
 	}
 }
 
