@@ -218,7 +218,7 @@ fun RulesScreen(vm: AppViewModel, childId: Long) {
 /** Почему «Сохранить» недоступна (ТЗ 8.0 п. 5). */
 @Composable
 private fun saveBlockedText(vm: AppViewModel, st: RulesModel.State?): String = when {
-    !vm.pcOnline -> stringResource(R.string.rules_save_offline)
+    !vm.pcOnline && !vm.canHold -> stringResource(R.string.rules_save_offline)
     st?.changed == true -> stringResource(R.string.err_rules_changed)
     st != null && RulesModel.errors(st).isNotEmpty() -> stringResource(R.string.rules_save_fix)
     else -> stringResource(R.string.rules_loading)

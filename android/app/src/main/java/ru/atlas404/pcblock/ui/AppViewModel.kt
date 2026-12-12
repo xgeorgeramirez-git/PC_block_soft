@@ -15,6 +15,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.withContext
 import ru.atlas404.pcblock.crypto.PhoneKey
+import ru.atlas404.pcblock.net.CancelResult
 import ru.atlas404.pcblock.net.RelayClient
 import ru.atlas404.pcblock.net.RelayException
 import ru.atlas404.pcblock.net.SendResult
@@ -30,13 +31,21 @@ import ru.atlas404.pcblock.proto.ProtoException
 import ru.atlas404.pcblock.proto.RecentStickers
 import ru.atlas404.pcblock.proto.RulesModel
 import ru.atlas404.pcblock.proto.SoundNames
+import ru.atlas404.pcblock.store.ActPhase
 import ru.atlas404.pcblock.store.Prefs
+import ru.atlas404.pcblock.store.SavedAction
 import ru.atlas404.pcblock.store.SavedNote
 import ru.atlas404.pcblock.R
 import java.security.SecureRandom
 import java.time.ZoneId
 
 enum class Screen { CONNECT, COMPARE, MAIN }
+
+/** Сборка data команды: компьютер, seq, ts и срок с id ждущего действия (null — без ожидания). */
+internal typealias Build = (Proto.Peer, Long, Long, Proto.Hold?) -> ByteArray
+
+/** Действия «Промокодов»: после их итога список запрашивается заново (5ж). */
+private val PROMO_ACT_OPS = setOf(Proto.OP_PROMO_CREATE, Proto.OP_PROMO_GEN, Proto.OP_PROMO_DELETE)
 
 /** Итог команды для карточки ребёнка: текст компьютера («Добавлено 15 минут») или ошибка. */
 data class CmdNote(val childId: Long, val ok: Boolean, val message: String, val problem: Problem?)
@@ -208,8 +217,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Загрузка rulesGet открытого экрана: ждёт ли экран её (RulesModel.tick). */
     private var rulesLoader = RulesModel.Loader()
 
-    /** Править можно: компьютер на связи, свежие правила загружены, команда не идёт. */
-    val rulesEditable: Boolean get() = pcOnline && rulesFresh && !rulesBusy && rules?.base != null
+    /**
+     * Править можно, когда команда не идёт и правила есть: компьютер на связи и свежие правила загружены —
+     * или сохранение может подождать компьютер (FR-48, FR-49): тогда правятся последние полученные, а
+     * изменённые за это время на компьютере не перезапишутся (версии, «Не выполнено: правила изменились»).
+     */
+    val rulesEditable: Boolean get() = !rulesBusy && rules?.base != null && ((pcOnline && rulesFresh) || canHold)
+
+    // ---------- действия ждут компьютер (FR-49, протокол 5ж) ----------
+    /** Что умеет сервер связи (phone/status, раздел 3): "holdCmd" — держит действия. */
+    var features by mutableStateOf<Set<String>>(emptySet())
+        private set
+
+    /** Ждущие действия с отметками (store/ActionBook); видимость по времени считает экран. */
+    var acts by mutableStateOf<List<SavedAction>>(prefs.acts.all())
+        private set
+
+    /** Идёт отмена этого действия (id); отмена seq не тратит и другие команды не держит. */
+    var cancelBusy by mutableStateOf<String?>(null)
+        private set
+
+    /** Отмена не дошла до сервера: текст под списком ждущих. */
+    var actProblem by mutableStateOf<Problem?>(null)
+        private set
+
+    /** Действия могут ждать выключенный компьютер: умеют и сервер (holdCmd), и компьютер (held:1). */
+    val canHold: Boolean get() = Proto.canHold(features, report)
+
+    /** Действие можно отправить: компьютер на связи или оно подождёт его до конца дня (FR-49). */
+    val canAct: Boolean get() = pcOnline || canHold
 
     /** Компьютер на связи, выключен или спит: последний отчёт с power главнее связи (раздел 6, D-119). */
     val pcState: Format.PcState get() = Format.pcState(link, report)
@@ -371,6 +407,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             r.onSuccess { st ->
                 link = Format.link(st.serverNowMs, st.pcLastSeenMs)
                 lastSeenMs = st.pcLastSeenMs
+                features = st.features
                 mainError = null
                 needRepair = false
                 st.report?.let { s ->
@@ -379,6 +416,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         report = rep
                         prefs.saveReport(rep.ts, Proto.signedToJson(s).toString())
                         applyNoteStates(rep)
+                        applyActs(rep.acts)
                     } catch (e: ProtoException) {
                         // Отчёт без подписи компьютера, чужой или старее показанного не показываем.
                     }
@@ -432,43 +470,59 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (!isBusy && peer != null) note = CmdNote(childId, false, "", Problem.RANGE)
             return
         }
-        runCommand(childId, "") { pr, seq, ts -> Proto.commandData(pr.pcId, pr.phoneId, seq, ts, childId, delta) }
+        val label = if (delta > 0) str(R.string.act_label_plus, delta) else str(R.string.act_label_minus, -delta)
+        runCommand(childId, "", label) { pr, seq, ts, h -> Proto.commandData(pr.pcId, pr.phoneId, seq, ts, childId, delta, h) }
     }
 
     /** «Снять запрет на сегодня» (протокол, раздел 5б): та же нумерация seq, подпись и проверка ответа. */
     fun clearForbidden(childId: Long) {
-        runCommand(childId, Proto.OP_NO_FORBIDDEN) { pr, seq, ts -> Proto.noForbiddenData(pr.pcId, pr.phoneId, seq, ts, childId) }
+        runCommand(childId, Proto.OP_NO_FORBIDDEN, str(R.string.act_label_no_forbidden)) { pr, seq, ts, h ->
+            Proto.noForbiddenData(pr.pcId, pr.phoneId, seq, ts, childId, h)
+        }
     }
 
     /** «Закончить перерыв» (раздел 5б, D-123): ответ «Перерыв закончен» / «Перерыва сейчас нет». */
     fun endBreak(childId: Long) {
-        runCommand(childId, Proto.OP_END_BREAK) { pr, seq, ts -> Proto.endBreakData(pr.pcId, pr.phoneId, seq, ts, childId) }
+        runCommand(childId, Proto.OP_END_BREAK, str(R.string.act_label_end_break)) { pr, seq, ts, h ->
+            Proto.endBreakData(pr.pcId, pr.phoneId, seq, ts, childId, h)
+        }
     }
 
     /** «Положить N минут» в копилку (раздел 5в): неверное поле (не 1…600) не отправляется. */
     fun bankAdd(childId: Long, raw: String) {
         val m = BankRules.minutes(raw) ?: return
-        if (!pcOnline) return
-        runCommand(childId, Proto.OP_BANK_ADD) { pr, seq, ts -> Proto.bankAddData(pr.pcId, pr.phoneId, seq, ts, childId, m) }
+        if (!canAct) return
+        runCommand(childId, Proto.OP_BANK_ADD, str(R.string.act_label_bank_add, m)) { pr, seq, ts, h ->
+            Proto.bankAddData(pr.pcId, pr.phoneId, seq, ts, childId, m, h)
+        }
     }
 
     /** «Обнулить копилку» после подтверждения (раздел 5в). */
     fun bankClear(childId: Long) {
-        if (!pcOnline) return
-        runCommand(childId, Proto.OP_BANK_CLEAR) { pr, seq, ts -> Proto.bankClearData(pr.pcId, pr.phoneId, seq, ts, childId) }
+        if (!canAct) return
+        runCommand(childId, Proto.OP_BANK_CLEAR, str(R.string.act_label_bank_clear)) { pr, seq, ts, h ->
+            Proto.bankClearData(pr.pcId, pr.phoneId, seq, ts, childId, h)
+        }
     }
 
-    private fun runCommand(childId: Long, op: String, build: (Proto.Peer, Long, Long) -> ByteArray) {
+    private fun runCommand(childId: Long, op: String, label: String, build: Build) {
         if (isBusy || peer == null) return
         busyChild = childId
         note = null
+        val hold = canHold
         viewModelScope.launch {
-            val out = withContext(Dispatchers.IO) { sendCommand(op, build) }
+            val out = withContext(Dispatchers.IO) { sendCommand(op, label, childId, "", hold, build) }
             busyChild = null
             // В отчёте из ответа today нет: статистика остаётся из последнего отдельного отчёта.
-            out.reply?.report?.let { report = Proto.keepToday(it, report) }
+            out.reply?.report?.let(::takeReport)
             if (out.repair) needRepair = true
-            note = CmdNote(childId, out.problem == null, out.reply?.message.orEmpty(), out.problem)
+            note = if (out.queued != null) {
+                // Сервер держит действие до конца дня (FR-49): не ошибка, строка в списке «Ждёт компьютера».
+                acts = prefs.acts.all()
+                CmdNote(childId, true, str(R.string.act_queued), null)
+            } else {
+                CmdNote(childId, out.problem == null, out.reply?.message.orEmpty(), out.problem)
+            }
             refresh()
         }
     }
@@ -481,7 +535,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * когда компьютер вернулся на связь (RulesModel.tick).
      */
     fun rulesTick() {
-        if (rules == null) return
+        val st = rules ?: return
+        // Правки без связи ещё не сохранены: свежие правила с компьютера их не затирают (FR-49).
+        if (RulesModel.dirty(st)) return
         val (next, send) = RulesModel.tick(rulesLoader, rulesFresh, pcOnline, isBusy)
         rulesLoader = next
         if (send) loadRules()
@@ -491,7 +547,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun loadRules() {
         val st = rules ?: return
         if (!pcOnline) return
-        runRules(Proto.OP_RULES_GET, null) { pr, seq, ts -> Proto.rulesGetData(pr.pcId, pr.phoneId, seq, ts, st.child) }
+        runRules(Proto.OP_RULES_GET, onOk = null) { pr, seq, ts, _ -> Proto.rulesGetData(pr.pcId, pr.phoneId, seq, ts, st.child) }
     }
 
     /** Правка черновика (поля, «Без лимита», «Как в понедельник», промежутки, «Отменить изменения»). */
@@ -516,22 +572,38 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val st = rules ?: return
         if (!rulesEditable) return
         val req = RulesModel.request(st) ?: return
-        runRules(Proto.OP_RULES_SET, onSaved) { pr, seq, ts ->
-            Proto.rulesSetData(pr.pcId, pr.phoneId, seq, ts, st.child, limits = req.limits, forbid = req.forbid)
+        val label = str(
+            when {
+                req.limits != null && req.forbid != null -> R.string.act_label_rules
+                req.limits != null -> R.string.act_label_limits
+                else -> R.string.act_label_forbid
+            },
+        )
+        runRules(Proto.OP_RULES_SET, label, onSaved) { pr, seq, ts, h ->
+            Proto.rulesSetData(pr.pcId, pr.phoneId, seq, ts, st.child, limits = req.limits, forbid = req.forbid, hold = h)
         }
     }
 
-    private fun runRules(op: String, onOk: (() -> Unit)?, build: (Proto.Peer, Long, Long) -> ByteArray) {
+    private fun runRules(op: String, label: String = "", onOk: (() -> Unit)?, build: Build) {
         val child = rules?.child ?: return
         if (isBusy || peer == null) return
         rulesBusy = true
         rulesNote = null
+        val hold = canHold
         viewModelScope.launch {
-            val out = withContext(Dispatchers.IO) { sendCommand(op, build) }
+            val out = withContext(Dispatchers.IO) { sendCommand(op, label, child, "", hold, build) }
             rulesBusy = false
             if (out.repair) needRepair = true
+            if (out.queued != null) {
+                // Сохранение ждёт компьютер: черновик становится «отправленным», уход с экрана не спрашивает.
+                acts = prefs.acts.all()
+                rules?.takeIf { it.child == child }?.let { rules = RulesModel.queued(it) }
+                rulesNote = RulesNote(true, str(R.string.rules_save_queued), null)
+                onOk?.invoke()
+                return@launch
+            }
             val reply = out.reply
-            reply?.report?.let { report = Proto.keepToday(it, report) }
+            reply?.report?.let(::takeReport)
             // Правила ответа (ok и changed) — последние известные: хранятся для показа без связи.
             reply?.rules?.takeIf { it.child == child }?.let { prefs.rules.save(it, if (reply.ts > 0) reply.ts else System.currentTimeMillis()) }
             val cur = rules
@@ -552,7 +624,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun loadPromos() {
         if (!pcOnline || promoBusy != null || !Proto.newPcTabs(report)) return
-        runPromo(PromoAct.LIST, Proto.OP_PROMO_LIST) { pr, seq, ts -> Proto.promoListData(pr.pcId, pr.phoneId, seq, ts) }
+        runPromo(PromoAct.LIST, Proto.OP_PROMO_LIST, "") { pr, seq, ts, _ -> Proto.promoListData(pr.pcId, pr.phoneId, seq, ts) }
     }
 
     /** «Создать код»: поля проверены теми же правилами, что окно (R26); неверное не отправляется. */
@@ -560,7 +632,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val c = PromoRules.checkCode(code).first ?: return
         if (PromoRules.checkMinutes(min) != null) return
         val m = PromoRules.number(min) ?: return
-        runPromo(PromoAct.CREATE, Proto.OP_PROMO_CREATE) { pr, seq, ts -> Proto.promoCreateData(pr.pcId, pr.phoneId, seq, ts, c, m) }
+        runPromo(PromoAct.CREATE, Proto.OP_PROMO_CREATE, str(R.string.act_label_promo_create, c)) { pr, seq, ts, h ->
+            Proto.promoCreateData(pr.pcId, pr.phoneId, seq, ts, c, m, h)
+        }
     }
 
     /** «Придумать коды»: сколько 1…50, длина 4…12, состав digits/letters/mixed, минуты 1…600. */
@@ -570,13 +644,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val n = PromoRules.number(count) ?: return
         val l = PromoRules.number(len) ?: return
         val m = PromoRules.number(min) ?: return
-        runPromo(PromoAct.GEN, Proto.OP_PROMO_GEN) { pr, seq, ts -> Proto.promoGenData(pr.pcId, pr.phoneId, seq, ts, n, l, charset, m) }
+        runPromo(PromoAct.GEN, Proto.OP_PROMO_GEN, str(R.string.act_label_promo_gen, n)) { pr, seq, ts, h ->
+            Proto.promoGenData(pr.pcId, pr.phoneId, seq, ts, n, l, charset, m, h)
+        }
     }
 
     /** Удалить действующий код (после подтверждения «Удалить код SUMMER?»). */
     fun deletePromo(code: String) {
         if (code.isEmpty() || code.length > Proto.MAX_DELETE_CODE) return
-        runPromo(PromoAct.DELETE, Proto.OP_PROMO_DELETE) { pr, seq, ts -> Proto.promoDeleteData(pr.pcId, pr.phoneId, seq, ts, code) }
+        runPromo(PromoAct.DELETE, Proto.OP_PROMO_DELETE, str(R.string.act_label_promo_delete, code)) { pr, seq, ts, h ->
+            Proto.promoDeleteData(pr.pcId, pr.phoneId, seq, ts, code, h)
+        }
     }
 
     /** Новая форма (лист «Создать код» или «Придумать коды»): прежний итог и прежние коды не показываются. */
@@ -586,15 +664,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         genCodes = emptyList()
     }
 
-    private fun runPromo(act: PromoAct, op: String, build: (Proto.Peer, Long, Long) -> ByteArray) {
-        if (isBusy || peer == null || !pcOnline) return
+    private fun runPromo(act: PromoAct, op: String, label: String, build: Build) {
+        // Чтение списка не ждёт компьютер (5ж); создать, придумать, удалить — ждут, если умеют сервер и компьютер.
+        if (isBusy || peer == null || !(pcOnline || (act != PromoAct.LIST && canHold))) return
         promoBusy = act
         promoNote = null
         if (act == PromoAct.GEN) genCodes = emptyList()
+        val hold = canHold
         viewModelScope.launch {
-            val out = withContext(Dispatchers.IO) { sendCommand(op, build) }
+            val out = withContext(Dispatchers.IO) { sendCommand(op, label, 0, "", hold, build) }
             promoBusy = null
             if (out.repair) needRepair = true
+            if (out.queued != null) {
+                acts = prefs.acts.all()
+                promoNote = PromoNote(act, true, str(R.string.act_queued), null)
+                return@launch
+            }
             // Список пришёл (ok:true, promo_exists, not_found) — показываем его; нет — остаётся прежний кэш.
             out.reply?.promos?.let {
                 promos = it
@@ -609,36 +694,75 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** «Игра», «Учёба», «Прочее», «Запретить»: решение для всех детей (R12). */
     fun decide(key: String, cat: String) {
-        if (key.isEmpty() || cat !in Proto.CATS || isBusy || peer == null || !pcOnline) return
+        if (key.isEmpty() || cat !in Proto.CATS || isBusy || peer == null || !canAct) return
         decideBusy = key
         decideNote = null
+        val name = report?.pending?.firstOrNull { it.id == key }?.name.orEmpty()
+        val catText = str(
+            when (cat) {
+                Proto.CAT_GAMES -> R.string.act_cat_games
+                Proto.CAT_STUDY -> R.string.act_cat_study
+                Proto.CAT_OTHER -> R.string.act_cat_other
+                else -> R.string.act_cat_blocked
+            },
+        )
+        val label = str(R.string.act_label_decide, name, catText)
+        val hold = canHold
         viewModelScope.launch {
             val out = withContext(Dispatchers.IO) {
-                sendCommand(Proto.OP_DECIDE) { pr, seq, ts -> Proto.decideData(pr.pcId, pr.phoneId, seq, ts, key, cat) }
+                sendCommand(Proto.OP_DECIDE, label, 0, key, hold) { pr, seq, ts, h -> Proto.decideData(pr.pcId, pr.phoneId, seq, ts, key, cat, h) }
             }
             decideBusy = null
-            out.reply?.report?.let { report = Proto.keepToday(it, report) }
+            out.reply?.report?.let(::takeReport)
             if (out.repair) needRepair = true
-            decideNote = DecideNote(key, out.problem == null, out.reply?.message.orEmpty(), out.problem, System.nanoTime())
+            if (out.queued != null) acts = prefs.acts.all()
+            val msg = if (out.queued != null) str(R.string.act_queued) else out.reply?.message.orEmpty()
+            decideNote = DecideNote(key, out.problem == null, msg, out.problem, System.nanoTime())
             refresh() // «Решение уже принято» — список обновляется отчётом
         }
     }
 
-    private class CmdOutcome(val reply: Proto.CmdReply? = null, val problem: Problem? = null, val repair: Boolean = false)
+    /**
+     * queued — сервер связи держит действие до конца дня (FR-49): компьютер не ответил за 10 с, строка уже в
+     * списке ждущих; reply и problem тогда нет.
+     */
+    private class CmdOutcome(
+        val reply: Proto.CmdReply? = null,
+        val problem: Problem? = null,
+        val repair: Boolean = false,
+        val queued: SavedAction? = null,
+    )
 
     /**
      * Отправка в фоновом потоке; состояние экрана меняет вызывающий в главном. op — какую команду шлём:
      * от него зависит текст отказа (Problem.fromCmd). Номер seq записан до отправки и не возвращается.
+     * canHold (снят в главном потоке) и действие из раздела 5ж — команда уходит ждущей: exp — полночь телефона,
+     * id — новый; label, child и progKey — для строки списка ждущих (подпись, ребёнок, ключ программы).
      */
-    private fun sendCommand(op: String, build: (Proto.Peer, Long, Long) -> ByteArray): CmdOutcome {
+    private fun sendCommand(op: String, label: String, child: Long, progKey: String, canHold: Boolean, build: Build): CmdOutcome {
         fun fail(p: Problem, repair: Boolean = false) = CmdOutcome(problem = p, repair = repair)
         val pr = peer ?: return fail(Problem.NOT_PAIRED)
         val key = PhoneKey.load() ?: return fail(Problem.NOT_PAIRED, repair = true)
         return try {
             val seq = prefs.nextSeq()
-            val data = build(pr, seq, System.currentTimeMillis())
+            val now = System.currentTimeMillis()
+            val hold = if (canHold && Proto.heldOp(op)) Proto.newHold(now, ZoneId.systemDefault(), rnd) else null
+            val data = build(pr, seq, now, hold)
             val signed = Crypto.seal(key, data)
-            val m = RelayClient(prefs.url).send(prefs.phoneToken, Proto.KIND_CMD, Proto.signedToJson(signed))
+            val client = RelayClient(prefs.url)
+            val body = Proto.signedToJson(signed)
+            val m = if (hold == null) {
+                client.send(prefs.phoneToken, Proto.KIND_CMD, body)
+            } else {
+                when (val res = client.sendHeld(prefs.phoneToken, Proto.KIND_CMD, body, hold.exp)) {
+                    is SendResult.Queued -> {
+                        val a = SavedAction(hold.id, res.holdId, child, op.ifEmpty { Proto.OP_EXTRA }, label, now, hold.exp, progKey)
+                        prefs.acts.add(a)
+                        return CmdOutcome(queued = a)
+                    }
+                    is SendResult.Reply -> res.msg
+                }
+            }
             if (m.kind != Proto.KIND_CMDR) throw ProtoException("ожидался cmdr")
             val reply = Proto.openCmdReply(pr, Proto.signedFromJson(m.body), data, prefs.lastReportTs)
             reply.report?.let { prefs.saveReportTs(it.ts) }
@@ -657,6 +781,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             fail(Problem.KEY)
         }
     }
+
+    // ---------- ждущие действия (FR-49, протокол 5ж) ----------
+
+    /** Отчёт из ответа на команду: today остаётся из отдельного отчёта, итоги ждущих действий — в список. */
+    private fun takeReport(r: Proto.Report) {
+        report = Proto.keepToday(r, report)
+        applyActs(r.acts)
+    }
+
+    /**
+     * Итоги действий из проверенного отчёта. Коды и правила в acts не едут (5ж): после итога promo* телефон
+     * сам запрашивает список, после итога rulesSet открытого экрана правил без правок — правила.
+     */
+    private fun applyActs(list: List<Proto.ActStatus>) {
+        val now = System.currentTimeMillis()
+        val fresh = prefs.acts.apply(list, now)
+        prefs.acts.prune(now, ZoneId.systemDefault())
+        acts = prefs.acts.all()
+        if (fresh.isEmpty()) return
+        if (fresh.any { it.op in PROMO_ACT_OPS }) viewModelScope.launch { loadPromos() }
+        val st = rules
+        if (st != null && fresh.any { it.op == Proto.OP_RULES_SET && it.child == st.child } && !RulesModel.dirty(st)) {
+            rulesFresh = false
+            viewModelScope.launch { loadRules() }
+        }
+    }
+
+    /** «Отменить» у ждущего: сервер убирает его, если компьютер ещё не забрал (phone/cancel). */
+    fun cancelAct(id: String) {
+        val a = acts.firstOrNull { it.id == id } ?: return
+        if (a.holdId.isEmpty() || a.phase != ActPhase.WAITING || cancelBusy != null || peer == null) return
+        cancelBusy = id
+        actProblem = null
+        val token = prefs.phoneToken
+        val url = prefs.url
+        viewModelScope.launch {
+            val r = withContext(Dispatchers.IO) { runCatching { RelayClient(url).cancel(token, a.holdId) } }
+            cancelBusy = null
+            r.onSuccess { res ->
+                prefs.acts.cancelAnswer(id, res == CancelResult.CANCELED, System.currentTimeMillis())
+                acts = prefs.acts.all()
+            }.onFailure { e ->
+                val code = (e as? RelayException)?.code ?: RelayClient.BAD_RESPONSE
+                actProblem = Problem.fromRelay(code)
+                if (code == RelayClient.UNAUTHORIZED) needRepair = true
+            }
+        }
+    }
+
+    /** «Убрать» у не выполненного. */
+    fun closeAct(id: String) {
+        prefs.acts.close(id)
+        acts = prefs.acts.all()
+    }
+
+    private fun str(id: Int, vararg args: Any): String = getApplication<Application>().getString(id, *args)
 
     // ---------- сообщение ребёнку (протокол, раздел 5а) ----------
 
@@ -814,6 +994,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         noteError = null
         noteRetry.answered() // новая привязка — неотвеченное прежнее не повторяется
         fastUntilMs = 0
+        features = emptySet()
         url = prefs.url
         resetScreens()
     }
@@ -836,6 +1017,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         rulesFresh = false
         rulesLoader = RulesModel.Loader()
         recentStickers = prefs.recentStickers
+        acts = prefs.acts.all()
+        cancelBusy = null
+        actProblem = null
     }
 
     private fun loadPeer(): Proto.Peer? = try {

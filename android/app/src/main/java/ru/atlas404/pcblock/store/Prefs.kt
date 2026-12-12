@@ -41,6 +41,9 @@ class Prefs(context: Context) {
     /** Последние правила детей с компьютера (FR-48): без связи — только для чтения. */
     val rules = RulesBook(kv)
 
+    /** Действия, ждущие компьютер (FR-49): «Ждёт: компьютер не в сети», «Отменить», итоги из отчёта. */
+    val acts = ActionBook(kv)
+
     companion object {
         const val DEFAULT_URL = "https://pcblock.atlas404.ru"
         private const val URL = "url"
@@ -84,6 +87,7 @@ class Prefs(context: Context) {
             .remove(PromoCache.KEY)
             .remove(StickerRecents.KEY)
             .remove(RulesBook.KEY)
+            .remove(ActionBook.KEY)
             .commit()
     }
 
@@ -117,6 +121,7 @@ class Prefs(context: Context) {
             .remove(PromoCache.KEY)
             .remove(StickerRecents.KEY)
             .remove(RulesBook.KEY)
+            .remove(ActionBook.KEY)
             .commit()
     }
 }

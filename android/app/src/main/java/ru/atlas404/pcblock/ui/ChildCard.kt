@@ -40,8 +40,10 @@ import ru.atlas404.pcblock.R
 import ru.atlas404.pcblock.proto.Category
 import ru.atlas404.pcblock.proto.Format
 import ru.atlas404.pcblock.proto.PendingView
+import ru.atlas404.pcblock.proto.Problem
 import ru.atlas404.pcblock.proto.Proto
 import ru.atlas404.pcblock.proto.Remain
+import ru.atlas404.pcblock.store.SavedAction
 
 /** Действия карточки ребёнка: всё, что открывает экраны или шлёт команды. */
 class CardActions(
@@ -54,6 +56,8 @@ class CardActions(
     val onClearForbidden: () -> Unit,
     val onEndBreak: () -> Unit,
     val onRules: () -> Unit,
+    val onCancelAct: (String) -> Unit = {},
+    val onCloseAct: (String) -> Unit = {},
 )
 
 /** «За компьютером с 18:20» / «Не за компьютером с 17:05»; статистики нет — «Данные на HH:MM». */
@@ -89,7 +93,12 @@ fun ChildCard(
     note: CmdNote?,
     lastSeenMs: Long,
     actions: CardActions,
+    acts: List<SavedAction> = emptyList(),
+    cancelBusy: String? = null,
+    actProblem: Problem? = null,
 ) {
+    // Ждущие действия этого ребёнка (FR-49): общие (промокоды, решения) — на своих экранах.
+    val actViews = rememberActViews(acts) { it.child == child.id }
     AppCard {
         // ---------- шапка ----------
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -189,6 +198,16 @@ fun ChildCard(
                 Spacer(Modifier.weight(1f))
             }
         }
+
+        // ---------- ждут компьютер (FR-49, UX-сценарий 1) ----------
+        HeldActsList(
+            views = actViews,
+            cancelBusy = cancelBusy,
+            problem = actProblem,
+            lastSeenMs = lastSeenMs,
+            onCancel = actions.onCancelAct,
+            onClose = actions.onCloseAct,
+        )
 
         // ---------- ждут решения (FR-47) ----------
         val pendingLine = PendingView.lineFor(

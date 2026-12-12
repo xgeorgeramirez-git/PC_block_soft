@@ -56,4 +56,16 @@ class ProblemTest {
             assertEquals(Problem.NOT_PAIRED, Problem.fromCmd("bad_sig", op))
         }
     }
+
+    /**
+     * Протокол 1.7 (раздел 5ж): ответ на ждущее действие с прежним id — «unknown» (компьютер выключился
+     * посреди выполнения), «expired» (пришло после срока). Тексты FR-49.
+     */
+    @Test
+    fun heldRejects() {
+        for (op in listOf("", Proto.OP_BANK_ADD, Proto.OP_RULES_SET, Proto.OP_DECIDE)) {
+            assertEquals("Итог неизвестен, проверьте на компьютере", text("unknown", op))
+            assertEquals("Не выполнено: компьютер не включали", text("expired", op))
+        }
+    }
 }

@@ -222,6 +222,16 @@ object RulesModel {
         return sortForbid(s.forbid) != sortForbid(base.forbid)
     }
 
+    /**
+     * Сохранение ждёт компьютер (FR-48, FR-49): черновик считается отправленным — base = черновик с прежними
+     * версиями (их и сверит компьютер). Ошибки в полях или правил нет — состояние не меняется.
+     */
+    fun queued(s: State): State {
+        val base = s.base ?: return s
+        val limits = wire(s) ?: return s
+        return s.copy(base = base.copy(limits = limits, forbid = sortForbid(s.forbid)), pc = null)
+    }
+
     /** Есть несохранённые изменения: внизу «Сохранить» и «Отменить изменения», при уходе — «Сохранить изменения?». */
     fun dirty(s: State): Boolean = limitsDirty(s) || forbidDirty(s)
 
