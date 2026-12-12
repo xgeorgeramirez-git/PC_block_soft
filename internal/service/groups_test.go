@@ -266,6 +266,32 @@ func TestGroupAdd(t *testing.T) {
 	}
 }
 
+// Ловит (PL-93): список групп не прочитался после записи «Добавить в группу» — родитель видит
+// «Программы добавлены в «»» и «Эти программы уже в «»»; настоящий сбой чтения до записи — текст с
+// пустыми кавычками вместо «попробуйте ещё раз».
+func TestGroupAddNameWhenGroupsUnreadable(t *testing.T) {
+	h := newGroupHarness(t)
+	h.groupCreate("Minecraft", pathMinecraft, pathMcJavaw)
+	h.store.mu.Lock()
+	h.store.failListGr = true
+	h.store.mu.Unlock()
+	var rep ipc.DecideProgramReply
+	h.ok(adminPeer(), h.tok, ipc.CmdGroupAdd, ipc.GroupAddRequest{GroupID: 1, Paths: []string{pathMcHelper}}, &rep)
+	if rep.Message != "Программа добавлена в «Minecraft»" {
+		t.Errorf("добавлена: %q", rep.Message)
+	}
+	h.ok(adminPeer(), h.tok, ipc.CmdGroupAdd, ipc.GroupAddRequest{GroupID: 1, Paths: []string{pathMcHelper}}, &rep)
+	if rep.Message != "Эти программы уже в «Minecraft»" {
+		t.Errorf("уже в группе: %q", rep.Message)
+	}
+	h.store.mu.Lock()
+	h.store.failPrograms = true
+	h.store.mu.Unlock()
+	if r := h.fail(adminPeer(), h.tok, ipc.CmdGroupAdd, ipc.GroupAddRequest{GroupID: 1, Paths: []string{pathBrave}}); r.Error != textRetry {
+		t.Errorf("список программ не прочитан: %q, ждали %q", r.Error, textRetry)
+	}
+}
+
 // Ловит (R-5): решение по ждущему участнику группы (файл подменили, RM3-12) выводит его из
 // группы или меняет категорию только ему; «Отменить» не возвращает остальных участников.
 func TestDecidePendingMemberKeepsGroup(t *testing.T) {

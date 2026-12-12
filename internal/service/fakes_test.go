@@ -61,6 +61,7 @@ type fakeStore struct {
 	groups      map[int64]ProgramGroup     // группы программ (FR-50)
 	nextGroup   int64                      // следующий номер группы
 	failGroups  bool                       // методы групп отвечают ошибкой хранилища (FR-50)
+	failListGr  bool                       // только ListGroups отвечает ошибкой (сбой чтения после записи)
 	nextProg    int64                      // следующий номер программы
 	pending     map[string]*PendingProgram // «Ждут решения» по пути (M3)
 	usage       map[string]int             // учёт: "id|день|категория|вид|предмет" → секунды (M3)
@@ -593,7 +594,7 @@ func (f *fakeStore) DeleteGroup(groupID int64) error {
 func (f *fakeStore) ListGroups() ([]ProgramGroup, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.failGroups {
+	if f.failGroups || f.failListGr {
 		return nil, errFake
 	}
 	out := []ProgramGroup{}

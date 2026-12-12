@@ -158,18 +158,20 @@ func (v groupView) memberCheck(raw, path string, into int64) (fail string, skip 
 }
 
 // groupPaths проверяет отмеченные пути для «Объединить» и «Добавить в группу»: ключи программ без
-// повторов или текст отказа.
-func (s *Service) groupPaths(raw []string, into int64) ([]string, string) {
+// повторов или текст отказа; intoName — название группы into из того же прочитанного вида (для
+// сообщения после записи: второе чтение может не удаться, PL-93).
+func (s *Service) groupPaths(raw []string, into int64) (paths []string, intoName, fail string) {
 	if len(raw) > maxProgramsPerChange {
-		return nil, textTooManyPrograms
+		return nil, "", textTooManyPrograms
 	}
 	v, ok := s.loadGroupView()
 	if !ok {
-		return nil, textRetry
+		return nil, "", textRetry
 	}
 	if into != 0 {
-		if _, exists := v.names[into]; !exists {
-			return nil, textGroupGone
+		var exists bool
+		if intoName, exists = v.names[into]; !exists {
+			return nil, "", textGroupGone
 		}
 	}
 	out := make([]string, 0, len(raw))
@@ -179,22 +181,22 @@ func (s *Service) groupPaths(raw []string, into int64) ([]string, string) {
 		if _, isGroup := ipc.GroupOfPath(r); !isGroup {
 			path = s.programKey(r)
 			if path == "" {
-				return nil, textNoProgram
+				return nil, "", textNoProgram
 			}
 		}
 		if seen[path] {
 			continue
 		}
 		seen[path] = true
-		fail, skip := v.memberCheck(r, path, into)
-		if fail != "" {
-			return nil, fail
+		bad, skip := v.memberCheck(r, path, into)
+		if bad != "" {
+			return nil, "", bad
 		}
 		if !skip {
 			out = append(out, path)
 		}
 	}
-	return out, ""
+	return out, intoName, ""
 }
 
 // groupStoreFail — ответ на сбой групповой записи: группы уже нет, программа перестала годиться
@@ -232,7 +234,7 @@ func (s *Service) hGroupCreate(c *callCtx) ipc.Reply {
 	if fail != "" {
 		return ipc.FailField(fail, ipc.FieldName)
 	}
-	paths, fail := s.groupPaths(req.Paths, 0)
+	paths, _, fail := s.groupPaths(req.Paths, 0)
 	if fail != "" {
 		return ipc.Fail(fail)
 	}
@@ -258,7 +260,7 @@ func (s *Service) hGroupAdd(c *callCtx) ipc.Reply {
 	if req.GroupID <= 0 {
 		return ipc.Fail(textGroupGone)
 	}
-	paths, fail := s.groupPaths(req.Paths, req.GroupID)
+	paths, name, fail := s.groupPaths(req.Paths, req.GroupID)
 	if fail != "" {
 		return ipc.Fail(fail)
 	}
@@ -266,7 +268,6 @@ func (s *Service) hGroupAdd(c *callCtx) ipc.Reply {
 	if err != nil {
 		return s.groupStoreFail("добавление в группу", err)
 	}
-	name := s.groupNameOf(req.GroupID)
 	if len(prev) == 0 {
 		return s.groupReply(c, fmt.Sprintf(textGroupAlready, name), nil)
 	}
@@ -284,8 +285,8 @@ func (s *Service) hGroupAdd(c *callCtx) ipc.Reply {
 	return s.groupReply(c, msg, &progUndoRec{programs: prev})
 }
 
-// groupNameOf — название группы по номеру из списка программ (после записи); не прочиталось —
-// пусто.
+// groupNameOf — название группы по номеру из списка групп; не прочиталось — пусто. Только для
+// сравнения (renameGroup), не для текста родителю: пустое название дало бы «в «»» (PL-93).
 func (s *Service) groupNameOf(id int64) string {
 	list, err := s.cfg.Store.ListGroups()
 	if err != nil {
