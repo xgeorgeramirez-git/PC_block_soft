@@ -531,7 +531,7 @@ func examples() map[string]example {
 			Status:   lockedStatus(),
 			Warnings: []GuardWarning{NewGuardWarning(1), NewGuardRestWarning(300, core.RestPlateText(5, 15))},
 			Commands: []GuardCommand{
-				{Kind: GuardCmdNotice, Text: "Добавлено 30 минут"},
+				{Kind: GuardCmdNotice, Notice: NoticeAdded, Text: "Добавлено 30 минут"},
 				{Kind: GuardCmdHideLock},
 				{Kind: GuardCmdTest, Test: &TestGuardAction{Action: TestType, Target: "password", Text: "секрет-123"}},
 			},
