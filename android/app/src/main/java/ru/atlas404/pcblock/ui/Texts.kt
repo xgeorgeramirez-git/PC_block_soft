@@ -9,6 +9,7 @@ import ru.atlas404.pcblock.proto.ActMark
 import ru.atlas404.pcblock.proto.ActReason
 import ru.atlas404.pcblock.proto.Format
 import ru.atlas404.pcblock.proto.NoteMark
+import ru.atlas404.pcblock.proto.Presence
 import ru.atlas404.pcblock.proto.Problem
 import ru.atlas404.pcblock.store.ActView
 import java.time.ZoneId
@@ -87,6 +88,15 @@ fun pcStateText(state: Format.PcState): String = when (state) {
         if (state.sinceMs > 0) stringResource(R.string.pc_offline_since, clockText(state.sinceMs)) else stringResource(R.string.pc_offline)
     is Format.PcState.Off -> stringResource(R.string.pc_power_off, clockText(state.atMs))
     is Format.PcState.Sleep -> stringResource(R.string.pc_power_sleep, clockText(state.atMs))
+}
+
+/** «За компьютером с 18:20» / «Не за компьютером с 21:05» / «Не за компьютером» / «Данные на 19:42» (Presence.of). */
+@Composable
+fun presenceText(p: Presence): String = when (p) {
+    is Presence.AtSince -> stringResource(R.string.stats_at_pc_since, clockText(p.ms))
+    is Presence.AwaySince -> stringResource(R.string.stats_away_since, clockText(p.ms))
+    Presence.Away -> stringResource(R.string.stats_away)
+    is Presence.DataAt -> stringResource(R.string.data_at, clockText(p.ms))
 }
 
 /** Отметка сообщения на телефоне. */

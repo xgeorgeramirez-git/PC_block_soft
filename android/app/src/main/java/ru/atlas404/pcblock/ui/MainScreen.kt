@@ -119,7 +119,7 @@ fun MainScreen(vm: AppViewModel) {
                 .consumeWindowInsets(pad),
         ) {
             when (val s = vm.sub) {
-                is Sub.Stats -> StatsScreen(child = rep?.children?.firstOrNull { it.id == s.child }, onBack = { vm.closeSub() })
+                is Sub.Stats -> StatsScreen(child = rep?.children?.firstOrNull { it.id == s.child }, report = rep, onBack = { vm.closeSub() })
                 is Sub.Note -> NoteScreen(
                     childId = s.child,
                     name = rep?.children?.firstOrNull { it.id == s.child }?.name.orEmpty(),
