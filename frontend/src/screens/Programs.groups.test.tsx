@@ -268,6 +268,22 @@ describe("Группы: строка группы (8.3.4 п. 7)", () => {
     expect(within(allBlock()).queryByRole("row", { name: "javaw" })).toBeNull();
   });
 
+  // Ловит (доступность, T6): у свёрнутой группы aria-controls ссылается на строки участников, которых
+  // нет в DOM; имя кнопки «2 программы» не называет группу — диктор читает одинаковые кнопки у всех групп.
+  it("кнопка раскрытия называет группу, aria-controls — только у раскрытой", async () => {
+    const user = setup({ programs: withGroup() });
+    await screen.findByRole("region", { name: "Все программы" });
+    const toggle = within(rowOf("Minecraft")).getByRole("button", { name: "Участники «Minecraft»: 2 программы" });
+    expect(toggle.textContent).toBe("2 программы");
+    expect(toggle.hasAttribute("aria-controls")).toBe(false);
+    await user.click(toggle);
+    const ids = (toggle.getAttribute("aria-controls") ?? "").split(" ").filter(Boolean);
+    expect(ids).toHaveLength(2);
+    for (const id of ids) expect(document.getElementById(id)).not.toBeNull();
+    await user.click(toggle);
+    expect(toggle.hasAttribute("aria-controls")).toBe(false);
+  });
+
   it("поиск по участнику находит группу", async () => {
     const user = setup({ programs: withGroup() });
     await screen.findByRole("region", { name: "Все программы" });

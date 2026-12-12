@@ -1264,12 +1264,15 @@ function ProgramRow(props: RowProps) {
         )}
         {props.group ? (
           // Под названием группы мелко число участников — оно же раскрывает их список; рядом «Разъединить».
+          // Имя для диктора называет группу («Участники «Minecraft»: 3 программы»), видимый текст — его
+          // конец; aria-controls — только у раскрытой: строк свёрнутой группы в DOM нет.
           <div className="group-meta">
             <button
               type="button"
               className="group-toggle"
+              aria-label={`Участники «${p.name}»: ${membersText((p.members ?? []).length)}`}
               aria-expanded={props.group.expanded}
-              aria-controls={(p.members ?? []).map((_, k) => memberRowId(p, k)).join(" ") || undefined}
+              aria-controls={(props.group.expanded && (p.members ?? []).map((_, k) => memberRowId(p, k)).join(" ")) || undefined}
               onClick={props.group.onToggle}
             >
               <svg className="group-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
