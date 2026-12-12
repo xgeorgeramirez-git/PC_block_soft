@@ -17,7 +17,7 @@ func lobbyCases() []LobbyContent {
 			Close: ButtonWarningClose, Btns: []ButtonView{}}
 	}
 	return []LobbyContent{
-		{Shape: LobbyShort, Title: "Добавлено 30 минут", Text: "Осталось 1 ч 25 мин", Btns: []ButtonView{}},
+		{Shape: LobbyShort, Title: "Добавлено 30 минут", Text: "Осталось 1 ч 25 мин", Close: ButtonWarningClose, Btns: []ButtonView{}},
 		{Shape: LobbyShort, Title: textNoForbiddenTitle, Text: textNoForbiddenSub, Close: ButtonPlateClose, Btns: []ButtonView{}},
 		{Shape: LobbyShort, Title: textFailedTitle, Text: "Служба не ответила. Попробуй ещё раз через минуту, а если не выйдет, позови родителя",
 			Close: ButtonPlateClose, Btns: []ButtonView{}},
@@ -38,6 +38,44 @@ func rectIn(r, box Rect) bool {
 
 func rectsCross(a, b Rect) bool {
 	return a != (Rect{}) && b != (Rect{}) && a.Left < b.Right && b.Left < a.Right && a.Top < b.Bottom && b.Top < a.Bottom
+}
+
+// widePlaqueMeasure — мерка с буквами шире в k/100 раз, чем fakePlaqueMeasure: те же строки переносятся
+// на 2–3 строки (другой шрифт, крупный масштаб текста Windows).
+func widePlaqueMeasure(dpi, k int) PlaqueMeasure {
+	m := fakePlaqueMeasure(dpi)
+	return func(font, weight int, width int32, s string) (int32, int32) {
+		w, h := m(font, weight, width*100/int32(k), s)
+		return w * int32(k) / 100, h
+	}
+}
+
+// Ловит (возврат T7 №1, макет): переносимый текст (подсказка, строка, заголовок) лёг вплотную к нижней
+// обводке — панель не выросла по числу строк; нижний отступ меньше 16 px у любого вида при любой мерке.
+func TestLobbyBottomGap(t *testing.T) {
+	for _, dpi := range []int{96, 120, 144} {
+		s := func(px int) int32 { return Scaled(px, dpi) }
+		for _, k := range []int{100, 135, 170} {
+			m := widePlaqueMeasure(dpi, k)
+			for i, c := range lobbyCases() {
+				l, _ := FitLobby(dpi, Rect{0, 0, 1366, 768 - s(40)}, c, m)
+				inner := plaqueInset(l.Panel, l.Border)
+				low := l.Sticker.Bottom
+				for _, r := range []Rect{l.Title, l.Text, l.Count, l.Hint, l.TileLabels[0]} {
+					low = max(low, r.Bottom)
+				}
+				for j := 0; j < l.NBtns; j++ {
+					low = max(low, l.Btns[j].Bottom+l.BtnShadow)
+				}
+				if gap := inner.Bottom - low; gap < s(16) {
+					t.Fatalf("dpi %d, мерка %d%%, случай %d (%q): нижний отступ %d px, ждали ≥ %d", dpi, k, i, c.Title, gap, s(16))
+				}
+				if _, h := m(l.HintPx, 600, l.Hint.Right-l.Hint.Left, c.Hint); c.Hint != "" && h != l.Hint.Bottom-l.Hint.Top {
+					t.Fatalf("dpi %d, мерка %d%%: подсказка %d px, место %+v", dpi, k, h, l.Hint)
+				}
+			}
+		}
+	}
 }
 
 // Ловит (8.2.2, макет 0.8.7, PL-86, PL-96): окно не в правом нижнем углу или выходит за рабочую область

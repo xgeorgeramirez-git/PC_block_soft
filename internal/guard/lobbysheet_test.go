@@ -87,7 +87,9 @@ func TestLobbySheet(t *testing.T) {
 		t.Skip("лист плашек пишется, только если задан T7_PLATES_SHEET")
 	}
 	const pad, cols = 28, 2
-	m := fakePlaqueMeasure(96)
+	// Мерка шире тестовой: текст на лист кладёт внешний скрипт другим шрифтом, место под него должно
+	// хватать с запасом (иначе перенос лишней строки лёг бы на обводку только на листе).
+	m := widePlaqueMeasure(96, 125)
 	type item struct {
 		l     PlaqueLayout
 		c     LobbyContent
