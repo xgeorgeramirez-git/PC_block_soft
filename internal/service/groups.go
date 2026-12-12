@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"pcblock/internal/ipc"
@@ -421,4 +422,38 @@ func (s *Service) groupFollows(path, category string, at int64) []Program {
 		}
 	}
 	return out
+}
+
+// joinGroups вставляет новые версии файлов участников групп (R-6, П4, FR-50) под s.mu: строка
+// программы с решением группы (категория группы, источник «родитель», отпечаток и издатель —
+// как решение родителя, decidedProgram). Хранилище одной транзакцией проверяет, что группа есть
+// (её могли разъединить после прохода), не скрыта (RF9-2) и пути нет в списке. Вставлено — журнал
+// «Новая версия «javaw» добавлена в «Minecraft»» и перечитанный список; сбой записи — в журнал
+// работы, повтор следующим проходом.
+func (s *Service) joinGroups(joins []*watchEntry, real time.Time) {
+	seen := map[string]bool{}
+	reload := false
+	for _, e := range joins {
+		if seen[e.key] {
+			continue
+		}
+		seen[e.key] = true
+		meta := fileMeta{publisher: e.pub, fingerprint: e.fp}
+		p := s.decidedProgram(e.key, "", e.pub, programs.CatOther, real.UnixMilli(), meta)
+		joined, group, err := s.cfg.Store.JoinGroup(p, e.joinGroup)
+		if err != nil {
+			s.logRate("groupjoin|"+e.key, "новая версия %s не добавлена в группу: %v", e.key, err)
+			continue
+		}
+		e.joinDone = true
+		if !joined {
+			continue
+		}
+		reload = true
+		s.journal.Write(0, evGroupJoined, map[string]any{"name": p.Name, "path": p.Path, "group": group})
+		s.cfg.Logf("Новая версия %s добавлена в группу «%s»", p.Path, group)
+	}
+	if reload {
+		s.reloadPrograms()
+	}
 }
