@@ -193,7 +193,7 @@ type WarningView struct {
 	Sound bool // в момент показа играет звук заказчика: на всех порогах (D-55)
 	// Buttons — кнопки плашки; не nil. Табло: крестик «Закрыть». Плашка 1 мин: «Взять из копилки»
 	// (если есть баланс и копилка поможет) и «Попросить ещё», крестика нет (D-55). Плашка о
-	// программе: «Попросить сейчас» (только «ждёт разрешения» с CanAsk) и крестик. «Добавлено»: нет.
+	// программе: «Попросить сейчас» (только «ждёт разрешения» с CanAsk) и крестик. «Добавлено»: крестик.
 	Buttons []ButtonView
 	// Плашка «Игрового лобби» про программы и сайты (ТЗ 8.2.4, 8.2.5, D-111): Title — заголовок,
 	// Allowed — родитель разрешил, Sticker — стикер (PlaqueStyleOf; "" — прежняя плашка). Кадры стикера
@@ -1088,8 +1088,9 @@ func (m *Model) Press(now time.Time, b Button, password string) Action {
 		return Action{}
 	}
 	if b == ButtonWarningClose {
-		// Крестик есть только у табло 30/15/5 и «ПОРА ОТДОХНУТЬ»; плашку 1 мин кнопкой не закрыть (FR-9).
-		if p := m.shownPlate(now); p != nil && p == m.warn && (p.kind == plateRest || p.kind == plateThreshold && p.threshold != 1) {
+		// Крестик есть у табло 30/15/5, «ПОРА ОТДОХНУТЬ» и «Добавлено N минут» (8.2.2 п. 5, D-131); плашку
+		// 1 мин кнопкой не закрыть (FR-9).
+		if p := m.shownPlate(now); p != nil && p == m.warn && (p.kind == plateRest || p.kind == plateAdded || p.kind == plateThreshold && p.threshold != 1) {
 			m.warn = nil
 		}
 		return Action{}
@@ -1660,6 +1661,9 @@ func (m *Model) plateButtons(p *plate) []ButtonView {
 		}
 		return append(out, ButtonView{Button: ButtonPlateClose, Label: textWarningClose, Enabled: true})
 	case p.kind == plateRest:
+		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
+	case p.kind == plateAdded:
+		// Короткая плашка закрывается сама через 5 с и крестиком (8.2.2 п. 5, D-131).
 		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
 	case p.kind != plateThreshold:
 		return []ButtonView{}
