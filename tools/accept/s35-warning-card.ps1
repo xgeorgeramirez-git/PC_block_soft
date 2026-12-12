@@ -3,7 +3,7 @@
 # плашек (5 с у табло) идут по настоящим часам. Ребёнок в окне на весь экран (Show-Fullscreen), ввод
 # имитируется движением мыши.
 # Дано: лимит 40 мин, окно на весь экран. Когда: остаток 30, 15, 5, 1 мин. Тогда: за 30 мин плашка-табло
-# (окно карточки PCBlockTrayCard в процессе стража, крестик warningClose в GuardState), фокус остаётся у
+# (окно табло «Лобби» PCBlockGuardBoard в процессе стража, крестик warningClose в GuardState), фокус остаётся у
 # окна на весь экран; через 6 с табло нет; за 15 мин крестик закрывает табло сразу; за 1 мин плашка
 # (окно PCBlockGuardPlate) видна и через 20 с, с одной кнопкой «Попросить ещё» (копилка пуста — «Взять из
 # копилки» нет, RM3-5, B-27); звук по одному на каждый порог (GuardState.sounds);
@@ -25,7 +25,7 @@ function Wait-Remaining([int]$MaxS, [double]$Seconds, [string]$What) {
   }
 }
 
-# Видимые окна стража этого сеанса заданного класса (PCBlockTrayCard — табло, PCBlockGuardPlate — плашка 1 мин).
+# Видимые окна стража этого сеанса заданного класса (PCBlockGuardBoard — табло, PCBlockGuardPlate — плашка 1 мин).
 function Get-GuardWindows([string]$Class) {
   $pids = @(Get-SessionProcs "--guard" | ForEach-Object { [uint32]$_.ProcessId })
   if ($pids.Count -eq 0) { return @() }
@@ -63,8 +63,8 @@ Invoke-Scenario "S35" "Плашка-табло 30, 15, 5, плашка 1 мин 
     Assert-That ((Get-WarnThresholds $g) -join "," -eq "30") "Показанные плашки: $((Get-WarnThresholds $g) -join ','), ждали 30"
     $w = @(List $g.warnings)[0]
     Assert-That ($w.text -eq "Через 30 минут время на сегодня закончится") "Текст табло: «$($w.text)»"
-    Wait-Until { (Get-GuardWindows "PCBlockTrayCard").Count -eq 1 } 3 "окно табло в процессе стража видно"
-    Write-Log "Табло: $((Get-GuardWindows 'PCBlockTrayCard') -join ' ; '); передний план: $([PcbNative]::Foreground())"
+    Wait-Until { (Get-GuardWindows "PCBlockGuardBoard").Count -eq 1 } 3 "окно табло в процессе стража видно"
+    Write-Log "Табло: $((Get-GuardWindows 'PCBlockGuardBoard') -join ' ; '); передний план: $([PcbNative]::Foreground())"
     Assert-That ((Get-ForegroundPid) -eq $script:FullPid) "Фокус ушёл от окна на весь экран: $([PcbNative]::Foreground())"
     Save-Screen "s35-warning-30"
   }
@@ -73,7 +73,7 @@ Invoke-Scenario "S35" "Плашка-табло 30, 15, 5, плашка 1 мин 
     Start-Sleep -Seconds 6
     $g = Get-GuardState
     Assert-That (-not (Test-HasButton $g "warningClose")) "Через 6 с табло ещё видно: $(Format-GuardState $g)"
-    Assert-That ((Get-GuardWindows "PCBlockTrayCard").Count -eq 0) "Окно табло видно через 6 с"
+    Assert-That ((Get-GuardWindows "PCBlockGuardBoard").Count -eq 0) "Окно табло видно через 6 с"
     Assert-That ((Get-ForegroundPid) -eq $script:FullPid) "Фокус ушёл от окна на весь экран: $([PcbNative]::Foreground())"
   }
 
@@ -85,7 +85,7 @@ Invoke-Scenario "S35" "Плашка-табло 30, 15, 5, плашка 1 мин 
     Invoke-GuardClick "warningClose"
     $g = Wait-GuardState { param($s) -not (Test-HasButton $s "warningClose") } 3 "крестик закрыл табло"
     Write-Log ("Крестик закрыл табло за {0:N1} с" -f $sw.Elapsed.TotalSeconds)
-    Assert-That ((Get-GuardWindows "PCBlockTrayCard").Count -eq 0) "Окно табло видно после крестика"
+    Assert-That ((Get-GuardWindows "PCBlockGuardBoard").Count -eq 0) "Окно табло видно после крестика"
     Assert-That ((Get-ForegroundPid) -eq $script:FullPid) "Щелчок по крестику забрал фокус: $([PcbNative]::Foreground())"
   }
 
