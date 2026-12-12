@@ -202,6 +202,66 @@ func TestLobbyBoards(t *testing.T) {
 	}
 }
 
+// Ловит (доступность, заголовок окна для экранного диктора): у плашки про программу или сайт без
+// заголовка в заголовке окна ведущее «: » (склейка «<заголовок>: <текст>» с пустым заголовком);
+// у плашки без строки под заголовком хвостовое «: »; заголовок или строка потеряны; в заголовок окна
+// попали цифры табло или отсчёт плашки 1 мин (меняются каждую секунду — диктору не повторять).
+func TestLobbySpeech(t *testing.T) {
+	blocked := func(pl ipc.BlockedPlate) *WarningView {
+		m := NewModel()
+		m.OnDecision(t0, runningDecision(3600), false, nil)
+		m.OnBlocked(t0, pl)
+		return m.View(t0).Warning
+	}
+	minute := func() *WarningView {
+		m := NewModel()
+		m.OnWarnings(t0, runningDecision(59), false, []Incoming{{Threshold: 1, Text: "Текст службы", Event: ipc.WarnEventLimit, EventS: 59}})
+		return m.View(t0).Warning
+	}
+	board := func() *WarningView {
+		m := NewModel()
+		m.OnWarnings(t0, runningDecision(1800), false, []Incoming{{Threshold: 30, Text: "Строка службы", Event: ipc.WarnEventLimit, EventS: 1800}})
+		return m.View(t0).Warning
+	}
+	for _, c := range []struct {
+		name string
+		w    *WarningView
+		want string
+	}{
+		{"программа без заголовка", blocked(ipc.BlockedPlate{Kind: ipc.BlockedUnknown, Text: "Программа «SuperGame» новая. Родитель должен решить, можно ли её запускать",
+			ShowS: 15, Path: `c:\x.exe`, CanAsk: true}),
+			"Программа «SuperGame» новая. Родитель должен решить, можно ли её запускать"},
+		{"сайт без заголовка", blocked(ipc.BlockedPlate{Kind: ipc.BlockedSite, Text: "Сайт games.example запрещён", ShowS: 15}),
+			"Сайт games.example запрещён"},
+		{"решение с заголовком", blocked(ipc.BlockedPlate{Kind: ipc.BlockedDecided, Title: "Можно", Text: "Родитель разрешил SuperGame", Allowed: true, ShowS: 15}),
+			"Можно: Родитель разрешил SuperGame"},
+		{"короткая с «Осталось»", noticeModel(runningDecision(2400), "Убрано 15 минут"), "Убрано 15 минут: Осталось 40 мин"},
+		{"короткая без строки", noticeModel(runningDecision(3000), "Пауза 15 мин"), "Пауза 15 мин"},
+		{"плашка 1 мин", minute(), "Осталась 1 минута: Сохрани игру."},
+		{"табло", board(), "ОСТАЛОСЬ ВРЕМЕНИ: Строка службы"},
+	} {
+		if c.w == nil {
+			t.Errorf("%s: плашки нет", c.name)
+			continue
+		}
+		if got := lobbySpeech(LobbyOf(c.w)); got != c.want {
+			t.Errorf("%s: заголовок окна %q, ждали %q", c.name, got, c.want)
+		}
+	}
+	for _, c := range []struct {
+		lc   LobbyContent
+		want string
+	}{
+		{LobbyContent{Text: "Только текст"}, "Только текст"},
+		{LobbyContent{Title: "Только заголовок"}, "Только заголовок"},
+		{LobbyContent{}, ""},
+	} {
+		if got := lobbySpeech(c.lc); got != c.want {
+			t.Errorf("%+v: заголовок окна %q, ждали %q", c.lc, got, c.want)
+		}
+	}
+}
+
 // Ловит: стикеры новых плашек и табло не встроены в страж (кадров нет — плашка без стикера) или длиннее
 // 90 кадров (бюджет памяти плашки, PlaqueMemoryBudget).
 func TestLobbyStickersEmbedded(t *testing.T) {

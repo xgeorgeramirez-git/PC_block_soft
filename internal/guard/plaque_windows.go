@@ -5,7 +5,6 @@ package guard
 import (
 	"fmt"
 	"math"
-	"strings"
 	"time"
 	"unsafe"
 
@@ -187,9 +186,8 @@ func (p *plaqueWindow) apply(w *WarningView) {
 	textChanged := c.Title != p.content.Title || c.Text != p.content.Text || !p.visible
 	p.key, p.content, p.sticker = key, c, sticker
 	if textChanged {
-		// Заголовок окна — заголовок и текст плашки: его читает экранный диктор (доступность). Цифры табло
-		// и отсчёт меняются каждую секунду — их диктору не повторять.
-		setWindowText(p.hwnd, strings.TrimSuffix(c.Title+": "+c.Text, ": "))
+		// Заголовок окна — заголовок и текст плашки: его читает экранный диктор (доступность).
+		setWindowText(p.hwnd, lobbySpeech(c))
 	}
 	if !p.visible || !p.has(p.hover) {
 		p.hover, p.down = ButtonNone, ButtonNone
