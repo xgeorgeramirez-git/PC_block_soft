@@ -54,6 +54,7 @@ fun Problem.res(): Int = when (this) {
     Problem.NOTE_EXPIRED -> R.string.err_note_expired
     Problem.HELD_UNKNOWN -> R.string.err_held_unknown
     Problem.HELD_EXPIRED -> R.string.err_held_expired
+    Problem.HELD_LOST -> R.string.err_held_lost
 }
 
 /** «19:05» или «17.11 19:05» по местному времени телефона. */

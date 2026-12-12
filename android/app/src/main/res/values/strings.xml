@@ -358,6 +358,7 @@
     <string name="act_cat_blocked">запретить</string>
     <string name="err_held_unknown">Итог неизвестен, проверьте на компьютере</string>
     <string name="err_held_expired">Не выполнено: компьютер не включали</string>
+    <string name="err_held_lost">Не удалось связаться. Повторите: если действие уже дошло до сервера, оно не выполнится дважды</string>
     <string name="rules_save_queued">Сохранение ждёт компьютер: выполнится, когда компьютер включат, до конца дня</string>
 
     <!-- Настройки -->

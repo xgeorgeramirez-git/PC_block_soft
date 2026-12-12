@@ -32,6 +32,7 @@ import ru.atlas404.pcblock.proto.RecentStickers
 import ru.atlas404.pcblock.proto.RulesModel
 import ru.atlas404.pcblock.proto.SoundNames
 import ru.atlas404.pcblock.store.ActPhase
+import ru.atlas404.pcblock.store.HoldRetry
 import ru.atlas404.pcblock.store.Prefs
 import ru.atlas404.pcblock.store.SavedAction
 import ru.atlas404.pcblock.store.SavedNote
@@ -738,25 +739,43 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * от него зависит текст отказа (Problem.fromCmd). Номер seq записан до отправки и не возвращается.
      * canHold (снят в главном потоке) и действие из раздела 5ж — команда уходит ждущей: exp — полночь телефона,
      * id — новый; label, child и progKey — для строки списка ждущих (подпись, ребёнок, ключ программы).
+     * Ждущее без ответа сервера (обрыв, таймаут чтения) могло уже лечь на сервер: повтор того же действия до
+     * срока уходит теми же байтами data с тем же exp и id (HoldRetry, PL-83), компьютер выполнит его один раз.
      */
     private fun sendCommand(op: String, label: String, child: Long, progKey: String, canHold: Boolean, build: CmdBuild): CmdOutcome {
         fun fail(p: Problem, repair: Boolean = false) = CmdOutcome(problem = p, repair = repair)
         val pr = peer ?: return fail(Problem.NOT_PAIRED)
         val key = PhoneKey.load() ?: return fail(Problem.NOT_PAIRED, repair = true)
+        val held = canHold && Proto.heldOp(op)
         return try {
-            val seq = prefs.nextSeq()
             val now = System.currentTimeMillis()
-            val hold = if (canHold && Proto.heldOp(op)) Proto.newHold(now, ZoneId.systemDefault(), rnd) else null
-            val data = build(pr, seq, now, hold)
+            val sent: HoldRetry.Sent?
+            val data: ByteArray
+            if (held) {
+                // Ключ повтора — data без seq, ts, exp и id: тот же op, аргументы, ребёнок и привязка.
+                val same = String(build(pr, 0, 0, null), Charsets.UTF_8)
+                val s = prefs.holdRetry.take(same, now) {
+                    val seq = prefs.nextSeq()
+                    val h = Proto.newHold(now, ZoneId.systemDefault(), rnd)
+                    HoldRetry.Sent(h, build(pr, seq, now, h), now)
+                }
+                sent = s
+                data = s.data
+            } else {
+                sent = null
+                data = build(pr, prefs.nextSeq(), now, null)
+            }
             val signed = Crypto.seal(key, data)
             val client = RelayClient(prefs.url)
             val body = Proto.signedToJson(signed)
-            val m = if (hold == null) {
+            val m = if (sent == null) {
                 client.send(prefs.phoneToken, Proto.KIND_CMD, body)
             } else {
-                when (val res = client.sendHeld(prefs.phoneToken, Proto.KIND_CMD, body, hold.exp)) {
+                when (val res = client.sendHeld(prefs.phoneToken, Proto.KIND_CMD, body, sent.hold.exp)) {
                     is SendResult.Queued -> {
-                        val a = SavedAction(hold.id, res.holdId, child, op.ifEmpty { Proto.OP_EXTRA }, label, now, hold.exp, progKey)
+                        // Сервер держит действие: повтор того же — уже новое действие с новым id.
+                        prefs.holdRetry.answered()
+                        val a = SavedAction(sent.hold.id, res.holdId, child, op.ifEmpty { Proto.OP_EXTRA }, label, sent.sentAtMs, sent.hold.exp, progKey)
                         prefs.acts.add(a)
                         return CmdOutcome(queued = a)
                     }
@@ -765,6 +784,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (m.kind != Proto.KIND_CMDR) throw ProtoException("ожидался cmdr")
             val reply = Proto.openCmdReply(pr, Proto.signedFromJson(m.body), data, prefs.lastReportTs)
+            if (sent != null) prefs.holdRetry.answered()
             reply.report?.let { prefs.saveReportTs(it.ts) }
             reply.promos?.let { prefs.savePromos(Proto.promosJson(it), if (reply.ts > 0) reply.ts else System.currentTimeMillis()) }
             if (reply.ok) {
@@ -774,7 +794,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 CmdOutcome(reply, Problem.fromCmd(reply.error, op))
             }
         } catch (e: RelayException) {
-            fail(Problem.fromRelay(e.code), repair = e.code == RelayClient.UNAUTHORIZED)
+            // Ждущее без ответа сервера: «если уже дошло, дважды не выполнится» — повтор уйдёт с тем же id.
+            fail(if (held) Problem.fromRelayHeld(e.code) else Problem.fromRelay(e.code), repair = e.code == RelayClient.UNAUTHORIZED)
         } catch (e: ProtoException) {
             fail(Problem.BAD_REPLY)
         } catch (e: Exception) {

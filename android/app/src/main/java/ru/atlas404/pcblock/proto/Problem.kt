@@ -51,6 +51,7 @@ enum class Problem(val resName: String) {
     // Протокол 1.7 (раздел 5ж): ответ на ждущее действие — итог не сохранился или пришло после срока.
     HELD_UNKNOWN("err_held_unknown"),
     HELD_EXPIRED("err_held_expired"),
+    HELD_LOST("err_held_lost"),
     ;
 
     companion object {
@@ -104,6 +105,15 @@ enum class Problem(val resName: String) {
             "range" -> NOTE_RANGE
             "expired" -> NOTE_EXPIRED
             else -> fromCmd(code)
+        }
+
+        /**
+         * Сбой связи при отправке ждущего действия (5ж): ответ сервера не дошёл (обрыв, таймаут чтения, не
+         * разобран), а действие могло уже лечь на сервер. Повтор безопасен — уйдёт с тем же id (HoldRetry).
+         */
+        fun fromRelayHeld(code: String): Problem = when (code) {
+            "network", "bad_response" -> HELD_LOST
+            else -> fromRelay(code)
         }
 
         /** Сбой связи при отправке сообщения: «не на связи» говорит, что не отправлено именно сообщение. */

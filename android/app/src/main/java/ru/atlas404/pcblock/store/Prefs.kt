@@ -44,6 +44,9 @@ class Prefs(context: Context) {
     /** Действия, ждущие компьютер (FR-49): «Ждёт: компьютер не в сети», «Отменить», итоги из отчёта. */
     val acts = ActionBook(kv)
 
+    /** Неотвеченное ждущее действие (5ж): повтор после обрыва уходит с тем же id и теми же байтами data. */
+    val holdRetry = HoldRetry(kv)
+
     companion object {
         const val DEFAULT_URL = "https://pcblock.atlas404.ru"
         private const val URL = "url"
@@ -88,6 +91,7 @@ class Prefs(context: Context) {
             .remove(StickerRecents.KEY)
             .remove(RulesBook.KEY)
             .remove(ActionBook.KEY)
+            .remove(HoldRetry.KEY)
             .commit()
     }
 
@@ -122,6 +126,7 @@ class Prefs(context: Context) {
             .remove(StickerRecents.KEY)
             .remove(RulesBook.KEY)
             .remove(ActionBook.KEY)
+            .remove(HoldRetry.KEY)
             .commit()
     }
 }
