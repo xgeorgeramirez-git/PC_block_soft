@@ -1258,7 +1258,11 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 		default:
 			a.msg, a.code, a.lastSeq = w.h.ApplyCommand(w.r.gen, g, cmd.Child, cmd.Delta)
 		}
-		final = !held || a.code != ErrCodeStale
+		if a.code == ErrCodeStaleFinal {
+			a.code = ErrCodeStale // прежний окончательный stale повтора: ответ, иначе сервер выдаёт до exp
+		} else {
+			final = !held || a.code != ErrCodeStale
+		}
 	} else if held {
 		// Отказ проверки после верной подписи (range, stale по ts) пишется по id: телефон узнает итог
 		// из acts; повтор id — прежний итог.

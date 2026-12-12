@@ -107,6 +107,9 @@ func (h *fakeHost) run(gen int64, g ActGate, body func(tag string) (string, stri
 		return "", ErrCodeStale, h.st.LastSeq
 	}
 	if r, ok := h.acts[g.ID]; ok {
+		if r.code == ErrCodeStale {
+			return r.msg, ErrCodeStaleFinal, h.st.LastSeq // как служба: прежний stale по ts — окончательный
+		}
 		return r.msg, r.code, h.st.LastSeq
 	}
 	msg, code := body(g.ID)
@@ -2020,6 +2023,8 @@ func TestLinkHeldCmd(t *testing.T) {
 		{"повтор range — прежний итог", heldCmd(6, now, `"`+exp+`"`, q(heldB), 3, `"delta":15`), true, ErrCodeRange, "",
 			heldA + ":+15", heldB + ":range " + heldB + ":range", true, nil},
 		{"ts через 6 мин — stale по id, ответ", heldCmd(7, now+6*60000, exp, q(heldC), 3, `"delta":15`), true, ErrCodeStale, "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", true, nil},
+		{"повтор stale по ts, часы догнали — прежний stale с ответом", heldCmd(7, now, exp, q(heldC), 3, `"delta":15`), true, ErrCodeStale, "",
 			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", true, nil},
 		{"id числом — range без записи", heldCmd(8, now, exp, `5`, 3, `"delta":15`), true, ErrCodeRange, "",
 			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", false, nil},

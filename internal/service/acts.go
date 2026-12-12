@@ -189,7 +189,11 @@ func (s *Service) takeRemote(gen int64, g remote.ActGate) *remoteGate {
 	}
 	if r := s.findAct(g.ID); r != nil {
 		gt.prior, gt.msg = r, r.Message
-		return fail(r.outcome())
+		code := r.outcome()
+		if code == remote.ErrCodeStale {
+			code = remote.ErrCodeStaleFinal // прежний stale по ts — окончательный: связь ответит
+		}
+		return fail(code)
 	}
 	real := s.cfg.RealNow()
 	rec := &actRec{ID: g.ID, Child: g.Child, Op: g.Op, State: actTaken, AtMs: real.UnixMilli(), ExpMs: g.Exp}

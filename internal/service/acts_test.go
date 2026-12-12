@@ -426,6 +426,11 @@ func TestRecordAct(t *testing.T) {
 			t.Fatalf("stale, выдача %d: %q %v", i+1, code, final)
 		}
 	}
+	// Часы компьютера догнали, повтор s1 прошёл проверку ts: прежний stale — окончательный (особый код
+	// ворот, связь отвечает им как stale), без эффекта.
+	if _, code, _ := host.ApplyCommand(e.gen, gs, e.id, 15); code != remote.ErrCodeStaleFinal {
+		t.Fatalf("повтор stale через Apply: %q", code)
+	}
 	// Выполненное раньше — прежний итог, ничего не переписано.
 	ga := e.held("a1", remote.OpExtra, e.id)
 	host.ApplyCommand(e.gen, ga, e.id, 15)
