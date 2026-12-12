@@ -42,13 +42,16 @@ func reportBodySize(n int) int {
 // reportPendingCut — строк pending на ступени урезания (раздел 6), когда не помещаются и списки 0.
 const reportPendingCut = 3
 
+// reportActsSteps — ступени урезания acts (раздел 6) после списков today и раньше pending.
+var reportActsSteps = []int{10, 5}
+
 // fitReport — байты data отчёта, тело которого не больше limit: списки программ и сайтов
 // по убыванию времени, названия ≤ MaxItemNameRunes знаков, пустые списки — []; программ не больше
 // MaxTodayPrograms, сайтов — MaxTodaySites; не поместилось — списки у всех детей урезаются по
 // ступеням (10 → 5 → 0), игры отбрасываются последними (на телефоне «Во что играл»); в more —
-// сколько строк не вошло. Не поместилось и без списков — pending до 3 строк, затем отчёт без today
-// (остаток и запрет важнее статистики), затем pending 0 (pendingCount остаётся). Не помещается и
-// так — последняя ступень.
+// сколько строк не вошло. Не поместилось и без списков — acts до 10, затем 5 строк (новые остаются),
+// затем pending до 3 строк, затем отчёт без today (остаток и запрет важнее статистики), затем
+// pending 0 (pendingCount остаётся). Не помещается и так — последняя ступень.
 func fitReport(rep Report, limit int) ([]byte, error) {
 	var raw []byte
 	for _, cand := range reportCandidates(rep) {
@@ -64,7 +67,8 @@ func fitReport(rep Report, limit int) ([]byte, error) {
 }
 
 // reportCandidates — ступени урезания отчёта по порядку (раздел 6): списки today 20 → 10 → 5 → 0,
-// pending 3, без today, pending 0. Без today ступени списков совпадают — идёт одна. Каждая — копия.
+// acts 10 → 5, pending 3, без today, pending 0. Без today ступени списков совпадают — идёт одна;
+// acts не длиннее ступени — её нет. Каждая — копия.
 func reportCandidates(rep Report) []Report {
 	base := normalizeReport(rep)
 	out := []Report{}
@@ -76,6 +80,12 @@ func reportCandidates(rep Report) []Report {
 		out = append(out, base)
 	}
 	last := out[len(out)-1]
+	for _, n := range reportActsSteps {
+		if len(last.Acts) > n {
+			last.Acts = last.Acts[:n:n]
+			out = append(out, last)
+		}
+	}
 	if len(last.Pending) > reportPendingCut {
 		last = capPending(last, reportPendingCut)
 		out = append(out, last)
@@ -91,9 +101,12 @@ func reportCandidates(rep Report) []Report {
 }
 
 // normalizeReport — копия отчёта: today как normalizeToday; pending не больше MaxPending строк,
-// названия ItemName, пути ClipPath, nil — [] (Go nil-слайс ушёл бы телефону как null).
+// названия ItemName, пути ClipPath; acts не больше MaxActs (первые — новые); nil — [] (Go
+// nil-слайс ушёл бы телефону как null).
 func normalizeReport(rep Report) Report {
 	out := normalizeToday(rep)
+	n := min(len(rep.Acts), MaxActs)
+	out.Acts = append(make([]ActReport, 0, n), rep.Acts[:n]...)
 	pend := make([]PendingReport, 0, min(len(rep.Pending), MaxPending))
 	for _, p := range rep.Pending {
 		if len(pend) == MaxPending {

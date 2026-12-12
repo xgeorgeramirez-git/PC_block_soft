@@ -78,6 +78,7 @@ type fakeHost struct {
 	recorded   []string // RecordAct: "id:code"
 	heldStale  bool     // Apply* ждущего отвечает stale (временный отказ: журнал не прочитался)
 	actsBroken bool     // RecordAct не записал (final false)
+	actRows    []ActReport
 	forceStale atomic.Bool
 	panicOnce  atomic.Bool
 	applyEnter atomic.Int32
@@ -365,6 +366,12 @@ func (h *fakeHost) Notes() []NoteReport {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]NoteReport(nil), h.notes...)
+}
+
+func (h *fakeHost) Acts() []ActReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]ActReport(nil), h.actRows...)
 }
 
 func (h *fakeHost) Children(withToday bool) []ChildReport {
@@ -2112,5 +2119,34 @@ func TestLinkHeldBatchOneReport(t *testing.T) {
 	g.h.mu.Unlock()
 	if last != (ActGate{Seq: 41, Op: OpExtra, Child: 3}) {
 		t.Fatalf("ворота без exp: %+v", last)
+	}
+}
+
+// Ловит (раздел 6): отчёт компьютера 0.8.7 без held:1 (телефон не станет слать ждущие действия);
+// итоги Host.Acts не доходят до pc/report; итоги не едут в отчёте внутри ответа cmdr.
+func TestReportHeldAndActs(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) {
+		g.h.st, pcKey = pairedState(t, g.r, phone, 0)
+		g.h.actRows = []ActReport{{ID: heldA, Child: 3, Op: OpExtra, State: ActDone, Message: "Добавлено 15 минут", AtMs: 7}}
+	})
+	g.start()
+	var raw []byte
+	waitFor(t, "pc/report", func() bool {
+		_, _, _, reps := g.r.snapshot()
+		if len(reps) == 0 {
+			return false
+		}
+		raw, _ = Verify(&pcKey.PublicKey, reps[len(reps)-1])
+		return true
+	})
+	want := `"held":1,"acts":[{"id":"` + heldA + `","child":3,"op":"extra","state":"done","message":"Добавлено 15 минут","atMs":7}]`
+	if !bytes.Contains(raw, []byte(want)) {
+		t.Fatalf("pc/report без held и acts: %s", raw)
+	}
+	res, data := g.cmdReply(phone, pcKey, cmdData(1, g.clock.Ms(), 3, `"delta":15`))
+	if res.Report == nil || res.Report.Held != 1 || len(res.Report.Acts) != 1 {
+		t.Fatalf("отчёт в ответе: %s", data)
 	}
 }

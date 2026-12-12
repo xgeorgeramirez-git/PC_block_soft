@@ -499,8 +499,8 @@ func TestReportPowerJSON(t *testing.T) {
 		t.Fatalf("обычный отчёт с power: %s", plain)
 	}
 	for _, p := range []string{PowerOff, PowerSleep} {
-		last, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}, PendingCount: 2, Power: p, PowerMs: 1763490000000})
-		if !strings.HasSuffix(string(last), `"pendingCount":2,"power":"`+p+`","powerMs":1763490000000}`) {
+		last, _ := json.Marshal(Report{V: 1, T: TypeReport, Children: []ChildReport{}, Pending: []PendingReport{}, PendingCount: 2, Acts: []ActReport{}, Power: p, PowerMs: 1763490000000})
+		if !strings.HasSuffix(string(last), `"pendingCount":2,"acts":[],"power":"`+p+`","powerMs":1763490000000}`) {
 			t.Fatalf("последний отчёт: %s", last)
 		}
 	}

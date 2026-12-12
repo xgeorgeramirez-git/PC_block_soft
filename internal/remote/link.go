@@ -120,6 +120,9 @@ type Host interface {
 	Children(withToday bool) []ChildReport
 	// Notes — состояния последних сообщений для отчёта (не больше 10, не старше суток).
 	Notes() []NoteReport
+	// Acts — итоги ждущих действий для отчёта (протокол 1.7, раздел 6): done/failed/unknown не
+	// старше суток, новые первыми, не больше MaxActs.
+	Acts() []ActReport
 	Event(kind, detail string)
 	Logf(format string, args ...any)
 }
@@ -1405,7 +1408,7 @@ func (l *Link) buildReport(withToday bool) (Report, bool) {
 		pend = []PendingReport{}
 	}
 	return Report{V: ProtoVersion, T: TypeReport, PC: st.PCID, Phone: st.Phone.ID, TS: l.cfg.Now().UnixMilli(), Children: ch, Notes: h.Notes(),
-		Pending: pend, PendingCount: total}, true
+		Pending: pend, PendingCount: total, Held: 1, Acts: h.Acts()}, true
 }
 
 // sendReport — обычный отчёт pc/report. После последнего отчёта (FinalReport) не шлётся, а

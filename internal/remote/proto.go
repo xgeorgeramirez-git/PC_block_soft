@@ -43,6 +43,13 @@ const (
 	NoteExpired = "expired" // наступил exp (без exp — 10 минут) без показа, или пришло после exp
 )
 
+// Итог ждущего действия в отчёте (ActReport.State, протокол 1.7, разделы 5ж, 6).
+const (
+	ActDone    = "done"    // выполнено, Message — сообщение компьютера (как в cmdr)
+	ActFailed  = "failed"  // не выполнено, Error — код отказа cmdr
+	ActUnknown = "unknown" // компьютер выключился посреди выполнения, итог не сохранён
+)
+
 // Действия команды (поле "op", разделы 5б–5д). Пустое — доп. время (телефон 0.8.0/0.8.1).
 const (
 	OpExtra       = "extra"       // доп. время на delta минут
@@ -101,6 +108,7 @@ const (
 	MaxUsedPromos      = 50  // строк used в ответе не больше
 	MaxPending         = 10  // строк pending в отчёте не больше
 	MaxPathRunes       = 120 // путь в pending не длиннее, знаков
+	MaxActs            = 20  // строк acts в отчёте не больше (раздел 6)
 	pendingKeyBytes    = 16
 	// Раздел 5е: вид частей правил (числа минут и «7 дней» — правила окна, их проверяет служба).
 	MaxRulesVerLen  = 64 // версия части — непустая строка не длиннее
@@ -143,6 +151,8 @@ const (
 	ErrCodeExpired = "expired" // сообщение пришло позже своего exp (5а, R-3)
 	ErrCodeInvalid = "invalid" // правила не по правилам окна: message и field — как у окна (5е)
 	ErrCodeChanged = "changed" // версия части не совпала: правила поменяли на компьютере (5е)
+	// Протокол 1.7.
+	ErrCodeUnknown = "unknown" // повтор ждущего действия, итог которого не сохранён (5ж)
 )
 
 const (
@@ -415,6 +425,10 @@ type Report struct {
 	// сколько ждёт всего, даже когда Pending урезан.
 	Pending      []PendingReport `json:"pending"`
 	PendingCount int             `json:"pendingCount"`
+	// Held — 1: компьютер выполняет ждущие действия (протокол 1.7, раздел 5ж); 0 — поля нет.
+	// Acts — итоги действий с id (не больше MaxActs, новые первыми, [] — нет).
+	Held int         `json:"held,omitempty"`
+	Acts []ActReport `json:"acts"`
 	// Power, PowerMs — только в последнем отчёте перед выключением (PowerOff) или сном (PowerSleep),
 	// раздел 7; в обычных отчётах полей нет.
 	Power   string `json:"power,omitempty"`
@@ -512,6 +526,19 @@ type Note struct {
 	Sound   int    `json:"-"`
 	// Exp — разобранный срок, UTC мс (0 — сообщения без exp, правила 1.5). Заполняет CheckNote.
 	Exp int64 `json:"-"`
+}
+
+// ActReport — итог ждущего действия в отчёте (раздел 6): Child 0 у общих (promo*, decide), Op —
+// как в команде (OpExtra и для команды без op), State — Act*, Error — код при ActFailed, AtMs —
+// когда выполнено (часы компьютера).
+type ActReport struct {
+	ID      string `json:"id"`
+	Child   int64  `json:"child"`
+	Op      string `json:"op"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+	Error   string `json:"error,omitempty"`
+	AtMs    int64  `json:"atMs"`
 }
 
 // NoteReport — строка сообщения в отчёте: состояние и момент последней смены (часы компьютера).

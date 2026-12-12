@@ -127,6 +127,24 @@ type vectors struct {
 	CmdHeldJSON string `json:"cmdHeldJson"`
 	CmdHeld     Signed `json:"cmdHeld"`
 	CmdHeldHash string `json:"cmdHeldHash"`
+	// Отчёт 1.7 (раздел 6): held 1 и итоги ждущих действий acts — выполнено, отказ, итог неизвестен
+	// (байты — как после fitReport, подпись ключом компьютера).
+	ReportV17JSON string `json:"reportV17Json"`
+	ReportV17     Signed `json:"reportV17"`
+}
+
+// vectorReportV17 — отчёт 1.7: Миша сидит; итоги трёх ждущих действий, новые первыми — «+15»
+// выполнено, промокод SUMMER уже есть (общий, child 0), копилка — итог неизвестен.
+func vectorReportV17() Report {
+	return Report{V: 1, T: TypeReport, PC: "pc-vector", Phone: "phone-vector", TS: 1763497200000,
+		Children: []ChildReport{{ID: 3, Name: "Миша", UsedSec: 3600, LeftSec: 2700, ExtraMin: 15, Forbid: ForbidNone, Rest: RestNone,
+			BankMin: 45, GamesSec: 2400, GamesLimSec: 3600, GamesLeftSec: 1200, VideoSec: 600, VideoLimSec: -1, VideoLeftSec: -1}},
+		Pending: []PendingReport{}, Held: 1,
+		Acts: []ActReport{
+			{ID: "MDEyMzQ1Njc4OTo7PD0-Pw", Child: 3, Op: OpExtra, State: ActDone, Message: "Добавлено 15 минут", AtMs: 1763497100000},
+			{ID: "QEFCQ0RFRkdISUpLTE1OTw", Child: 0, Op: OpPromoCreate, State: ActFailed, Error: ErrCodePromoExists, AtMs: 1763497000000},
+			{ID: "UFFSU1RVVldYWVpbXF1eXw", Child: 3, Op: OpBankAdd, State: ActUnknown, AtMs: 1763496900000},
+		}}
 }
 
 // vectorCmdHeld — ждущее «+15» (5ж): seq 31, exp — полночь по Москве после ts, id — 16 байт 0x30…0x3F.
@@ -136,8 +154,22 @@ func vectorCmdHeld() Command {
 }
 
 // checkVectors17 — векторы протокола 1.7: байты, подпись, хэш, разбор компьютером.
-func checkVectors17(t *testing.T, v vectors, phone *ecdsa.PrivateKey) {
+func checkVectors17(t *testing.T, v vectors, pc, phone *ecdsa.PrivateKey) {
 	t.Helper()
+	rep, _ := fitReport(vectorReportV17(), MaxReportBody)
+	if string(rep) != v.ReportV17JSON {
+		t.Fatalf("сборка отчёта 1.7 изменилась:\n%s\n%s", rep, v.ReportV17JSON)
+	}
+	if data, err := Verify(&pc.PublicKey, v.ReportV17); err != nil || string(data) != v.ReportV17JSON {
+		t.Fatalf("reportV17: подпись или данные не сошлись: %v", err)
+	}
+	wantActs := `"pending":[],"pendingCount":0,"held":1,"acts":[` +
+		`{"id":"MDEyMzQ1Njc4OTo7PD0-Pw","child":3,"op":"extra","state":"done","message":"Добавлено 15 минут","atMs":1763497100000},` +
+		`{"id":"QEFCQ0RFRkdISUpLTE1OTw","child":0,"op":"promoCreate","state":"failed","message":"","error":"promo_exists","atMs":1763497000000},` +
+		`{"id":"UFFSU1RVVldYWVpbXF1eXw","child":3,"op":"bankAdd","state":"unknown","message":"","atMs":1763496900000}]}`
+	if !bytes.HasSuffix([]byte(v.ReportV17JSON), []byte(wantActs)) {
+		t.Fatalf("отчёт 1.7 без held и acts:\n%s", v.ReportV17JSON)
+	}
 	held, _ := json.Marshal(vectorCmdHeld())
 	want := `{"v":1,"t":"cmd","pc":"pc-vector","phone":"phone-vector","seq":31,"ts":1763490000000,"exp":1763503200000,"id":"MDEyMzQ1Njc4OTo7PD0-Pw","child":3,"delta":15}`
 	if string(held) != want || v.CmdHeldJSON != want {
@@ -447,6 +479,10 @@ func writeVectors(t *testing.T) {
 	}
 	noteExpJSON, _ := json.Marshal(vectorNoteExp())
 	heldJSON, _ := json.Marshal(vectorCmdHeld())
+	rep17, err := fitReport(vectorReportV17(), MaxReportBody)
+	if err != nil {
+		t.Fatal(err)
+	}
 	op16JSON := map[string][]byte{}
 	for name, c := range vectorOps16() {
 		op16JSON[name], _ = json.Marshal(c)
@@ -529,6 +565,7 @@ func writeVectors(t *testing.T) {
 		ReportV16JSON: string(rep16), ReportV16: sign(pc, rep16, v.ReportV16JSON, v.ReportV16),
 
 		CmdHeldJSON: string(heldJSON), CmdHeld: sign(phone, heldJSON, v.CmdHeldJSON, v.CmdHeld), CmdHeldHash: HashData(heldJSON),
+		ReportV17JSON: string(rep17), ReportV17: sign(pc, rep17, v.ReportV17JSON, v.ReportV17),
 	}
 	raw, _ := json.MarshalIndent(out, "", "  ")
 	if err := os.MkdirAll(filepath.Dir(vectorsPath), 0o755); err != nil {
@@ -740,7 +777,7 @@ func TestVectors(t *testing.T) {
 		}
 	}
 	checkVectors16(t, v, pc, phone)
-	checkVectors17(t, v, phone)
+	checkVectors17(t, v, pc, phone)
 	// Команда векторов проходит проверку компьютера.
 	st := State{PCID: "pc-vector", Phone: &Phone{ID: "phone-vector", Pub: v.PhonePub}, LastSeq: 16}
 	if _, _, code := CheckCommand(st, v.Cmd, "phone-vector", time.UnixMilli(vectorCommand().TS)); code != "" {

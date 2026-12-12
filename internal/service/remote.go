@@ -316,6 +316,10 @@ func (h remoteHost) RecordAct(gen int64, g remote.ActGate, code string) (string,
 	return "", code, true
 }
 
+// Acts — итоги ждущих действий для отчёта (протокол 1.7, раздел 6). Заглушка T2: пусто ([] — не
+// null); журнал действий — T3.
+func (h remoteHost) Acts() []remote.ActReport { return []remote.ActReport{} }
+
 // ApplyNoForbidden — «снять запрет на сегодня» с телефона (протокол 5б) под одной s.mu: номер
 // записан до эффекта (takeRemoteSeq), снятие — тем же путём, что кнопка окна (setNoForbidden,
 // источник «телефон»). Уже снят или сегодня запретных часов нет — ok с сообщением, без журнала.
