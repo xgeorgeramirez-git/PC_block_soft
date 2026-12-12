@@ -121,6 +121,10 @@ var glyphsN7 = map[rune]glyph{
 	'ч': mustGlyph(false, "X.X", "X.X", "XXX", "..X", "..X"),
 }
 
+// chThin — «ч» 3×6 набора 9 строк для трёх знаков на 20 px: рядом с ней нужен столбец для
+// её тёмной обводки (Ruling T8-9).
+var chThin = mustGlyph(false, "X.X", "X.X", "XXX", ".XX", "..X", "..X")
+
 // chNarrow — узкая «ч» 4×6 набора 9 строк для трёх знаков на 20 и 24 px («99ч» в 16 px шириной).
 var chNarrow = mustGlyph(false, "X.XX", "X.XX", "XXXX", ".XXX", "..XX", "..XX")
 
@@ -137,6 +141,7 @@ func with(gs map[rune]glyph, r rune, g glyph) map[rune]glyph {
 var (
 	faceB9   = face{glyphs: glyphsB9, lineH: 9, gap: 1, scale: 1}
 	faceB9N  = face{glyphs: with(glyphsB9, 'ч', chNarrow), lineH: 9, gap: 1, scale: 1}
+	faceB9T  = face{glyphs: with(glyphsB9, 'ч', chThin), lineH: 9, gap: 1, scale: 1}
 	faceB9x2 = face{glyphs: glyphsB9, lineH: 9, gap: 1, scale: 2}
 	faceB12  = face{glyphs: glyphsB12, lineH: 12, gap: 1, scale: 1}
 	faceB14  = face{glyphs: with(glyphsB14, '∞', glyphsB12['∞']), lineH: 14, gap: 1, scale: 1}
@@ -165,7 +170,7 @@ func facesFor(px int) []face {
 	case size100:
 		return []face{faceB9, faceN7}
 	case size125:
-		return []face{faceB12, faceB9N, faceN7}
+		return []face{faceB12, faceB9T, faceN7}
 	case size150:
 		return []face{faceB14, faceB9N, faceN7}
 	default:
@@ -235,6 +240,9 @@ var tonePalette = map[IconTone]tonePaint{
 
 // colorInk — тёмная обводка кнопки и цифр, знак паузы (#0B1D5C, «Игровое лобби»).
 var colorInk = hexRGB(0x0B1D5C)
+
+// colorHour — жёлтая «ч» у часов (Ruling T8-8): белая строчная «ч» читалась как «4».
+var colorHour = hexRGB(0xFFE066)
 
 func hexRGB(v uint32) color.RGBA {
 	return color.RGBA{R: uint8(v >> 16), G: uint8(v >> 8), B: uint8(v), A: 0xFF}
@@ -427,74 +435,101 @@ func (f face) labelWidth(gs []glyph) int {
 	return w
 }
 
-// glyphsOf — знаки надписи, которые есть в наборе; остальные пропускаются.
-func (f face) glyphsOf(label string) []glyph {
+// glyphsOf — знаки надписи, которые есть в наборе, и их буквы; остальные пропускаются.
+func (f face) glyphsOf(label string) ([]glyph, []rune) {
 	var gs []glyph
+	var rs []rune
 	for _, r := range label {
 		if gl, ok := f.glyphs[r]; ok {
-			gs = append(gs, gl)
+			gs, rs = append(gs, gl), append(rs, r)
 		}
 	}
-	return gs
+	return gs, rs
 }
 
-// pickFace — первый набор, в который надпись влезает шириной room; если ни один, — первый
-// набор с надписью, укороченной справа.
-func pickFace(faces []face, label string, room int) (face, []glyph) {
+// roomFor — ширина места надписи: без обводки цифр (16 и 20 px) рядом с «ч» нужен столбец для
+// её собственной тёмной обводки (Ruling T8-9).
+func roomFor(room int, rs []rune, outline bool) int {
+	if !outline && len(rs) > 0 && rs[len(rs)-1] == 'ч' {
+		return room - 1
+	}
+	return room
+}
+
+// pickFace — первый набор, в который надпись влезает целиком; если ни один, — первый набор
+// с надписью, укороченной справа.
+func pickFace(faces []face, label string, room int, outline bool) (face, []glyph, []rune) {
 	for _, f := range faces {
-		if gs := f.glyphsOf(label); len(gs) > 0 && f.labelWidth(gs) <= room {
-			return f, gs
+		if gs, rs := f.glyphsOf(label); len(gs) > 0 && f.labelWidth(gs) <= roomFor(room, rs, outline) {
+			return f, gs, rs
 		}
 	}
 	f := faces[0]
-	gs := f.glyphsOf(label)
-	for len(gs) > 1 && f.labelWidth(gs) > room {
-		gs = gs[:len(gs)-1]
+	gs, rs := f.glyphsOf(label)
+	for len(gs) > 1 && f.labelWidth(gs) > roomFor(room, rs, outline) {
+		gs, rs = gs[:len(gs)-1], rs[:len(rs)-1]
 	}
-	if len(gs) == 0 || f.labelWidth(gs) > room {
-		return f, nil
+	if len(gs) == 0 || f.labelWidth(gs) > roomFor(room, rs, outline) {
+		return f, nil, nil
 	}
-	return f, gs
+	return f, gs, rs
 }
 
-// drawLabel рисует белую надпись по центру места под бликом: от обводки кнопки не ближе
-// 1 px основы (на 24 и 32 px ещё и тёмная обводка цифр 1 px).
+// Пиксели надписи в маске.
+const (
+	markNone uint8 = iota
+	markDigit
+	markHour
+)
+
+// drawLabel рисует надпись по центру места под бликом: цифры белые, «ч» жёлтая (Ruling T8-8).
+// От обводки кнопки — не ближе 1 px основы. На 24 и 32 px у всей надписи тёмная обводка 1 px,
+// на 16 и 20 — только у «ч» (жёлтое на зелёном 3,5:1, Ruling T8-9).
 func drawLabel(c *canvas, g iconGeom, label string) {
 	lo, hi := g.border+g.pad, g.px-1-g.border-g.pad // крайние столбцы и нижний ряд белого
-	f, gs := pickFace(g.faces, label, hi-lo+1)
+	room := hi - lo + 1
+	f, gs, rs := pickFace(g.faces, label, room, g.outline)
 	if len(gs) == 0 {
 		return
 	}
-	mask := make([]bool, g.px*g.px)
+	mask := make([]uint8, g.px*g.px)
 	lineTop := g.labelTop + (hi-g.labelTop+1-f.lineH*f.scale)/2
-	x := (g.px - f.labelWidth(gs)) / 2
-	for _, gl := range gs {
+	x := lo + (roomFor(room, rs, g.outline)-f.labelWidth(gs))/2
+	for i, gl := range gs {
 		free := (f.lineH - len(gl.rows)) * f.scale // свободное место в строке набора
 		y := lineTop + free
 		if gl.mid {
 			y = lineTop + free/2
 		}
-		markGlyph(mask, g.px, gl, x, y, f.scale)
+		mark := markDigit
+		if rs[i] == 'ч' {
+			mark = markHour
+		}
+		markGlyph(mask, g.px, gl, x, y, f.scale, mark)
 		x += (gl.w + f.gap) * f.scale
 	}
-	if g.outline {
-		for y := 0; y < g.px; y++ {
-			for x := 0; x < g.px; x++ {
-				if !mask[y*g.px+x] && nearMask(mask, g.px, x, y) {
-					c.paint(x, y, colorInk, 1)
-				}
+	for y := 0; y < g.px; y++ {
+		for x := 0; x < g.px; x++ {
+			if mask[y*g.px+x] != markNone {
+				continue
+			}
+			if (g.outline && nearMask(mask, g.px, x, y, markDigit)) || nearMask(mask, g.px, x, y, markHour) {
+				c.paint(x, y, colorInk, 1)
 			}
 		}
 	}
-	for i, on := range mask {
-		if on {
+	for i, m := range mask {
+		switch m {
+		case markDigit:
 			c.paint(i%g.px, i/g.px, colorText, 1)
+		case markHour:
+			c.paint(i%g.px, i/g.px, colorHour, 1)
 		}
 	}
 }
 
 // markGlyph отмечает в маске пиксели знака с левым верхним углом (x0, y0), бит — блок scale×scale.
-func markGlyph(mask []bool, n int, gl glyph, x0, y0, scale int) {
+func markGlyph(mask []uint8, n int, gl glyph, x0, y0, scale int, mark uint8) {
 	for row, bits := range gl.rows {
 		for col := 0; col < gl.w; col++ {
 			if bits>>uint(gl.w-1-col)&1 == 0 {
@@ -504,7 +539,7 @@ func markGlyph(mask []bool, n int, gl glyph, x0, y0, scale int) {
 				for dx := 0; dx < scale; dx++ {
 					x, y := x0+col*scale+dx, y0+row*scale+dy
 					if x >= 0 && y >= 0 && x < n && y < n {
-						mask[y*n+x] = true
+						mask[y*n+x] = mark
 					}
 				}
 			}
@@ -512,12 +547,12 @@ func markGlyph(mask []bool, n int, gl glyph, x0, y0, scale int) {
 	}
 }
 
-// nearMask — есть ли отмеченный пиксель среди восьми соседей (x, y).
-func nearMask(mask []bool, n, x, y int) bool {
+// nearMask — есть ли пиксель с отметкой mark среди восьми соседей (x, y).
+func nearMask(mask []uint8, n, x, y int, mark uint8) bool {
 	for dy := -1; dy <= 1; dy++ {
 		for dx := -1; dx <= 1; dx++ {
 			xx, yy := x+dx, y+dy
-			if xx >= 0 && yy >= 0 && xx < n && yy < n && mask[yy*n+xx] {
+			if xx >= 0 && yy >= 0 && xx < n && yy < n && mask[yy*n+xx] == mark {
 				return true
 			}
 		}

@@ -14,6 +14,8 @@ import (
 
 var (
 	white = color.RGBA{0xFF, 0xFF, 0xFF, 0xFF}
+	// hourYellow — «ч» у часов (Ruling T8-8), литерал #FFE066.
+	hourYellow = color.RGBA{0xFF, 0xE0, 0x66, 0xFF}
 	// ink — обводка кнопки, цифр и знак паузы (ТЗ 8.2.1 п. 1), литерал из ТЗ.
 	ink       = color.RGBA{0x0B, 0x1D, 0x5C, 0xFF}
 	iconSizes = []int{16, 20, 24, 32}
@@ -49,13 +51,16 @@ var (
 	sampleLabels = []string{"0", "7", "15", "85", "99", "1ч", "2ч", "10ч", "24ч", "99ч", "∞"}
 )
 
-// inkBox — рамка белых пикселей картинки; ok=false, если белых пикселей нет.
+// isLabel — пиксель надписи или знака: белый или жёлтая «ч».
+func isLabel(c color.RGBA) bool { return c == white || c == hourYellow }
+
+// inkBox — рамка пикселей надписи (белых и жёлтых); ok=false, если их нет.
 func inkBox(img *image.RGBA) (minX, minY, maxX, maxY int, ok bool) {
 	minX, minY = img.Bounds().Dx(), img.Bounds().Dy()
 	maxX, maxY = -1, -1
 	for y := 0; y < img.Bounds().Dy(); y++ {
 		for x := 0; x < img.Bounds().Dx(); x++ {
-			if img.RGBAAt(x, y) == white {
+			if isLabel(img.RGBAAt(x, y)) {
 				minX, minY = min(minX, x), min(minY, y)
 				maxX, maxY = max(maxX, x), max(maxY, y)
 				ok = true
@@ -72,7 +77,7 @@ func inkColumnGroups(img *image.RGBA) int {
 	for x := 0; x < img.Bounds().Dx(); x++ {
 		has := false
 		for y := 0; y < img.Bounds().Dy(); y++ {
-			if img.RGBAAt(x, y) == white {
+			if isLabel(img.RGBAAt(x, y)) {
 				has = true
 				break
 			}
@@ -89,9 +94,12 @@ func inkMask(img *image.RGBA) string {
 	var b strings.Builder
 	for y := 0; y < img.Bounds().Dy(); y++ {
 		for x := 0; x < img.Bounds().Dx(); x++ {
-			if img.RGBAAt(x, y) == white {
+			switch img.RGBAAt(x, y) {
+			case white:
 				b.WriteByte('X')
-			} else {
+			case hourYellow:
+				b.WriteByte('Y')
+			default:
 				b.WriteByte('.')
 			}
 		}
@@ -266,7 +274,17 @@ func TestRenderIconDigitContrast(t *testing.T) {
 				img := RenderIcon(label, tone, px)
 				for y := 0; y < px; y++ {
 					for x := 0; x < px; x++ {
-						if img.RGBAAt(x, y) != white {
+						p := img.RGBAAt(x, y)
+						if p == hourYellow {
+							// Жёлтая «ч» на всех размерах в тёмной обводке (Ruling T8-9).
+							for _, d := range [][2]int{{-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}} {
+								if n := unpremul(img.RGBAAt(x+d[0], y+d[1])); n != hourYellow && !nearColor(n, ink) {
+									t.Fatalf("%v %q %d px: у «ч» в (%d,%d) сосед цвета %v, ждали тёмную обводку", tone, label, px, x, y, n)
+								}
+							}
+							continue
+						}
+						if p != white {
 							continue
 						}
 						for _, d := range [][2]int{{-1, -1}, {0, -1}, {1, -1}, {-1, 0}, {1, 0}, {-1, 1}, {0, 1}, {1, 1}} {
@@ -309,7 +327,7 @@ func TestRenderIconLabelInsideButton(t *testing.T) {
 				// есть непрозрачный пиксель (обводка кнопки или цифр).
 				for y := y0; y <= y1; y++ {
 					for x := x0; x <= x1; x++ {
-						if img.RGBAAt(x, y) != white {
+						if !isLabel(img.RGBAAt(x, y)) {
 							continue
 						}
 						for _, d := range [][2]int{{-1, 0}, {1, 0}, {0, -1}, {0, 1}} {
@@ -473,6 +491,55 @@ func mirrorMask(m string) string {
 	return strings.Join(lines, "\n") + "\n"
 }
 
+// Ловит (визуальная приёмка T8, Ruling T8-8): «ч» у часов не жёлтая или цифры не белые, жёлтое
+// там, где часов нет; у «99ч» на 32 px «ч» вплотную к правому краю.
+func TestRenderIconHourLetterYellow(t *testing.T) {
+	for _, px := range iconSizes {
+		for _, label := range []string{"1ч", "2ч", "10ч", "24ч", "99ч"} {
+			img := RenderIcon(label, ToneGreen, px)
+			last := len([]rune(label)) - 1
+			group, inside := -1, false
+			for x := 0; x < px; x++ {
+				has := false
+				for y := 0; y < px; y++ {
+					if isLabel(img.RGBAAt(x, y)) {
+						has = true
+					}
+				}
+				if has && !inside {
+					group++
+				}
+				inside = has
+				for y := 0; y < px; y++ {
+					c := img.RGBAAt(x, y)
+					if !isLabel(c) {
+						continue
+					}
+					if group == last && c != hourYellow {
+						t.Errorf("%q %d px: пиксель «ч» (%d,%d) цвета %v, ждали жёлтый", label, px, x, y, c)
+					}
+					if group < last && c != white {
+						t.Errorf("%q %d px: пиксель цифры (%d,%d) цвета %v, ждали белый", label, px, x, y, c)
+					}
+				}
+			}
+			if group != last {
+				t.Errorf("%q %d px: видно знаков %d\n%s", label, px, group+1, inkMask(img))
+			}
+			_, _, x1, _, _ := inkBox(img)
+			// Справа от «ч» — её тёмная обводка и не меньше 1 px основы до обводки кнопки.
+			if gap := px - 1 - borderPx[px] - x1; gap < 2 {
+				t.Errorf("%q %d px: от «ч» до обводки кнопки %d px, нужно не меньше 2\n%s", label, px, gap, inkMask(img))
+			}
+		}
+		for _, label := range []string{"45", "99", "0", "∞"} {
+			if n := countColor(RenderIcon(label, ToneGreen, px), hourYellow); n != 0 {
+				t.Errorf("%q %d px: жёлтых пикселей %d, «ч» нет", label, px, n)
+			}
+		}
+	}
+}
+
 // Ловит: мусор в надписи роняет значок или рисует за краем (L-37): неизвестные знаки
 // пропускаются, слишком длинная надпись укорачивается и остаётся внутри обводки.
 func TestRenderIconHostileLabels(t *testing.T) {
@@ -590,7 +657,7 @@ func holes(img *image.RGBA) int {
 	}
 	w, h := x1-x0+1, y1-y0+1
 	seen := make([]bool, w*h)
-	open := func(x, y int) bool { return img.RGBAAt(x0+x, y0+y) != white }
+	open := func(x, y int) bool { return !isLabel(img.RGBAAt(x0+x, y0+y)) }
 	var fill func(x, y int) bool
 	fill = func(x, y int) bool { // true — область дошла до края
 		if x < 0 || y < 0 || x >= w || y >= h {
@@ -666,7 +733,7 @@ func topOfGroup(img *image.RGBA, n int) int {
 	for x := 0; x < img.Bounds().Dx(); x++ {
 		has := false
 		for y := 0; y < img.Bounds().Dy(); y++ {
-			if img.RGBAAt(x, y) == white {
+			if isLabel(img.RGBAAt(x, y)) {
 				has = true
 				if group+boolInt(!inside) == n {
 					top = min(top, y)
@@ -727,30 +794,22 @@ func TestEveryTrayLabelIsDrawnCompletely(t *testing.T) {
 	check(TrayLabel(1<<40, false))
 }
 
-// TestTrayIconSheet пишет лист всех тонов и размеров для визуальной приёмки (visual-reviewer):
-// крупно ×8 на шахматке и 1:1 на тёмной и светлой панели задач. Только по запросу: путь листа
-// в переменной TRAY_ICON_SHEET (go test -run TestTrayIconSheet).
-func TestTrayIconSheet(t *testing.T) {
-	path := os.Getenv("TRAY_ICON_SHEET")
-	if path == "" {
-		t.Skip("лист значков пишется, только если задан TRAY_ICON_SHEET")
-	}
-	rows := []struct {
-		label string
-		tone  IconTone
-	}{
-		{"2ч", ToneGreen}, {"99ч", ToneGreen}, {"99", ToneGreen}, {"∞", ToneGreen},
-		{"45", ToneBlue}, {"12", ToneRed}, {"0", ToneRed},
-		{"", TonePause}, {"", ToneForbidden}, {"", ToneNotChild}, {"", ToneNoData},
-	}
-	const zoom, pad = 8, 16
+// sheetRow — строка листа значков: надпись и тон.
+type sheetRow struct {
+	label string
+	tone  IconTone
+}
+
+// writeIconSheet рисует лист: в каждой строке значки 32, 24, 20 и 16 px крупно ×zoom (каждый
+// пиксель — квадрат без сглаживания, на шахматке, чтобы видна была прозрачность) и 1:1 на
+// тёмной (#1F1F1F) и светлой (#EEF0F3) панели задач.
+func writeIconSheet(t *testing.T, path string, rows []sheetRow, zoom int) {
+	t.Helper()
+	const pad = 16
 	sizes := []int{32, 24, 20, 16}
-	bigW := 0
+	bigW, stripW := 0, 0
 	for _, s := range sizes {
 		bigW += s*zoom + pad
-	}
-	stripW := 0
-	for _, s := range sizes {
 		stripW += s + 6
 	}
 	rowH := 32*zoom + pad
@@ -812,6 +871,32 @@ func TestTrayIconSheet(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Logf("лист значков: %s", path)
+}
+
+// TestTrayIconSheet пишет лист всех тонов и размеров для визуальной приёмки (visual-reviewer):
+// крупно ×8 и 1:1. Только по запросу: путь в TRAY_ICON_SHEET (go test -run TestTrayIconSheet).
+func TestTrayIconSheet(t *testing.T) {
+	path := os.Getenv("TRAY_ICON_SHEET")
+	if path == "" {
+		t.Skip("лист значков пишется, только если задан TRAY_ICON_SHEET")
+	}
+	writeIconSheet(t, path, []sheetRow{
+		{"2ч", ToneGreen}, {"99ч", ToneGreen}, {"99", ToneGreen}, {"∞", ToneGreen},
+		{"45", ToneBlue}, {"12", ToneRed}, {"0", ToneRed},
+		{"", TonePause}, {"", ToneForbidden}, {"", ToneNotChild}, {"", ToneNoData},
+	}, 8)
+}
+
+// TestTrayIconHoursSheet пишет лист вырезов часов против минут («2ч»/«24», «99ч»/«99») крупно ×12
+// и 1:1 — для приёмки жёлтой «ч» (Ruling T8-8). Путь в TRAY_ICON_HOURS_SHEET.
+func TestTrayIconHoursSheet(t *testing.T) {
+	path := os.Getenv("TRAY_ICON_HOURS_SHEET")
+	if path == "" {
+		t.Skip("лист часов пишется, только если задан TRAY_ICON_HOURS_SHEET")
+	}
+	writeIconSheet(t, path, []sheetRow{
+		{"2ч", ToneGreen}, {"24", ToneBlue}, {"99ч", ToneGreen}, {"99", ToneGreen},
+	}, 12)
 }
 
 // icoEntry — запись каталога ICO, прочитанная из байтов.
