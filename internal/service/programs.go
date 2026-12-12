@@ -24,6 +24,10 @@ type progUndoRec struct {
 	programs []Program        // вернуть как было (RestoreProgram)
 	added    []string         // удалить (DeleteProgram): программы не было в списке
 	pending  []PendingProgram // вернуть в «Ждут решения» (RestorePending)
+	// Группы программ (FR-50): groups — вернуть как были (RestoreGroup: «Разъединить»,
+	// переименование), groupsAdded — удалить после возврата программ («Объединить»).
+	groups      []ProgramGroup
+	groupsAdded []int64
 }
 
 // scanFlight — идущее сканирование программ: второй вызов во время первого ждёт его итога, а не
@@ -216,8 +220,11 @@ const (
 	ProgramSourceParent   = "parent"
 )
 
-// displayName — как программа называется во всех показах (D-59): одно место, programs.DisplayName.
-func displayName(p Program) string { return programs.DisplayName(p.CustomName, p.Name, p.Path) }
+// displayName — как программа называется во всех показах (D-59): одно место; участник группы —
+// названием группы (FR-50: журнал, плашки, окно).
+func displayName(p Program) string {
+	return programs.GroupDisplayName(p.GroupName, p.CustomName, p.Name, p.Path)
+}
 
 // programName — название из файла для списка: из свойств файла, иначе из пути (без своего названия).
 func programName(name, path string) string {
@@ -274,7 +281,8 @@ func (s *Service) reloadPrograms() bool {
 	}
 	entries := make([]programs.Entry, 0, len(list))
 	for _, p := range list {
-		entries = append(entries, programs.Entry{Path: p.Path, Name: p.Name, CustomName: p.CustomName, Category: p.Category, Fingerprint: p.Fingerprint, Publisher: p.Publisher, Hidden: p.Hidden, Parent: p.Source == ProgramSourceParent})
+		entries = append(entries, programs.Entry{Path: p.Path, Name: p.Name, CustomName: p.CustomName, Category: p.Category, Fingerprint: p.Fingerprint, Publisher: p.Publisher, Hidden: p.Hidden, Parent: p.Source == ProgramSourceParent,
+			GroupID: p.GroupID, GroupName: p.GroupName})
 	}
 	s.classifier.Reload(entries)
 	return true

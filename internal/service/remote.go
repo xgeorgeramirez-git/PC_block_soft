@@ -63,6 +63,7 @@ type remoteState struct {
 	code      string // последний показанный код привязки: окно держит его, пока телефон не прислал pair2
 	codeExp   int64
 	wg        sync.WaitGroup // reapLink: ожидание горутин остановленных связей
+	acts      actsState      // журнал ждущих действий телефона (acts.go)
 
 	// Крючки тестов: задаются до запуска связи и дальше не меняются.
 	beforeApplyLock func() // ApplyCommand до s.mu
@@ -258,84 +259,69 @@ func (s *Service) remoteGen(gen int64) bool {
 	return !s.stopping && s.rem.link != nil && gen != 0 && gen == s.rem.link.Gen()
 }
 
-// ApplyCommand — команда телефона под одной s.mu: поколение → seq → запись seq → доп. время тем же
-// путём, что кнопки окна (changeExtra, источник «телефон»). Команда применяется не больше одного
-// раза: seq записан раньше доп. времени, после перезапуска повтор отсекается.
-func (h remoteHost) ApplyCommand(gen, seq, childID int64, delta int) (string, string, int64) {
+// ApplyCommand — команда телефона под одной s.mu: поколение → ворота (seq или id ждущего действия,
+// takeRemote, запись до эффекта) → доп. время тем же путём, что кнопки окна (changeExtra, источник
+// «телефон») → итог по id (endAct). Команда применяется не больше одного раза: seq или id записан
+// раньше доп. времени, после перезапуска повтор отсекается.
+func (h remoteHost) ApplyCommand(gen int64, g remote.ActGate, childID int64, delta int) (string, string, int64) {
 	s := h.s
-	if s.rem.beforeApplyLock != nil {
-		s.rem.beforeApplyLock()
+	defer h.lockRemote()()
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
-		return "", code, last
-	}
+	msg, code := s.applyExtra(childID, delta)
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
+}
+
+// applyExtra — доп. время с телефона после ворот (под s.mu).
+func (s *Service) applyExtra(childID int64, delta int) (string, string) {
 	cs := s.children[childID]
 	if cs == nil {
-		return "", remote.ErrCodeNoChild, seq
+		return "", remote.ErrCodeNoChild
 	}
 	if delta == 0 || delta > core.MaxExtraMin || delta < -core.MaxExtraMin {
-		return "", remote.ErrCodeRange, seq
+		return "", remote.ErrCodeRange
 	}
 	s.real = s.cfg.RealNow()
 	rep, ok := s.changeExtra(cs, delta, extraFromPhone, s.real)
 	if !ok {
-		return "", remote.ErrCodeRange, seq
+		return "", remote.ErrCodeRange
 	}
-	return rep.Message, "", seq
+	return rep.Message, ""
 }
 
-// takeRemoteSeq — общая часть команд телефона (разделы 5, 5б) под s.mu: поколение → привязка →
-// seq больше последнего → запись LastSeq = seq до эффекта. code "" — номер записан, команду можно
-// применять; иначе отказ и последний принятый номер.
-func (s *Service) takeRemoteSeq(gen, seq int64) (string, int64) {
-	st := s.rem.st
-	if !s.remoteGen(gen) {
-		return remote.ErrCodeStale, st.LastSeq
-	}
-	if st.Phone == nil || st.Phone.ID == s.rem.unpairing {
-		return remote.ErrCodeNotPaired, st.LastSeq
-	}
-	if seq <= st.LastSeq {
-		return remote.ErrCodeReplay, st.LastSeq
-	}
-	next := st
-	next.LastSeq = seq
-	if err := s.writeRemote(next); err != nil {
-		// Номер не записан — команду не применяем: после перезапуска она прошла бы второй раз.
-		s.logRate("remote-seq", "связь с телефоном: номер команды не записан, команда не применена: %v", err)
-		return remote.ErrCodeStale, st.LastSeq
-	}
-	return "", seq
-}
-
-// ApplyNoForbidden — «снять запрет на сегодня» с телефона (протокол 5б) под одной s.mu: номер
-// записан до эффекта (takeRemoteSeq), снятие — тем же путём, что кнопка окна (setNoForbidden,
-// источник «телефон»). Уже снят или сегодня запретных часов нет — ok с сообщением, без журнала.
-func (h remoteHost) ApplyNoForbidden(gen, seq, childID int64) (string, string, int64) {
+// ApplyNoForbidden — «снять запрет на сегодня» с телефона (протокол 5б) под одной s.mu: ворота
+// (takeRemote, запись до эффекта), снятие — тем же путём, что кнопка окна (setNoForbidden, источник
+// «телефон»), итог по id (endAct). Уже снят или сегодня запретных часов нет — ok с сообщением, без
+// журнала.
+func (h remoteHost) ApplyNoForbidden(gen int64, g remote.ActGate, childID int64) (string, string, int64) {
 	s := h.s
-	if s.rem.beforeApplyLock != nil {
-		s.rem.beforeApplyLock()
+	defer h.lockRemote()()
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
-		return "", code, last
-	}
+	msg, code := s.applyNoForbidden(childID)
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
+}
+
+func (s *Service) applyNoForbidden(childID int64) (string, string) {
 	cs := s.children[childID]
 	if cs == nil {
-		return "", remote.ErrCodeNoChild, seq
+		return "", remote.ErrCodeNoChild
 	}
 	s.real = s.cfg.RealNow()
 	switch f, _ := s.forbidToday(cs); f {
 	case remote.ForbidCleared:
-		return textRemoteForbidAlready, "", seq
+		return textRemoteForbidAlready, ""
 	case remote.ForbidNone:
-		return textRemoteForbidNone, "", seq
+		return textRemoteForbidNone, ""
 	}
 	s.setNoForbidden(cs, true, extraFromPhone)
-	return textRemoteForbidLifted, "", seq
+	return textRemoteForbidLifted, ""
 }
 
 // Ответы телефону на «снять запрет на сегодня» (протокол 5б).

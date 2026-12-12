@@ -40,8 +40,11 @@ import ru.atlas404.pcblock.R
 import ru.atlas404.pcblock.proto.Category
 import ru.atlas404.pcblock.proto.Format
 import ru.atlas404.pcblock.proto.PendingView
+import ru.atlas404.pcblock.proto.Presence
+import ru.atlas404.pcblock.proto.Problem
 import ru.atlas404.pcblock.proto.Proto
 import ru.atlas404.pcblock.proto.Remain
+import ru.atlas404.pcblock.store.SavedAction
 
 /** Действия карточки ребёнка: всё, что открывает экраны или шлёт команды. */
 class CardActions(
@@ -54,18 +57,16 @@ class CardActions(
     val onClearForbidden: () -> Unit,
     val onEndBreak: () -> Unit,
     val onRules: () -> Unit,
+    val onCancelAct: (String) -> Unit = {},
+    val onCloseAct: (String) -> Unit = {},
 )
 
-/** «За компьютером с 18:20» / «Не за компьютером с 17:05»; статистики нет — «Данные на HH:MM». */
+/**
+ * «За компьютером с 18:20» / «Не за компьютером с 17:05»; статистики нет — «Данные на HH:MM». После выключения
+ * или сна компьютера сидевший — «Не за компьютером с <powerMs>» (FB-48, Presence.of).
+ */
 @Composable
-private fun presence(child: Proto.Child, reportTs: Long): String {
-    val t = child.today ?: return stringResource(R.string.data_at, clockText(reportTs))
-    return when {
-        t.nowAt && t.sinceMs > 0 -> stringResource(R.string.stats_at_pc_since, clockText(t.sinceMs))
-        !t.nowAt && t.sinceMs > 0 -> stringResource(R.string.stats_away_since, clockText(t.sinceMs))
-        else -> stringResource(R.string.stats_away)
-    }
-}
+private fun presence(child: Proto.Child, report: Proto.Report): String = presenceText(Presence.of(child, report))
 
 /** Доля остатка для полосы: остаток / (потрачено + остаток); без лимита — полная. */
 private fun remainFraction(child: Proto.Child): Float {
@@ -89,7 +90,12 @@ fun ChildCard(
     note: CmdNote?,
     lastSeenMs: Long,
     actions: CardActions,
+    acts: List<SavedAction> = emptyList(),
+    cancelBusy: String? = null,
+    actProblem: Problem? = null,
 ) {
+    // Ждущие действия этого ребёнка (FR-49): общие (промокоды, решения) — на своих экранах.
+    val actViews = rememberActViews(acts) { it.child == child.id }
     AppCard {
         // ---------- шапка ----------
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -104,7 +110,7 @@ fun ChildCard(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.semantics { heading() },
                 )
-                MutedText(presence(child, report.ts))
+                MutedText(presence(child, report))
             }
             child.bankMin?.let { min ->
                 val bank = limitText(min.toLong())
@@ -189,6 +195,16 @@ fun ChildCard(
                 Spacer(Modifier.weight(1f))
             }
         }
+
+        // ---------- ждут компьютер (FR-49, UX-сценарий 1) ----------
+        HeldActsList(
+            views = actViews,
+            cancelBusy = cancelBusy,
+            problem = actProblem,
+            lastSeenMs = lastSeenMs,
+            onCancel = actions.onCancelAct,
+            onClose = actions.onCloseAct,
+        )
 
         // ---------- ждут решения (FR-47) ----------
         val pendingLine = PendingView.lineFor(
@@ -420,7 +436,7 @@ fun ChildCompact(child: Proto.Child, index: Int, report: Proto.Report, onExpand:
         stringResource(R.string.card_left_short, durationText(Remain.remainMinutes(child.leftSec) * 60))
     }
     val desc = stringResource(R.string.card_open_desc, child.name, leftDesc)
-    val pres = presence(child, report.ts)
+    val pres = presence(child, report)
     Row(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp),

@@ -63,12 +63,15 @@ func PlaqueStyleOf(kind string, allowed bool) (PlaqueStyle, bool) {
 	return PlaqueStyle{}, false
 }
 
-// SplitPlaque делит плашку предупреждения по окнам: табло за 30/15/5 мин — общая карточка (board),
-// плашки «Игрового лобби» — своё окно (plaque), остальное — текстовая плашка (text).
+// SplitPlaque делит плашку предупреждения по окнам «Игрового лобби»: табло за 30/15/5 мин и «ПОРА
+// ОТДОХНУТЬ» — окно табло (board), плашки про программы и сайты — своё окно (plaque), короткие плашки и
+// плашка 1 мин — окно плашки (text). Ровно одно из трёх не nil, если w не nil.
 func SplitPlaque(w *WarningView) (board, text, plaque *WarningView) {
 	board, text = SplitPlate(w)
-	if text != nil && text.Sticker != "" {
-		return board, nil, text
+	if text != nil {
+		if _, ok := PlaqueStyleOf(text.Kind, text.Allowed); ok {
+			return board, nil, text
+		}
 	}
 	return board, text, nil
 }
@@ -119,10 +122,25 @@ const (
 // (её пиксели ловят клики, PL-86). Без кнопки Btn пустой; без заголовка Title нулевой высоты.
 type PlaqueLayout struct {
 	W, H                                            int32
-	Panel, Shadow, Sticker, Title, Text, Btn, Close Rect
+	Panel, Shadow, Sticker, Title, Text, Btn, Close Rect  // Close пустой — без крестика (плашка 1 мин)
 	TitlePx, TextPx, BtnPx                          int   // размеры шрифтов при 96 dpi
 	Radius, Border, BtnRadius, CloseRadius          int32 // скругления и рамка
 	Hi, BtnStrip, BtnShadow                         int32 // блик панели, нижняя полоса и тень кнопки
+
+	// Короткие плашки, «Осталась 1 минута» и табло (lobby.go, D-127, D-131); у плашек про программы
+	// пустые. Count — крупный отсчёт «00:59», Hint — подсказка под кнопками, Btns — кнопки плашки 1 мин
+	// (BtnTones: lobbyGold или lobbyGreen), Tag и TagText — значок раздела табло и подпись, Tiles —
+	// плитки «часы : минуты : секунды» по две цифры, TileLabels — подписи под парами, Colons — двоеточия.
+	Count, Hint, Tag, TagText Rect
+	Btns                      [2]Rect
+	BtnTones                  [2]int
+	NBtns                     int
+	Tiles                     [6]Rect
+	TileLabels                [3]Rect
+	Colons                    [2]Rect
+	CountPx, HintPx, TagPx    int // размеры шрифтов при 96 dpi
+	DigitPx, ColonPx, LabelPx int
+	TileRadius, TagRadius     int32
 }
 
 // PlaqueMeasure — ширина и высота текста s шрифтом px (размер при 96 dpi) жирности weight в ширину

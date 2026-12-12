@@ -68,6 +68,8 @@ type Program struct {
 	DecidedAt   int64  // момент решения родителя, UTC мс; 0 — нет (NULL)
 	Hidden      bool   // родитель скрыл программу (D-57, RF9-1); категория сохраняется
 	CustomName  string // своё название родителя (D-59), до 60 символов; пусто — название из файла (Name)
+	GroupID     int64  // группа программ (FR-50, D-129); 0 — не в группе (NULL)
+	GroupName   string // название группы при чтении (program_groups.name); при записи не используется
 }
 
 // maxCustomName — наибольшая длина своего названия в символах (D-59, CHECK programs.custom_name).
@@ -98,33 +100,39 @@ func nullableMs(ms int64) any {
 	return ms
 }
 
-const programColumns = `id, exe_path, display_name, publisher, category, source, fingerprint, app_root, decided_at, hidden, custom_name`
+// programSelect читает программы с названием группы (FR-50); условие и порядок — по псевдониму p.
+const programSelect = `SELECT p.id, p.exe_path, p.display_name, p.publisher, p.category, p.source, p.fingerprint, p.app_root,
+	p.decided_at, p.hidden, p.custom_name, COALESCE(p.group_id, 0), COALESCE(g.name, '')
+	FROM programs p LEFT JOIN program_groups g ON g.id = p.group_id`
 
-// scanProgram читает строку programColumns.
+// scanProgram читает строку programSelect.
 func scanProgram(sc interface{ Scan(...any) error }) (Program, error) {
 	var p Program
 	var decided sql.NullInt64
-	if err := sc.Scan(&p.ID, &p.Path, &p.Name, &p.Publisher, &p.Category, &p.Source, &p.Fingerprint, &p.AppRoot, &decided, &p.Hidden, &p.CustomName); err != nil {
+	if err := sc.Scan(&p.ID, &p.Path, &p.Name, &p.Publisher, &p.Category, &p.Source, &p.Fingerprint, &p.AppRoot, &decided, &p.Hidden, &p.CustomName,
+		&p.GroupID, &p.GroupName); err != nil {
 		return Program{}, err
 	}
 	p.DecidedAt = decided.Int64
 	return p, nil
 }
 
-// upsertProgram записывает программу целиком (вставка или замена всех полей по пути).
+// upsertProgram записывает программу целиком (вставка или замена всех полей по пути, в том числе
+// группы: «Отменить» возвращает участие в группе, FR-50). GroupName не пишется.
 func upsertProgram(ex execer, p Program) error {
-	_, err := ex.Exec(`INSERT INTO programs (exe_path, display_name, publisher, category, source, fingerprint, app_root, decided_at, hidden, custom_name)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	_, err := ex.Exec(`INSERT INTO programs (exe_path, display_name, publisher, category, source, fingerprint, app_root, decided_at, hidden, custom_name, group_id)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (exe_path) DO UPDATE SET display_name = excluded.display_name, publisher = excluded.publisher,
 			category = excluded.category, source = excluded.source, fingerprint = excluded.fingerprint,
 			app_root = excluded.app_root, decided_at = excluded.decided_at, hidden = excluded.hidden,
-			custom_name = excluded.custom_name`,
-		p.Path, p.Name, p.Publisher, p.Category, p.Source, p.Fingerprint, p.AppRoot, nullableMs(p.DecidedAt), p.Hidden, p.CustomName)
+			custom_name = excluded.custom_name, group_id = excluded.group_id`,
+		p.Path, p.Name, p.Publisher, p.Category, p.Source, p.Fingerprint, p.AppRoot, nullableMs(p.DecidedAt), p.Hidden, p.CustomName,
+		nullableMs(p.GroupID))
 	return err
 }
 
-// UpsertProgram записывает программу по пути (вставка или замена всех полей, кроме ID).
-// Путь и имя обязательны, категория и источник — из списков схемы (ErrInvalid).
+// UpsertProgram записывает программу по пути (вставка или замена всех полей, кроме ID, вместе с
+// группой GroupID: 0 — не в группе). Путь и имя обязательны, категория и источник — из списков схемы (ErrInvalid).
 func (s *Store) UpsertProgram(p Program) error {
 	if err := checkProgram(p); err != nil {
 		return err
@@ -175,7 +183,7 @@ func (s *Store) SeedPrograms(ps []Program) (int, error) {
 
 // GetProgram читает программу по пути. Нет такой: Program{}, false, nil.
 func (s *Store) GetProgram(path string) (Program, bool, error) {
-	p, err := scanProgram(s.db.QueryRow(`SELECT `+programColumns+` FROM programs WHERE exe_path = ?`, path))
+	p, err := scanProgram(s.db.QueryRow(programSelect+` WHERE p.exe_path = ?`, path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Program{}, false, nil
 	}
@@ -187,7 +195,7 @@ func (s *Store) GetProgram(path string) (Program, bool, error) {
 
 // ListPrograms возвращает все программы по имени (при равных именах — по пути). Нет программ: []Program{}.
 func (s *Store) ListPrograms() ([]Program, error) {
-	rows, err := s.db.Query(`SELECT ` + programColumns + ` FROM programs ORDER BY display_name, exe_path`)
+	rows, err := s.db.Query(programSelect + ` ORDER BY p.display_name, p.exe_path`)
 	if err != nil {
 		return nil, fmt.Errorf("storage: список программ: %w", err)
 	}
@@ -207,9 +215,10 @@ func (s *Store) ListPrograms() ([]Program, error) {
 }
 
 // SetProgramsCategory — решение родителя по списку программ (FR-20, массовая смена): категория
-// category, источник «родитель», момент at (UTC мс). Пути, которых нет в списке, и программы, уже
-// отнесённые родителем к этой категории, не трогаются. Одной транзакцией; возвращает прежние
-// значения изменённых программ (для «Отменить»), без изменений — []Program{}.
+// category, источник «родитель», момент at (UTC мс). Путь участника группы меняет всех участников
+// (R-5, FR-50: решение группы одно). Пути, которых нет в списке, и программы, уже отнесённые
+// родителем к этой категории, не трогаются. Одной транзакцией; возвращает прежние значения
+// изменённых программ (для «Отменить»), без изменений — []Program{}.
 func (s *Store) SetProgramsCategory(paths []string, category string, at int64) ([]Program, error) {
 	if !programCategories[category] {
 		return nil, fmt.Errorf("%w: категория программы %q", ErrInvalid, category)
@@ -219,15 +228,12 @@ func (s *Store) SetProgramsCategory(paths []string, category string, at int64) (
 		return nil, fmt.Errorf("storage: сменить категорию программ: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	rows, err := withGroupMembers(tx, paths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: сменить категорию программ: %w", err)
+	}
 	changed := []Program{}
-	for _, path := range paths {
-		p, err := scanProgram(tx.QueryRow(`SELECT `+programColumns+` FROM programs WHERE exe_path = ?`, path))
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("storage: сменить категорию программ: %w", err)
-		}
+	for _, p := range rows {
 		if p.Category == category && p.Source == SourceParent {
 			continue
 		}
@@ -244,25 +250,22 @@ func (s *Store) SetProgramsCategory(paths []string, category string, at int64) (
 }
 
 // SetProgramsHidden скрывает (hidden = true) или снова показывает программы по списку путей
-// (D-57, RF9-1): меняется только флаг, категория, источник и момент решения остаются. Пути,
-// которых нет в списке, «системные» программы и программы, у которых флаг уже такой, не
-// трогаются. Одной транзакцией; возвращает прежние значения изменённых (для «Отменить»), без
-// изменений — []Program{}.
+// (D-57, RF9-1): меняется только флаг, категория, источник и момент решения остаются. Путь
+// участника группы меняет всех участников (R-5, FR-50). Пути, которых нет в списке, «системные»
+// программы и программы, у которых флаг уже такой, не трогаются. Одной транзакцией; возвращает
+// прежние значения изменённых (для «Отменить»), без изменений — []Program{}.
 func (s *Store) SetProgramsHidden(paths []string, hidden bool) ([]Program, error) {
 	tx, err := s.db.Begin()
 	if err != nil {
 		return nil, fmt.Errorf("storage: скрыть программы: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
+	rows, err := withGroupMembers(tx, paths)
+	if err != nil {
+		return nil, fmt.Errorf("storage: скрыть программы: %w", err)
+	}
 	changed := []Program{}
-	for _, path := range paths {
-		p, err := scanProgram(tx.QueryRow(`SELECT `+programColumns+` FROM programs WHERE exe_path = ?`, path))
-		if errors.Is(err, sql.ErrNoRows) {
-			continue
-		}
-		if err != nil {
-			return nil, fmt.Errorf("storage: скрыть программы: %w", err)
-		}
+	for _, p := range rows {
 		if p.Hidden == hidden || p.Category == ProgramSystem {
 			continue
 		}
@@ -291,7 +294,7 @@ func (s *Store) SetProgramName(path, name string) (Program, bool, error) {
 		return Program{}, false, fmt.Errorf("storage: переименовать программу: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
-	p, err := scanProgram(tx.QueryRow(`SELECT `+programColumns+` FROM programs WHERE exe_path = ?`, path))
+	p, err := scanProgram(tx.QueryRow(programSelect+` WHERE p.exe_path = ?`, path))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Program{}, false, nil
 	}

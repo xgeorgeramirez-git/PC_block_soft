@@ -312,6 +312,54 @@
     <string name="pending_empty">Программ, ждущих решения, нет</string>
     <string name="pending_sending">Отправляем решение…</string>
 
+    <!-- Действия ждут компьютер (FR-49, протокол 5ж) -->
+    <string name="act_block_waiting">Ждёт компьютера</string>
+    <string name="act_block_title">Действия с телефона</string>
+    <string name="act_mark_waiting">Ждёт: компьютер не в сети</string>
+    <string name="act_mark_handed">Уже у компьютера</string>
+    <string name="act_mark_canceled">Отменено</string>
+    <string name="act_mark_done">Выполнено: %1$s</string>
+    <string name="act_mark_done_plain">Выполнено</string>
+    <string name="act_mark_failed">Не выполнено: %1$s</string>
+    <string name="act_mark_unknown">Итог неизвестен, проверьте на компьютере</string>
+    <string name="act_mark_not_run">Не выполнено: компьютер не включали</string>
+    <string name="act_why_changed">правила изменились на компьютере</string>
+    <string name="act_why_decided">решение уже принято</string>
+    <string name="act_why_promo_gone">кода уже нет</string>
+    <string name="act_why_promo_exists">такой код уже есть</string>
+    <string name="act_why_promo_gen">не получилось придумать столько разных кодов</string>
+    <string name="act_why_no_child">ребёнок не найден</string>
+    <string name="act_why_not_run">компьютер не включали</string>
+    <string name="act_why_other">компьютер не принял действие</string>
+    <string name="act_cancel">Отменить</string>
+    <string name="act_cancel_desc">Отменить: %1$s</string>
+    <string name="act_close">Убрать</string>
+    <string name="act_close_desc">Убрать: %1$s</string>
+    <string name="act_item">%1$s · %2$s</string>
+    <string name="act_item_desc">%1$s, отправлено в %2$s. %3$s</string>
+    <string name="act_queued">Ждёт: компьютер не в сети. Выполнится, когда компьютер включат, до конца дня</string>
+    <string name="act_decide_waiting">Решение ждёт компьютер</string>
+    <string name="act_label_plus">+%1$d мин</string>
+    <string name="act_label_minus">−%1$d мин</string>
+    <string name="act_label_no_forbidden">Снять запрет на сегодня</string>
+    <string name="act_label_end_break">Закончить перерыв</string>
+    <string name="act_label_bank_add">Положить %1$d мин в копилку</string>
+    <string name="act_label_bank_clear">Обнулить копилку</string>
+    <string name="act_label_promo_create">Промокод %1$s</string>
+    <string name="act_label_promo_gen">Придумать коды: %1$d</string>
+    <string name="act_label_promo_delete">Удалить код %1$s</string>
+    <string name="act_label_decide">Решение о «%1$s»: %2$s</string>
+    <string name="act_label_limits">Лимиты</string>
+    <string name="act_label_forbid">Запретные часы</string>
+    <string name="act_label_rules">Лимиты и запретные часы</string>
+    <string name="act_cat_games">игра</string>
+    <string name="act_cat_study">учёба</string>
+    <string name="act_cat_other">прочее</string>
+    <string name="act_cat_blocked">запретить</string>
+    <string name="err_held_unknown">Итог неизвестен, проверьте на компьютере</string>
+    <string name="err_held_expired">Не выполнено: компьютер не включали</string>
+    <string name="rules_save_queued">Сохранение ждёт компьютер: выполнится, когда компьютер включат, до конца дня</string>
+
     <!-- Настройки -->
     <string name="settings_title">Настройки</string>
     <string name="settings_pc">Компьютер</string>

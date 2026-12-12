@@ -351,7 +351,7 @@ func TestPlaqueContrast(t *testing.T) {
 
 // Ловит (D-111, Review Focus 8): «Восклицание» на каждую повторную отправку той же плашки (служба
 // повторяет её раз в 5 с), нет звука у новой плашки, «Уведомление» у разрешения не то, плашка и звук
-// под экраном блокировки; плашка сбоя кнопки со звуком.
+// под экраном блокировки; плашка сбоя кнопки со звуком (она тоже «Лобби», D-127, но молчит).
 func TestPlaqueSoundOncePerPlate(t *testing.T) {
 	r := newCtRig()
 	r.svc.test = true
@@ -375,8 +375,9 @@ func TestPlaqueSoundOncePerPlate(t *testing.T) {
 	if v := r.poll(); v.Warning == nil || v.Warning.Sticker != "033" || !v.Warning.Allowed {
 		t.Fatalf("плашка решения %+v", v.Warning)
 	}
-	r.ctl.model.OnPlateNotice(r.clk.Now(), "Не получилось. Попробуй ещё раз") // сбой кнопки: прежняя плашка, без звука
-	if v := r.ctl.View(); v.Warning == nil || v.Warning.Kind != ipc.PlateNotice || v.Warning.Sticker != "" {
+	// Сбой кнопки: короткая плашка «Лобби» со стикером 084 (D-127), но без звука (8.2.2 п. 5).
+	r.ctl.model.OnPlateFailed(r.clk.Now(), "Не получилось. Попробуй ещё раз")
+	if v := r.ctl.View(); v.Warning == nil || v.Warning.Kind != ipc.PlateNotice || v.Warning.Sticker != "084" || v.Warning.Title != "Не получилось" {
 		t.Fatalf("плашка сбоя %+v", v.Warning)
 	}
 	// Под экраном блокировки: ни плашки, ни звука.

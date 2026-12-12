@@ -7,8 +7,8 @@ import (
 	"image"
 )
 
-// IconSides — стороны значка в ICO: 100, 150 и 200 % масштаба Windows.
-var IconSides = []int{size100, size150, size200}
+// IconSides — стороны значка в ICO: 100, 125, 150 и 200 % масштаба Windows.
+var IconSides = []int{size100, size125, size150, size200}
 
 // PickSide выбирает из IconSides ближайшую сторону не меньше нужной: чуть больший значок
 // Windows ужимает чище, чем растягивает меньший.
@@ -21,11 +21,22 @@ func PickSide(px int) int {
 	return IconSides[len(IconSides)-1]
 }
 
+// IconSideFor — сторона значка у часов по системной метрике малого значка smIconPx
+// (SM_CXSMICON) и dpi системы: берётся большая из двух оценок (16 px при 96 dpi), чтобы сбой
+// метрики (0) или неосведомлённость о dpi не дали мыльный значок 16 px при 125…200 %.
+func IconSideFor(smIconPx, dpi int) int {
+	want := smIconPx
+	if dpi > 0 {
+		want = max(want, (size100*dpi+48)/96)
+	}
+	return PickSide(want)
+}
+
 // BuildICO рисует значок во всех размерах и упаковывает в ICO.
-func BuildICO(label string, st Status) ([]byte, error) {
+func BuildICO(label string, tone IconTone) ([]byte, error) {
 	imgs := make([]image.Image, 0, len(IconSides))
 	for _, side := range IconSides {
-		imgs = append(imgs, RenderIcon(label, st, side))
+		imgs = append(imgs, RenderIcon(label, tone, side))
 	}
 	return EncodeICO(imgs...)
 }

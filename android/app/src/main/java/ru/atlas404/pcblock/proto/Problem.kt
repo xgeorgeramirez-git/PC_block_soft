@@ -47,6 +47,10 @@ enum class Problem(val resName: String) {
     RULES_INVALID("err_rules_invalid"),
     PC_OLD_RULES("err_pc_old_rules"),
     NOTE_EXPIRED("err_note_expired"),
+
+    // Протокол 1.7 (раздел 5ж): ответ на ждущее действие — итог не сохранился или пришло после срока.
+    HELD_UNKNOWN("err_held_unknown"),
+    HELD_EXPIRED("err_held_expired"),
     ;
 
     companion object {
@@ -81,6 +85,8 @@ enum class Problem(val resName: String) {
                 Proto.OP_RULES_GET, Proto.OP_RULES_SET, Proto.OP_END_BREAK -> PC_OLD_RULES
                 else -> RANGE
             }
+            "unknown" -> HELD_UNKNOWN
+            "expired" -> HELD_EXPIRED
             "changed" -> RULES_CHANGED
             "invalid" -> RULES_INVALID
             "promo_exists" -> PROMO_EXISTS

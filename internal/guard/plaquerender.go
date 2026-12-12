@@ -59,6 +59,20 @@ func RenderPlaqueBase(l PlaqueLayout, hotBtn, hotClose bool) []byte {
 // прежнее содержимое стирается. Отдельной копии основы окно не держит (NFR-5): прозрачность после
 // текста возвращает PlaqueFixTextAlpha, под стикером — заплатка PlaquePatch. false — буфер не размера окна.
 func RenderPlaqueInto(buf []byte, l PlaqueLayout, hotBtn, hotClose bool) bool {
+	return RenderLobbyInto(buf, l, "", LobbyHot{Btn: hotBtn, Close: hotClose, Btns: -1})
+}
+
+// LobbyHot — что под мышью или нажато: кнопка «Попросить сейчас», крестик, кнопка плашки 1 мин (номер,
+// -1 — ни одна).
+type LobbyHot struct {
+	Btn, Close bool
+	Btns       int
+}
+
+// RenderLobbyInto рисует основу окна «Игрового лобби» любого вида (RenderPlaqueInto) и блоки новых видов
+// (lobbyrender.go): кнопки плашки 1 мин, значок раздела tag, плитки табло. Крестик — только если он есть
+// в раскладке.
+func RenderLobbyInto(buf []byte, l PlaqueLayout, tag string, hot LobbyHot) bool {
 	w, h := l.W, l.H
 	if w <= 0 || h <= 0 || len(buf) != int(w)*int(h)*4 {
 		return false
@@ -72,28 +86,21 @@ func RenderPlaqueInto(buf []byte, l PlaqueLayout, hotBtn, hotClose bool) bool {
 	plaqueInsetBand(buf, w, h, inner, innerRad, l.Hi, PlaqueHiRGB, 1)
 
 	if b := l.Btn; b != (Rect{}) {
-		noteFillRound(buf, w, h, plaqueShift(b, l.BtnShadow), l.BtnRadius, PlaqueInkRGB)
-		noteFillRound(buf, w, h, b, l.BtnRadius, PlaqueInkRGB)
-		bi := plaqueInset(b, l.Border)
-		rad := max(0, l.BtnRadius-l.Border)
-		top, mid := uint32(plaqueBtnTop), uint32(plaqueBtnMid)
-		if hotBtn {
-			top, mid = plaqueBtnHotTop, plaqueBtnHotMid
-		}
-		cover := func(x, y float64) float64 { return noteCover(noteSDF(x, y, bi, float64(rad))) }
-		span := math.Max(1, 0.55*float64(bi.Bottom-bi.Top))
-		for y := bi.Top - 1; y <= bi.Bottom; y++ {
-			c := plaqueLerp(top, mid, (float64(y-bi.Top)+0.5)/span)
-			notePaint(buf, w, h, Rect{Left: bi.Left - 1, Top: y, Right: bi.Right + 1, Bottom: y + 1}, c, 1, cover)
-		}
-		plaqueInsetBand(buf, w, h, bi, rad, -l.BtnStrip, plaqueBtnLow, 1)
-		plaqueInsetBand(buf, w, h, bi, rad, l.Hi, 0xFFFFFF, 0.55)
+		lobbyButton(buf, l, b, lobbyGold, hot.Btn)
 	}
+	for i := 0; i < l.NBtns; i++ {
+		lobbyButton(buf, l, l.Btns[i], l.BtnTones[i], hot.Btns == i)
+	}
+	lobbyTiles(buf, l)
+	lobbyBadge(buf, l, tag)
 
 	c := l.Close
+	if c == (Rect{}) {
+		return true
+	}
 	noteFillRound(buf, w, h, c, l.CloseRadius, PlaqueInkRGB)
 	fill := uint32(PlaqueCloseRGB)
-	if hotClose {
+	if hot.Close {
 		fill = plaqueCloseHot
 	}
 	noteFillRound(buf, w, h, plaqueInset(c, l.Border), max(0, l.CloseRadius-l.Border), fill)
@@ -114,16 +121,14 @@ const plaqueTextPad = 4
 
 // PlaqueFixTextAlpha возвращает непрозрачность пикселям текста в буфере окна dst: шрифт системы в DIB
 // пишет альфу 0, а под текстом всегда непрозрачная панель. Правятся только места текста (заголовок,
-// текст, кнопка) с запасом plaqueTextPad и только внутри панели: прозрачные углы окна не трогаются.
+// текст, кнопки, отсчёт, подсказка, подпись значка, плитки и подписи, lobbyTextRects) с запасом
+// plaqueTextPad и только внутри панели: прозрачные углы окна не трогаются.
 func PlaqueFixTextAlpha(dst []byte, l PlaqueLayout, dpi int) {
 	if len(dst) != int(l.W)*int(l.H)*4 {
 		return
 	}
 	pad := Scaled(plaqueTextPad, dpi)
-	for _, r := range []Rect{l.Title, l.Text, l.Btn} {
-		if r == (Rect{}) {
-			continue
-		}
+	for _, r := range lobbyTextRects(l) {
 		x0, y0 := max(r.Left-pad, 0), max(r.Top-pad, 0)
 		x1, y1 := min(r.Right+pad, l.W), min(r.Bottom+pad, l.H)
 		for y := y0; y < y1; y++ {

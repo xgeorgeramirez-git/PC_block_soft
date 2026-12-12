@@ -315,7 +315,8 @@ func TestNoticeCommandShowsAddedPlateWithoutThresholdEvent(t *testing.T) {
 	r.svc.status = ctRunningStatus(3600)
 	r.svc.cmds = []ipc.GuardCommand{{Kind: ipc.GuardCmdNotice, Text: "Добавлено 30 минут"}}
 	v := r.poll()
-	if v.Warning == nil || v.Warning.Text != "Добавлено 30 минут" || len(v.Warning.Buttons) != 0 {
+	// Кнопка у «Добавлено» одна — крестик (8.2.2 п. 5, D-131).
+	if v.Warning == nil || v.Warning.Text != "Добавлено 30 минут" || len(v.Warning.Buttons) != 1 || v.Warning.Buttons[0].Button != ButtonWarningClose {
 		t.Fatalf("плашка «Добавлено»: %+v", v.Warning)
 	}
 	r.ctl.PollOnce()

@@ -2130,6 +2130,9 @@ async function rowsEven(page: Page) {
       const name = row.getAttribute("aria-label") ?? "";
       const editing = row.querySelector(".name-editor") !== null;
       const renamed = row.querySelector(".program-filename") !== null;
+      // Строка группы (вместо издателя и пути — «N программ» и «Разъединить») и строка участника
+      // (без кнопок) по высоте с обычной не сравниваются; центры ячеек и названия проверяются как у всех.
+      const grouped = row.classList.contains("group-row") || row.classList.contains("group-member");
       for (const line of Array.from(row.querySelectorAll<HTMLElement>(".line-fit"))) {
         const visible = line.querySelector<HTMLElement>('[aria-hidden="true"]');
         const shown = (visible ?? line).textContent ?? "";
@@ -2184,7 +2187,7 @@ async function rowsEven(page: Page) {
           ? title.getBoundingClientRect().height - Math.max(parseFloat(getComputedStyle(nameEl).lineHeight) || 20, pencil?.getBoundingClientRect().height ?? 0)
           : 0;
       const extra = nameExtra + linesOf(row.querySelector<HTMLElement>(".path-short"));
-      return { i, name, h: row.getBoundingClientRect().height, plain: !editing && !renamed, long, extra };
+      return { i, name, h: row.getBoundingClientRect().height, plain: !editing && !renamed && !grouped, long, extra };
     });
     const plain = info.filter((x) => x.plain && !x.long && x.extra === 0);
     if (plain.length > 0) {
@@ -2237,7 +2240,8 @@ async function categoriesFit(page: Page) {
 async function hideButtonsInColumn(page: Page) {
   const bad = await page.evaluate(() => {
     const out: string[] = [];
-    for (const row of Array.from(document.querySelectorAll<HTMLElement>(".programs-table tbody tr"))) {
+    // Строка участника группы без кнопок: решения — в строке группы (8.3.4 п. 7).
+    for (const row of Array.from(document.querySelectorAll<HTMLElement>(".programs-table tbody tr:not(.group-member)"))) {
       const btn = row.querySelector<HTMLElement>(".col-action button");
       const blocked = row.querySelector<HTMLSelectElement>(".col-category select")?.value === "blocked";
       if (blocked) {
@@ -2345,6 +2349,146 @@ test("s11 программы: переименование", async ({ page }) =>
   await blocksApart(page);
   await noHorizontalScroll(page);
   await page.screenshot({ path: `${SCREENS}/s11-programs-rename.png`, fullPage: true });
+});
+
+// --- Группы программ (FR-50, D-129, 8.3.4 п. 6–9; S77) ----------------------------------------
+
+const MC_LAUNCHER = "c:\\program files\\minecraft launcher\\minecraftlauncher.exe";
+const MC_JAVAW = "c:\\users\\миша\\appdata\\roaming\\.minecraft\\runtime\\java-runtime-gamma\\bin\\javaw.exe";
+const MC_HELPER = "c:\\program files\\minecraft launcher\\mc-helper.exe";
+const groupList = () => [
+  { path: MC_LAUNCHER, name: "Minecraft Launcher", publisher: "Mojang", category: "games" as const, source: "catalog" as const, weekS: 1800 },
+  { path: MC_JAVAW, name: "javaw", publisher: "Eclipse Adoptium", category: "games" as const, source: "parent" as const, weekS: 2 * 3600 + 30 * 60 },
+  { path: MC_HELPER, name: "mc-helper", publisher: "", category: "other" as const, source: "parent" as const, weekS: 600 },
+  ...programList().filter((p) => p.path !== MC_LAUNCHER),
+];
+
+/** Строка участника под своей группой: в колонке «За неделю» время, отступ слева, внутри ширины таблицы. */
+async function membersUnderGroup(page: Page, group: string) {
+  const bad = await page.evaluate((name) => {
+    const out: string[] = [];
+    const rows = Array.from(document.querySelectorAll<HTMLElement>(".programs-table tbody tr"));
+    const at = rows.findIndex((r) => r.getAttribute("aria-label") === name && r.classList.contains("group-row"));
+    if (at < 0) return [`нет строки группы «${name}»`];
+    const ids = (rows[at].querySelector(".group-toggle")?.getAttribute("aria-controls") ?? "").split(" ").filter(Boolean);
+    if (ids.length === 0) return ["у кнопки раскрытия нет участников"];
+    ids.forEach((id, k) => {
+      const row = rows[at + 1 + k];
+      if (!row || row.id !== id) out.push(`участник ${id} не сразу под группой`);
+      const week = row?.querySelector<HTMLElement>(".col-week")?.textContent?.trim() ?? "";
+      if (week === "") out.push(`у участника ${id} нет времени за неделю`);
+      const body = row?.querySelector<HTMLElement>(".group-member-name")?.getBoundingClientRect();
+      const title = rows[at].querySelector<HTMLElement>(".program-title")?.getBoundingClientRect();
+      if (body && title && body.left < title.left + 8) out.push(`участник ${id} без отступа слева`);
+    });
+    return out;
+  }, group);
+  expect(bad, bad.join("; ")).toEqual([]);
+}
+
+// S77 (окно): три строки Minecraft → «Объединить» → вопрос про разные категории → «Название группы»
+// → строка «Minecraft · 3 программы», «Игры», сумма за неделю, раскрытие участников; «Разъединить».
+test("s77 программы: объединить в группу", async ({ page }) => {
+  await tallWindow(page, 1100);
+  await openPrograms(page, { pending: [], programs: groupList() });
+  const all = page.getByRole("region", { name: "Все программы" });
+  for (const name of ["Minecraft Launcher", "javaw", "mc-helper"]) {
+    await all.getByRole("row", { name, exact: true }).getByRole("checkbox").check();
+  }
+  const bar = all.locator(".bulk-actions");
+  await expect(bar.getByText("Выбрано: 3")).toBeVisible();
+  await expect(bar.getByRole("button", { name: "Объединить" })).not.toHaveAttribute("aria-disabled", "true");
+  await expect(bar.getByText("Групп пока нет: сначала объедините программы")).toBeVisible();
+  await noHorizontalScroll(page);
+  await page.screenshot({ path: `${SCREENS}/s77-programs-merge-bar.png` });
+
+  await bar.getByRole("button", { name: "Объединить" }).click();
+  const ask = page.getByRole("dialog", { name: "Объединить программы" });
+  await expect(ask.getByText("У программ разные категории. Группе будет «Игры»")).toBeVisible();
+  await page.screenshot({ path: `${SCREENS}/s77-programs-merge-ask.png` });
+  await ask.getByRole("button", { name: "Объединить" }).click();
+
+  const named = page.getByRole("dialog", { name: "Название группы" });
+  const field = named.getByRole("textbox", { name: "Название" });
+  await expect(field).toBeFocused();
+  await expect(field).toHaveValue("Minecraft Launcher");
+  await field.fill("");
+  await named.getByRole("button", { name: "Объединить" }).click();
+  await expect(named.getByText("Введите название")).toBeVisible();
+  await page.screenshot({ path: `${SCREENS}/s77-programs-merge-name-error.png` });
+  await field.fill("Minecraft");
+  await page.screenshot({ path: `${SCREENS}/s77-programs-merge-name.png` });
+  await field.press("Enter");
+
+  await expect(page.getByText("Программы объединены в «Minecraft»")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Отменить", exact: true })).toBeVisible();
+  const row = all.getByRole("row", { name: "Minecraft", exact: true });
+  await expect(row.getByRole("combobox", { name: "Категория для «Minecraft»" })).toHaveValue("games");
+  await expect(row.locator(".col-week")).toHaveText("3 ч 10 мин");
+  const toggle = row.getByRole("button", { name: "3 программы" });
+  await toggle.click();
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(all.getByRole("row", { name: "javaw", exact: true }).locator(".col-week")).toHaveText("2 ч 30 мин");
+  await membersUnderGroup(page, "Minecraft");
+  await rowsEven(page);
+  await nothingSticksOut(page);
+  await pathsOneLine(page);
+  await hideButtonsInColumn(page);
+  await blocksApart(page);
+  await noHorizontalScroll(page);
+  await page.screenshot({ path: `${SCREENS}/s77-programs-group.png`, fullPage: true });
+
+  // «Добавить в группу» и «Объединить» со строкой группы среди отмеченных (П8).
+  await row.getByRole("checkbox").check();
+  await all.getByRole("row", { name: "Brave", exact: true }).getByRole("checkbox").check();
+  await expect(bar.getByText("Чтобы добавить программы в «Minecraft», нажмите «Добавить в группу»")).toBeVisible();
+  await noHorizontalScroll(page);
+  await page.screenshot({ path: `${SCREENS}/s77-programs-group-selected.png` });
+  await bar.getByRole("button", { name: "Добавить в группу" }).click();
+  const add = page.getByRole("dialog", { name: "Добавить в группу" });
+  await expect(add.getByRole("radio", { name: /^Minecraft/ })).toBeChecked();
+  await page.screenshot({ path: `${SCREENS}/s77-programs-add.png` });
+  await add.getByRole("button", { name: "Отмена" }).click();
+
+  // «Разъединить» (сценарий 4).
+  await row.getByRole("button", { name: "Разъединить «Minecraft»" }).click();
+  const ungroup = page.getByRole("dialog", { name: "Разъединить группу" });
+  await expect(ungroup.getByText("Разъединить «Minecraft»? Программы снова будут отдельными строками")).toBeVisible();
+  await page.screenshot({ path: `${SCREENS}/s77-programs-ungroup.png` });
+  await ungroup.getByRole("button", { name: "Разъединить" }).click();
+  await expect(page.getByText("Группа «Minecraft» разъединена")).toBeVisible();
+  for (const name of ["Minecraft Launcher", "javaw", "mc-helper"]) {
+    await expect(all.getByRole("row", { name, exact: true }).getByRole("combobox")).toHaveValue("games");
+  }
+  await rowsEven(page);
+  await noHorizontalScroll(page);
+});
+
+// S77 в окне 960 x 620 (наименьшее окно родителя): раскрытая группа и панель с причинами не
+// вылезают вбок, путь участника одной строкой с целым именем файла.
+test("s77 программы: раскрытая группа в окне 960 x 620", async ({ page }) => {
+  await page.setViewportSize({ width: 960, height: 620 });
+  const grouped = [
+    {
+      path: "group:3", name: "Minecraft", publisher: "Mojang", category: "games" as const, source: "parent" as const, weekS: 0, groupId: 3,
+      members: [
+        { path: MC_JAVAW, name: "javaw", publisher: "Eclipse Adoptium", category: "games" as const, source: "parent" as const, weekS: 9000, groupId: 3 },
+        { path: MC_LAUNCHER, name: "Minecraft Launcher", publisher: "Mojang", category: "games" as const, source: "catalog" as const, weekS: 1800, groupId: 3 },
+        { path: MC_HELPER, name: "mc-helper", publisher: "", category: "games" as const, source: "parent" as const, weekS: 600, groupId: 3 },
+      ],
+    },
+    ...programList().filter((p) => p.path !== MC_LAUNCHER),
+  ];
+  await openPrograms(page, { pending: [], programs: grouped });
+  const all = page.getByRole("region", { name: "Все программы" });
+  await all.getByRole("row", { name: "Minecraft", exact: true }).getByRole("button", { name: "3 программы" }).click();
+  await all.getByRole("row", { name: "Minecraft", exact: true }).getByRole("checkbox").check();
+  await membersUnderGroup(page, "Minecraft");
+  await rowsEven(page);
+  await nothingSticksOut(page);
+  await pathsOneLine(page);
+  await noHorizontalScroll(page);
+  await page.screenshot({ path: `${SCREENS}/s77-programs-group-960x620.png` });
 });
 
 // FB-9/FB-11 (UX-аудит 0.3.1): в окне 960 название резалось на 13 знаках («Minecraft Lau…»), а путь

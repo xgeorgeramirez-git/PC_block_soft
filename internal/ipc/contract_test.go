@@ -146,6 +146,24 @@ func withPending(c TodayCard, n int) TodayCard {
 }
 
 // programsReply — «Программы»: одна ждёт решения (Миша 3 попытки, Даша 1), две в списке.
+// groupsReply — «Программы» со строкой группы «Minecraft» из трёх участников (FR-50).
+func groupsReply() ProgramsReply {
+	r := programsReply()
+	r.Programs = []ProgramDTO{
+		r.Programs[0],
+		{Path: GroupPath(3), Name: "Minecraft", Publisher: "Mojang", Category: ProgramCatGames, Source: ProgramSourceParent, WeekS: 6000, GroupID: 3,
+			Members: []ProgramDTO{
+				{Path: `c:\users\миша\appdata\roaming\.minecraft\runtime\java-runtime-gamma\bin\javaw.exe`, Name: "javaw", Publisher: "Eclipse Adoptium",
+					Category: ProgramCatGames, Source: ProgramSourceParent, WeekS: 3600, GroupID: 3},
+				{Path: `c:\program files\minecraft launcher\mc-helper.exe`, Name: "mc-helper", Publisher: "Без подписи издателя",
+					Category: ProgramCatGames, Source: ProgramSourceParent, WeekS: 0, GroupID: 3},
+				{Path: `c:\program files\minecraft launcher\minecraftlauncher.exe`, Name: "Minecraft Launcher", Publisher: "Mojang",
+					Category: ProgramCatGames, Source: ProgramSourceCatalog, WeekS: 2400, GroupID: 3},
+			}},
+	}
+	return r
+}
+
 func programsReply() ProgramsReply {
 	return ProgramsReply{
 		Pending: []PendingProgramDTO{{
@@ -603,6 +621,19 @@ func examples() map[string]example {
 		}}),
 		"ScanPrograms#empty": ok(nil, ScanProgramsReply{Programs: []ScanProgramDTO{}}),
 
+		// Группы программ (0.8.7, FR-50).
+		CmdGroupCreate: ok(GroupCreateRequest{Name: "Minecraft", Paths: []string{
+			`c:\program files\minecraft launcher\minecraftlauncher.exe`, `c:\users\миша\appdata\roaming\.minecraft\runtime\java-runtime-gamma\bin\javaw.exe`}},
+			DecideProgramReply{Message: "Программы объединены в «Minecraft»", UndoID: "p-7", UndoUntilMs: t0 + 10_000, Programs: groupsReply()}),
+		"GroupCreate#name":    fail(GroupCreateRequest{Name: " ", Paths: []string{`c:\a.exe`, `c:\b.exe`}}, "Введите название", FieldName, nil),
+		"GroupCreate#pending": fail(GroupCreateRequest{Name: "Игра", Paths: []string{`c:\a.exe`, `c:\users\миша\downloads\supergame.exe`}}, "Сначала решите, что это за программа", "", nil),
+		CmdGroupAdd: ok(GroupAddRequest{GroupID: 3, Paths: []string{`c:\program files\minecraft launcher\mc-helper.exe`}},
+			DecideProgramReply{Message: "Программа добавлена в «Minecraft»", UndoID: "p-8", UndoUntilMs: t0 + 10_000, Programs: groupsReply()}),
+		CmdGroupUngroup: ok(GroupUngroupRequest{GroupID: 3},
+			DecideProgramReply{Message: "Группа «Minecraft» разъединена", UndoID: "p-9", UndoUntilMs: t0 + 10_000, Programs: programsReply()}),
+		"GroupUngroup#gone": fail(GroupUngroupRequest{GroupID: 99}, "Такой группы уже нет. Обновите список", "", nil),
+		CmdGroupUndo:        ok(UndoProgramRequest{UndoID: "p-7"}, UndoProgramReply{Message: "Решение отменено", Programs: programsReply()}),
+
 		// M4: сайты и Brave.
 		CmdListSites: ok(nil, sitesReply()),
 		"ListSites#empty": ok(nil, ListSitesReply{Sites: []SiteDTO{}, Children: []AdultFilterDTO{}, BlockedMax: MaxBlockedSites,
@@ -721,8 +752,8 @@ func TestContractHasEveryCommand(t *testing.T) {
 			t.Errorf("пример для %s есть, а в AllCommands её нет", c)
 		}
 	}
-	if len(AllCommands) != 87 {
-		t.Errorf("команд %d, ждали 87 (тестовая TestPower из раунда 0.8.5; 6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
+	if len(AllCommands) != 91 {
+		t.Errorf("команд %d, ждали 91 (4 команды групп программ 0.8.7: GroupCreate, GroupAdd, GroupUngroup, GroupUndo; тестовая TestPower из раунда 0.8.5; 6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
 	}
 }
 

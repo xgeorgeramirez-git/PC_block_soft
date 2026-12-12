@@ -200,3 +200,43 @@ func TestResumeCutsPollPause(t *testing.T) {
 		t.Fatalf("отчёт после сна с power: %+v", rep)
 	}
 }
+
+// Ловит (FB-48, R-7, раздел 6): в последнем отчёте с power сидевший ребёнок остаётся «за
+// компьютером» (телефон писал бы «За компьютером с …» у выключенного компьютера) или получает не
+// powerMs; не сидевшему подменяется sinceMs (он встал раньше выключения); ребёнок без today ломает
+// отчёт; обычный отчёт тоже меняется.
+func TestFinalReportNotAtComputer(t *testing.T) {
+	g, pcKey := finalRig(t, func(g *rig) {
+		g.h.children[0].Today = &TodayReport{FirstMs: 1763460000000, NowAt: true, SinceMs: 1763460000000, Programs: []TimeItem{}, Sites: []TimeItem{}}
+		g.h.children = append(g.h.children,
+			ChildReport{ID: 4, Name: "Коля", Today: &TodayReport{FirstMs: 1763470000000, NowAt: false, SinceMs: 1763480000000, Programs: []TimeItem{}, Sites: []TimeItem{}}},
+			ChildReport{ID: 5, Name: "Даша"})
+	})
+	g.start()
+	waitFor(t, "первый отчёт", func() bool { return reportCount(g) == 1 })
+	if rep := lastReport(t, g, pcKey); !rep.Children[0].Today.NowAt || rep.Children[0].Today.SinceMs != 1763460000000 {
+		t.Fatalf("обычный отчёт: %+v", rep.Children[0].Today)
+	}
+	at := time.UnixMilli(1763492700000)
+	if !g.l.FinalReport(PowerSleep, at, 5*time.Second) {
+		t.Fatal("последний отчёт не ушёл")
+	}
+	rep := lastReport(t, g, pcKey)
+	misha, kolya := rep.Children[0].Today, rep.Children[1].Today
+	if misha.NowAt || misha.SinceMs != at.UnixMilli() || misha.FirstMs != 1763460000000 {
+		t.Fatalf("сидевший: %+v", misha)
+	}
+	if kolya.NowAt || kolya.SinceMs != 1763480000000 {
+		t.Fatalf("не сидевший: %+v", kolya)
+	}
+	if rep.Children[2].Today != nil {
+		t.Fatalf("без today: %+v", rep.Children[2])
+	}
+	// Данные службы не тронуты (отчёт — копия).
+	g.h.mu.Lock()
+	still := g.h.children[0].Today.NowAt
+	g.h.mu.Unlock()
+	if !still {
+		t.Fatal("последний отчёт поменял данные службы")
+	}
+}

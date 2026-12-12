@@ -193,7 +193,7 @@ type WarningView struct {
 	Sound bool // в момент показа играет звук заказчика: на всех порогах (D-55)
 	// Buttons — кнопки плашки; не nil. Табло: крестик «Закрыть». Плашка 1 мин: «Взять из копилки»
 	// (если есть баланс и копилка поможет) и «Попросить ещё», крестика нет (D-55). Плашка о
-	// программе: «Попросить сейчас» (только «ждёт разрешения» с CanAsk) и крестик. «Добавлено»: нет.
+	// программе: «Попросить сейчас» (только «ждёт разрешения» с CanAsk) и крестик. «Добавлено»: крестик.
 	Buttons []ButtonView
 	// Плашка «Игрового лобби» про программы и сайты (ТЗ 8.2.4, 8.2.5, D-111): Title — заголовок,
 	// Allowed — родитель разрешил, Sticker — стикер (PlaqueStyleOf; "" — прежняя плашка). Кадры стикера
@@ -205,6 +205,15 @@ type WarningView struct {
 	Frames  int
 	Started time.Time
 	Still   bool
+	// Короткие плашки, плашка 1 мин и табло тоже «Игровое лобби» (ТЗ 8.0 п. 1, 8.2.2, D-127, D-131; lobby.go):
+	// Title — заголовок («Добавлено 30 минут», «Осталась 1 минута», «ОСТАЛОСЬ НА ИГРЫ»), Sub — строка под
+	// ним («Осталось 1 ч 25 мин»; «» — без строки), Hint — подсказка под кнопками плашки 1 мин, Tag —
+	// значок раздела табло (TagGame, TagVideo, TagNight), Accent — цвет заголовка (0 — по виду). Text
+	// остаётся прежним: его видит GuardState.Plate.
+	Sub    string
+	Hint   string
+	Tag    string
+	Accent uint32
 }
 
 // SoundDue: окну пора сыграть звук для плашки w, если до этого звук играл для плашки lastID.
@@ -318,6 +327,25 @@ const (
 	textVideo5           = "Через 5 минут время на видео и соцсети закончится"
 	textVideo1           = "Осталась 1 минута на видео и соцсети"
 	textPlateFailed      = "Не получилось. Попробуй ещё раз"
+
+	// Заголовки и строки плашек и табло «Игрового лобби» (8.0 п. 1, 8.2.2 п. 1, 4, 5, 7).
+	textBoardTime        = "ОСТАЛОСЬ ВРЕМЕНИ"
+	textBoardTimeUp      = "ВРЕМЯ ВЫШЛО"
+	textBoardGames       = "ОСТАЛОСЬ НА ИГРЫ"
+	textBoardVideo       = "ОСТАЛОСЬ НА ВИДЕО"
+	textBoardForbidden   = "ДО ЗАПРЕТНЫХ ЧАСОВ"
+	textBoardPause       = "ДО КОНЦА ПАУЗЫ"
+	textForbidden1       = "Через минуту запретные часы"
+	textPause1           = "Через минуту закончится пауза"
+	textSaveGame         = "Сохрани игру."
+	textFailedTitle      = "Не получилось"
+	textTryAgain         = "Попробуй ещё раз."
+	textNoForbiddenTitle = "Запретные часы сегодня не действуют"
+	textNoForbiddenSub   = "Родитель снял запрет на сегодня"
+	textExtraCleared     = "Доп. время убрано"
+	textPauseEnded       = "Пауза закончилась"
+	textPausedUntil      = "Ограничения не действуют до "
+	textLeftPrefix       = "Осталось "
 )
 
 // isExitButton — кнопка выхода экрана блокировки (не даёт доступа ко времени): выход из
@@ -382,6 +410,7 @@ type plate struct {
 	path        string
 	canAsk      bool
 	showFor     time.Duration
+	failed      bool // сообщение стража об отказе кнопки (OnPlateFailed): «Не получилось»
 }
 
 // life — срок плашки; 0 — без срока: плашка 1 мин держится, пока её не сменит экран блокировки
@@ -926,6 +955,16 @@ func (m *Model) OnBlocked(now time.Time, pl ipc.BlockedPlate) {
 // OnPlateNotice показывает короткое сообщение плашкой (команда кнопки плашки не прошла): 8 с,
 // крестик, без звука. Под экраном блокировки ответ показывает экран, не плашка.
 func (m *Model) OnPlateNotice(now time.Time, text string) {
+	m.onNotice(now, text, false)
+}
+
+// OnPlateFailed — то же для отказа команды кнопки плашки (Controller.fail): плашка «Не получилось» со
+// стикером 084, текст службы — строкой под заголовком (8.2.2 п. 5).
+func (m *Model) OnPlateFailed(now time.Time, text string) {
+	m.onNotice(now, text, true)
+}
+
+func (m *Model) onNotice(now time.Time, text string, failed bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.advance(now)
@@ -933,7 +972,7 @@ func (m *Model) OnPlateNotice(now time.Time, text string) {
 		return
 	}
 	m.plateSeq++
-	m.blocked = &plate{id: m.plateSeq, kind: plateBlocked, text: text, shownAt: now, blockedKind: ipc.PlateNotice, showFor: blockedLife}
+	m.blocked = &plate{id: m.plateSeq, kind: plateBlocked, text: text, shownAt: now, blockedKind: ipc.PlateNotice, showFor: blockedLife, failed: failed}
 }
 
 // OnPromoResult принимает ответ службы на промокод (R26, D-83…D-85). Принят: панель закрывается, вместо
@@ -1049,8 +1088,9 @@ func (m *Model) Press(now time.Time, b Button, password string) Action {
 		return Action{}
 	}
 	if b == ButtonWarningClose {
-		// Крестик есть только у табло 30/15/5; плашку 1 мин кнопкой не закрыть (FR-9).
-		if p := m.shownPlate(now); p != nil && p == m.warn && (p.kind == plateRest || p.kind == plateThreshold && p.threshold != 1) {
+		// Крестик есть у табло 30/15/5, «ПОРА ОТДОХНУТЬ» и «Добавлено N минут» (8.2.2 п. 5, D-131); плашку
+		// 1 мин кнопкой не закрыть (FR-9).
+		if p := m.shownPlate(now); p != nil && p == m.warn && (p.kind == plateRest || p.kind == plateAdded || p.kind == plateThreshold && p.threshold != 1) {
 			m.warn = nil
 		}
 		return Action{}
@@ -1451,19 +1491,29 @@ func (m *Model) choicesView() []ButtonView {
 
 func (m *Model) plateView(now time.Time, p *plate) *WarningView {
 	w := &WarningView{ID: p.id, Buttons: m.plateButtons(p)}
+	lobby := func(sticker string) {
+		w.Sticker, w.Frames, w.Started, w.Still = sticker, stickerFrames(sticker), p.shownAt, m.still
+	}
 	switch p.kind {
 	case plateAdded:
 		w.Kind, w.Text = ipc.PlateAdded, addedText(p.minutes)
+		w.Title, w.Sub, w.Accent = w.Text, m.leftLine(), LobbyGoodRGB
+		lobby(stickerAdded)
 		return w
 	case plateBlocked:
 		w.Kind, w.Text, w.Title, w.Allowed = p.blockedKind, p.text, p.title, p.allowed
 		if st, ok := PlaqueStyleOf(p.blockedKind, p.allowed); ok {
-			w.Sticker, w.Frames, w.Started, w.Still = st.Sticker, stickerFrames(st.Sticker), p.shownAt, m.still
+			lobby(st.Sticker)
+		} else if p.blockedKind == ipc.PlateNotice {
+			sticker := m.noticeView(w, p)
+			lobby(sticker)
 		}
 		return w
 	case plateRest:
 		w.Kind, w.Text, w.Threshold, w.Sound = ipc.PlateRest, p.text, p.threshold, true
 		w.Board = restBoard(m.eventSecs(now), p.text)
+		w.Title = textRestBoardTitle
+		lobby(boardSticker(true, false, w.Board.Status))
 		return w
 	}
 	w.Threshold, w.Sound = p.threshold, true
@@ -1480,6 +1530,12 @@ func (m *Model) plateView(now time.Time, p *plate) *WarningView {
 			text = textWarn1
 		}
 		w.Text = text + ": " + w.Countdown
+		w.Title, w.Sub, w.Accent = minuteTitle(p.event, text), textSaveGame, LobbyWaitRGB
+		if m.dec.BonusBalance > 0 && m.plateForbidden(p) {
+			// Копилка есть, но кнопки нет: почему и когда можно (8.0 п. 5, L-17).
+			w.Hint = bonusForbiddenHint(m.dec.Until)
+		}
+		lobby(stickerOneMinute)
 		return w
 	}
 	board := systray.TimeCountdown(secs)
@@ -1493,7 +1549,103 @@ func (m *Model) plateView(now time.Time, p *plate) *WarningView {
 	}
 	board.Line = text
 	w.Kind, w.Text, w.Board = ipc.PlateBoard, text, &board
+	w.Title, w.Tag = boardTitle(p.event, board.Status), boardTag(p.event)
+	lobby(boardSticker(false, p.event == ipc.WarnEventForbidden, board.Status))
 	return w
+}
+
+// leftLine — строка «Осталось 1 ч 25 мин» короткой плашки (D-131): остаток общего времени из последнего
+// статуса службы (тот же, что у значка и табло, PL-92), минуты вверх (core.RemainingMinutes). Без лимита,
+// без данных и при нуле строки нет.
+func (m *Model) leftLine() string {
+	if !m.hasDec || m.dec.Unlimited || m.dec.Status == core.StatusPaused || m.dec.RemainingS <= 0 {
+		return ""
+	}
+	return textLeftPrefix + core.FormatDuration(core.RemainingMinutes(m.dec.RemainingS)*60)
+}
+
+// noticeView заполняет короткую плашку сообщения службы или стража (8.2.2 п. 5): заголовок, строку под
+// ним и цвет; возвращает стикер. Текст службы (Text, GuardState.Plate) не меняется.
+func (m *Model) noticeView(w *WarningView, p *plate) string {
+	t := p.text
+	w.Title = t
+	switch {
+	case p.failed || strings.HasPrefix(t, textFailedTitle):
+		w.Title, w.Accent = textFailedTitle, LobbyBadRGB
+		w.Sub = textTryAgain
+		if t != textPlateFailed && !strings.HasPrefix(t, textFailedTitle) {
+			w.Sub = t // причина отказа словами службы
+		}
+		return stickerFailed
+	case strings.HasPrefix(t, "Убрано") || t == textExtraCleared:
+		w.Sub, w.Accent = m.leftLine(), LobbyBadRGB
+		return stickerRemoved
+	case t == textPauseEnded:
+		w.Sub, w.Accent = m.leftLine(), LobbyWhiteRGB
+		return stickerPauseEnded
+	case strings.HasPrefix(t, "Пауза "):
+		if m.dec.PauseUntil != "" {
+			w.Sub = textPausedUntil + m.dec.PauseUntil
+		}
+		w.Accent = LobbyWaitRGB
+		return stickerPause
+	case strings.Contains(t, "запретные часы не действуют"):
+		w.Title, w.Sub, w.Accent = textNoForbiddenTitle, textNoForbiddenSub, LobbyGoodRGB
+		return stickerNoForbidden
+	}
+	w.Accent = LobbyWhiteRGB
+	return stickerPauseEnded
+}
+
+// minuteTitle — заголовок плашки 1 мин по событию (8.2.2 п. 4): «Осталась 1 минута», «… на игры», «… на
+// видео и соцсети», «Через минуту запретные часы», «Через минуту закончится пауза».
+func minuteTitle(event, text string) string {
+	switch event {
+	case ipc.WarnEventLimit:
+		return textWarn1
+	case ipc.WarnEventGames:
+		return textGames1
+	case ipc.WarnEventVideo:
+		return textVideo1
+	case ipc.WarnEventForbidden:
+		return textForbidden1
+	case ipc.WarnEventPause:
+		return textPause1
+	}
+	return text
+}
+
+// boardTitle — заголовок табло по событию (8.2.2 п. 1, 6); время вышло — «ВРЕМЯ ВЫШЛО».
+func boardTitle(event string, st systray.Status) string {
+	switch event {
+	case ipc.WarnEventForbidden:
+		return textBoardForbidden
+	case ipc.WarnEventPause:
+		return textBoardPause
+	}
+	if st == systray.StatusOut {
+		return textBoardTimeUp
+	}
+	switch event {
+	case ipc.WarnEventGames:
+		return textBoardGames
+	case ipc.WarnEventVideo:
+		return textBoardVideo
+	}
+	return textBoardTime
+}
+
+// boardTag — значок раздела табло: игры, видео, ночь перед запретными часами; у остальных нет.
+func boardTag(event string) string {
+	switch event {
+	case ipc.WarnEventGames:
+		return TagGame
+	case ipc.WarnEventVideo:
+		return TagVideo
+	case ipc.WarnEventForbidden:
+		return TagNight
+	}
+	return ""
 }
 
 // plateButtons — кнопки плашки p (не nil). Табло: крестик. Плашка 1 мин (RM3-5, ТЗ 8.2.2 п.4):
@@ -1510,17 +1662,24 @@ func (m *Model) plateButtons(p *plate) []ButtonView {
 		return append(out, ButtonView{Button: ButtonPlateClose, Label: textWarningClose, Enabled: true})
 	case p.kind == plateRest:
 		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
+	case p.kind == plateAdded:
+		// Короткая плашка закрывается сама через 5 с и крестиком (8.2.2 п. 5, D-131).
+		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
 	case p.kind != plateThreshold:
 		return []ButtonView{}
 	case p.threshold != 1:
 		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
 	}
 	out := []ButtonView{}
-	forbidden := m.dec.Lock == core.LockForbidden || m.dec.Status == core.StatusForbidden || p.event == ipc.WarnEventForbidden
-	if m.dec.BonusBalance > 0 && !forbidden {
+	if m.dec.BonusBalance > 0 && !m.plateForbidden(p) {
 		out = append(out, ButtonView{Button: ButtonPlateSpendBonus, Label: spendBonusLabel(min(plateBonusMin, m.dec.BonusBalance)), Enabled: true})
 	}
 	return append(out, ButtonView{Button: ButtonPlateAskMore, Label: textAskMore, Enabled: true})
+}
+
+// plateForbidden: копилка не поможет — идут запретные часы или плашка о их начале (FR-11).
+func (m *Model) plateForbidden(p *plate) bool {
+	return m.dec.Lock == core.LockForbidden || m.dec.Status == core.StatusForbidden || p.event == ipc.WarnEventForbidden
 }
 
 // fallbackWarnText — текст порога о лимите, играх или видео, если служба текста не прислала.
@@ -1612,8 +1771,9 @@ func addedText(n int) string {
 	return fmt.Sprintf("%s %d %s", verb, n, minutesWord(n))
 }
 
-// SplitPlate решает, каким окном показать плашку: табло (общая карточка systray) или текстовым
-// окном (плашка 1 мин, «Добавлено N минут»). Ровно одно из двух не nil, если w не nil.
+// SplitPlate решает, каким окном показать плашку: окном табло (30/15/5 мин, «ПОРА ОТДОХНУТЬ») или окном
+// плашки (плашка 1 мин, короткие плашки, плашки про программы — их делит SplitPlaque). Ровно одно из двух
+// не nil, если w не nil.
 func SplitPlate(w *WarningView) (board, text *WarningView) {
 	if w == nil {
 		return nil, nil

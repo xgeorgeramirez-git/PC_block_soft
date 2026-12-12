@@ -1,13 +1,26 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { decideProgram, listPrograms, renameProgram, setProgramsCategory, setProgramsHidden, undoProgram } from "../api";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  decideProgram,
+  groupAdd,
+  groupCreate,
+  groupUndo,
+  groupUngroup,
+  listPrograms,
+  renameProgram,
+  setProgramsCategory,
+  setProgramsHidden,
+  undoProgram,
+} from "../api";
+import Dialog from "../components/Dialog";
 import { LineText, useFitted } from "../components/FitText";
 import Notice from "../components/Notice";
 import UndoLine from "../components/UndoLine";
-import { errorText } from "../lib/errors";
+import { errorField, errorText } from "../lib/errors";
 import { localOffsetMin } from "../lib/format";
 import {
   APPLY_HINT,
   CATEGORY_OPTIONS,
+  MERGE_HIDDEN,
   DECISIONS,
   DECISION_HINTS,
   HIDE_LEAD,
@@ -20,9 +33,19 @@ import {
   filtersFor,
   hiddenMessage,
   fitPath,
+  addBlockReason,
+  groupChoices,
+  groupIdOf,
+  groupNameError,
+  isGroupRow,
+  membersText,
+  mergeBlockReason,
+  mergeCategoryNote,
   nameError,
+  orderedSelection,
   publisherText,
   shortenPath,
+  ungroupQuestion,
   visiblePrograms,
   wasCategoryText,
   weekCell,
@@ -50,7 +73,8 @@ interface Feedback {
   seq: number;
   text: string;
   error: boolean;
-  undo?: { undoId: string; ms: number };
+  /** group — отмена объединения, добавления или разъединения (GroupUndo). */
+  undo?: { undoId: string; ms: number; group?: boolean };
 }
 
 /** Что сейчас в пути к службе: пока запрос идёт, остальные действия недоступны. */
@@ -58,7 +82,18 @@ type Busy =
   | { kind: "decide"; path: string; category: ParentCategory }
   | { kind: "row"; path: string }
   | { kind: "bulk"; hide?: boolean }
+  | { kind: "group" }
   | { kind: "undo" };
+
+/**
+ * Окно групп (FR-50, 8.3.4 п. 6–9): вопрос про разные категории, «Название группы», выбор группы
+ * для «Добавить в группу», подтверждение «Разъединить». picked — отмеченные в порядке отметки.
+ */
+type GroupDialog =
+  | { kind: "mergeAsk"; picked: ProgramDTO[]; note: string }
+  | { kind: "mergeName"; picked: ProgramDTO[]; error: string; errorSeq: number }
+  | { kind: "add"; picked: ProgramDTO[]; groupId: number }
+  | { kind: "ungroup"; group: ProgramDTO };
 
 /** Куда поставить фокус после ответа: элемент, на котором он был, мог исчезнуть. */
 type FocusTo =
@@ -68,7 +103,7 @@ type FocusTo =
   | { to: "rename"; path: string };
 
 /** Последняя отменяемая операция: куда вернуть фокус после «Отменить». */
-type LastOp = { kind: "one"; path: string } | { kind: "bulk" };
+type LastOp = { kind: "one"; path: string } | { kind: "bulk" } | { kind: "group"; path: string };
 
 /** Экран «Программы» (FR-20, сценарий 8.3.4): ждут решения и все программы. */
 export default function Programs({ initialFilter = "all" }: Props) {
@@ -83,6 +118,9 @@ export default function Programs({ initialFilter = "all" }: Props) {
   const [bulkCategory, setBulkCategory] = useState<ParentCategory | "">("");
   /** Строка, где сейчас поле названия (D-59): одна за раз; ошибка — у поля. */
   const [editing, setEditing] = useState<{ path: string; error: string } | null>(null);
+  const [dialog, setDialog] = useState<GroupDialog | null>(null);
+  /** Раскрытые строки групп (8.3.4 п. 7): путь «group:N». */
+  const [expanded, setExpanded] = useState<Set<string>>(() => new Set());
   const alive = useRef(true);
   const seq = useRef(0);
   const busyRef = useRef(false);
@@ -151,9 +189,10 @@ export default function Programs({ initialFilter = "all" }: Props) {
   const sayDecided = (
     reply: { message: string; undoId: string; undoUntilMs: number },
     fallback: string,
+    group = false,
   ) => {
     const left = Math.min(reply.undoUntilMs - Date.now(), UNDO_MS);
-    say(reply.message || fallback, false, reply.undoId && left > 0 ? { undoId: reply.undoId, ms: left } : undefined);
+    say(reply.message || fallback, false, reply.undoId && left > 0 ? { undoId: reply.undoId, ms: left, group } : undefined);
   };
 
   const decide = (p: PendingProgramDTO, category: ParentCategory, index: number) =>
@@ -174,7 +213,8 @@ export default function Programs({ initialFilter = "all" }: Props) {
     void run(
       { kind: "row", path: p.path },
       async () => {
-        const reply = await decideProgram(p.path, category);
+        // Строка группы — смена категории всех участников (R-5): решение по ждущей служба для неё не принимает.
+        const reply = isGroupRow(p) ? await setProgramsCategory([p.path], category) : await decideProgram(p.path, category);
         if (!alive.current) return null;
         applyReply(reply.programs);
         lastOp.current = { kind: "one", path: p.path };
@@ -206,7 +246,8 @@ export default function Programs({ initialFilter = "all" }: Props) {
 
   /** «Сохранить» в поле названия (D-59, 8.3.4 п.5): ошибка — у поля, поле остаётся открытым. */
   const saveName = (p: ProgramDTO, draft: string) => {
-    const err = nameError(draft);
+    // У группы нет «названия из файла»: пустое — ошибка (FR-50), как проверит служба.
+    const err = isGroupRow(p) ? groupNameError(draft) : nameError(draft);
     if (err) {
       setEditing({ path: p.path, error: err });
       return;
@@ -279,11 +320,123 @@ export default function Programs({ initialFilter = "all" }: Props) {
       { to: "selectAll" },
     );
 
-  const undo = (undoId: string) =>
+  // --- Группы (FR-50, 8.3.4 п. 6–9) ---------------------------------------------------------
+
+  /** После группового действия: новый список, отметки сняты, окно закрыто, сообщение с «Отменить». */
+  const groupDone = (reply: { message: string; undoId: string; undoUntilMs: number; programs: ProgramsReply }, path: string) => {
+    applyReply(reply.programs);
+    setSelected(new Set());
+    setBulkCategory("");
+    setDialog(null);
+    lastOp.current = { kind: "group", path };
+    sayDecided(reply, "", true);
+  };
+
+  /** Отказ службы: у поля названия — в окне у поля, остальное — сообщением на экране (окно закрыто). */
+  const groupFailed = (e: unknown) => {
+    if (!alive.current) return;
+    setDialog(null);
+    say(errorText(e), true);
+  };
+
+  /** Строка группы, в которую вошла программа path (после ответа службы). */
+  const groupRowOf = (reply: ProgramsReply, path: string) =>
+    reply.programs.find((p) => isGroupRow(p) && (p.members ?? []).some((m) => m.path === path))?.path ?? "";
+
+  const openMerge = (picked: ProgramDTO[]) => {
+    const note = mergeCategoryNote(picked);
+    setDialog(note ? { kind: "mergeAsk", picked, note } : { kind: "mergeName", picked, error: "", errorSeq: 0 });
+  };
+
+  const submitMerge = (picked: ProgramDTO[], draft: string) => {
+    const bad = groupNameError(draft);
+    if (bad) {
+      setDialog((d) => (d?.kind === "mergeName" ? { ...d, error: bad, errorSeq: d.errorSeq + 1 } : d));
+      return;
+    }
+    void run(
+      { kind: "group" },
+      async () => {
+        try {
+          const reply = await groupCreate(draft.trim(), picked.map((p) => p.path));
+          if (!alive.current) return null;
+          const row = groupRowOf(reply.programs, picked[0].path);
+          groupDone(reply, row);
+          return row ? { to: "path", path: row } : { to: "selectAll" };
+        } catch (e) {
+          if (alive.current && errorField(e) === "name") {
+            const text = errorText(e);
+            setDialog((d) => (d?.kind === "mergeName" ? { ...d, error: text, errorSeq: d.errorSeq + 1 } : d));
+            return null;
+          }
+          groupFailed(e);
+          return null;
+        }
+      },
+      null,
+    );
+  };
+
+  const openAdd = (picked: ProgramDTO[], groups: ProgramDTO[]) => {
+    // Отмеченная рядом с программами группа — туда и добавляют; иначе первая по названию.
+    const target = picked.find(isGroupRow) ?? groups[0];
+    if (target) setDialog({ kind: "add", picked, groupId: groupIdOf(target.path) });
+  };
+
+  const submitAdd = (picked: ProgramDTO[], groupId: number) =>
+    void run(
+      { kind: "group" },
+      async () => {
+        try {
+          const reply = await groupAdd(groupId, picked.filter((p) => !isGroupRow(p)).map((p) => p.path));
+          if (!alive.current) return null;
+          const row = `group:${groupId}`;
+          groupDone(reply, row);
+          return { to: "path", path: row };
+        } catch (e) {
+          groupFailed(e);
+          return null;
+        }
+      },
+      null,
+    );
+
+  const submitUngroup = (group: ProgramDTO) =>
+    void run(
+      { kind: "group" },
+      async () => {
+        try {
+          const reply = await groupUngroup(groupIdOf(group.path));
+          if (!alive.current) return null;
+          const first = group.members?.[0]?.path ?? "";
+          groupDone(reply, first);
+          setExpanded((prev) => {
+            const next = new Set(prev);
+            next.delete(group.path);
+            return next;
+          });
+          return first ? { to: "path", path: first } : { to: "selectAll" };
+        } catch (e) {
+          groupFailed(e);
+          return null;
+        }
+      },
+      null,
+    );
+
+  const toggleGroup = (path: string) =>
+    setExpanded((prev) => {
+      const next = new Set(prev);
+      if (next.has(path)) next.delete(path);
+      else next.add(path);
+      return next;
+    });
+
+  const undo = (undoId: string, group = false) =>
     void run(
       { kind: "undo" },
       async () => {
-        const reply = await undoProgram(undoId);
+        const reply = group ? await groupUndo(undoId) : await undoProgram(undoId);
         if (!alive.current) return null;
         applyReply(reply.programs);
         say(reply.message);
@@ -310,6 +463,13 @@ export default function Programs({ initialFilter = "all" }: Props) {
   const pending = data?.pending ?? [];
   const selectedShown = shown.filter((p) => selected.has(p.path));
   const allShownSelected = shown.length > 0 && selectedShown.length === shown.length;
+  // Группы (FR-50): отмеченные в порядке отметки — первая даёт группе категорию и название.
+  const picked = orderedSelection(selected, shown);
+  const pendingPaths = new Set(pending.map((p) => p.path));
+  const groups = data ? groupChoices(data.programs) : [];
+  // В «Скрытых» отмечены только скрытые: их сначала показывают (строка группы тоже скрыта).
+  const mergeWhy = hiddenView ? MERGE_HIDDEN : mergeBlockReason(picked, pendingPaths);
+  const addWhy = addBlockReason(picked, pendingPaths, groups);
   const someShownSelected = selectedShown.length > 0 && !allShownSelected;
 
   const toggleAll = () =>
@@ -354,7 +514,7 @@ export default function Programs({ initialFilter = "all" }: Props) {
             text={feedback.text}
             undoMs={feedback.undo?.ms}
             disabled={busy !== null}
-            onUndo={feedback.undo ? () => undo(feedback.undo!.undoId) : undefined}
+            onUndo={feedback.undo ? () => undo(feedback.undo!.undoId, feedback.undo!.group) : undefined}
           />
         ) : null}
       </div>
@@ -480,60 +640,70 @@ export default function Programs({ initialFilter = "all" }: Props) {
                           Выбрать всё в списке
                         </label>
                         {selectedShown.length > 0 ? (
+                          // Рядом с каждой недоступной кнопкой — почему (ТЗ 8.0 п.5): причина справа от своей кнопки.
                           <div className="bulk-actions">
                             <span className="bulk-count">{`Выбрано: ${selectedShown.length}`}</span>
+                            <BulkAction
+                              label="Объединить"
+                              hint={mergeWhy}
+                              hintId="bulk-merge-hint"
+                              busy={busy !== null}
+                              onClick={() => openMerge(picked)}
+                            />
                             {hiddenView ? null : (
-                              <>
-                                <select
-                                  className="field-input bulk-select"
-                                  aria-label="Новая категория для отмеченных"
-                                  value={bulkCategory}
-                                  disabled={busy !== null}
-                                  onChange={(e) => setBulkCategory(e.target.value as ParentCategory | "")}
-                                >
-                                  <option value="">Категория…</option>
-                                  {CATEGORY_OPTIONS.map((o) => (
-                                    <option key={o.category} value={o.category}>
-                                      {o.label}
-                                    </option>
-                                  ))}
-                                </select>
-                                {/* Без категории «Применить» недоступна, причина рядом (ТЗ 8.0 п.5, B-43 п.4). */}
-                                <button
-                                  type="button"
-                                  className="btn btn-primary"
-                                  aria-disabled={busy !== null || bulkCategory === "" || undefined}
-                                  aria-describedby={bulkCategory === "" ? "bulk-apply-hint" : undefined}
-                                  onClick={() =>
-                                    busy || bulkCategory === "" ? undefined : applyBulk(selectedShown.map((p) => p.path), bulkCategory)
-                                  }
-                                >
-                                  {busy?.kind === "bulk" && !busy.hide ? "Сохраняю…" : "Применить"}
-                                </button>
+                              <BulkAction
+                                label="Добавить в группу"
+                                hint={addWhy}
+                                hintId="bulk-add-hint"
+                                busy={busy !== null}
+                                onClick={() => openAdd(picked, groups)}
+                              />
+                            )}
+                            <BulkAction
+                              label={busy?.kind === "bulk" && busy.hide ? "Сохраняю…" : hiddenView ? "Показать" : "Скрыть"}
+                              ariaLabel={hiddenView ? "Показать отмеченные" : "Скрыть отмеченные"}
+                              hint={onlyBlockedSelected(selectedShown) ? (selectedShown.length === 1 ? HIDE_BLOCKED_ONE : HIDE_BLOCKED_MANY) : ""}
+                              hintId="bulk-hide-hint"
+                              busy={busy !== null}
+                              onClick={() => hideBulk(selectedShown.map((p) => p.path), !hiddenView)}
+                            />
+                            {hiddenView ? null : (
+                              <div className="bulk-action">
+                                <div className="bulk-pair">
+                                  <select
+                                    className="field-input bulk-select"
+                                    aria-label="Новая категория для отмеченных"
+                                    value={bulkCategory}
+                                    disabled={busy !== null}
+                                    onChange={(e) => setBulkCategory(e.target.value as ParentCategory | "")}
+                                  >
+                                    <option value="">Категория…</option>
+                                    {CATEGORY_OPTIONS.map((o) => (
+                                      <option key={o.category} value={o.category}>
+                                        {o.label}
+                                      </option>
+                                    ))}
+                                  </select>
+                                  {/* Без категории «Применить» недоступна, причина рядом (ТЗ 8.0 п.5, B-43 п.4). */}
+                                  <button
+                                    type="button"
+                                    className="btn btn-primary"
+                                    aria-disabled={busy !== null || bulkCategory === "" || undefined}
+                                    aria-describedby={bulkCategory === "" ? "bulk-apply-hint" : undefined}
+                                    onClick={() =>
+                                      busy || bulkCategory === "" ? undefined : applyBulk(selectedShown.map((p) => p.path), bulkCategory)
+                                    }
+                                  >
+                                    {busy?.kind === "bulk" && !busy.hide ? "Сохраняю…" : "Применить"}
+                                  </button>
+                                </div>
                                 {bulkCategory === "" ? (
                                   <span id="bulk-apply-hint" className="field-hint bulk-hint">
                                     {APPLY_HINT}
                                   </span>
                                 ) : null}
-                              </>
+                              </div>
                             )}
-                            <button
-                              type="button"
-                              className="btn"
-                              aria-label={hiddenView ? "Показать отмеченные" : "Скрыть отмеченные"}
-                              aria-disabled={busy !== null || onlyBlockedSelected(selectedShown) || undefined}
-                              aria-describedby={onlyBlockedSelected(selectedShown) ? "bulk-hide-hint" : undefined}
-                              onClick={() =>
-                                busy || onlyBlockedSelected(selectedShown) ? undefined : hideBulk(selectedShown.map((p) => p.path), !hiddenView)
-                              }
-                            >
-                              {busy?.kind === "bulk" && busy.hide ? "Сохраняю…" : hiddenView ? "Показать" : "Скрыть"}
-                            </button>
-                            {onlyBlockedSelected(selectedShown) ? (
-                              <span id="bulk-hide-hint" className="field-hint bulk-hint">
-                                {selectedShown.length === 1 ? HIDE_BLOCKED_ONE : HIDE_BLOCKED_MANY}
-                              </span>
-                            ) : null}
                           </div>
                         ) : null}
                       </div>
@@ -560,8 +730,8 @@ export default function Programs({ initialFilter = "all" }: Props) {
                         </thead>
                         <tbody>
                           {shown.map((p, i) => (
+                            <Fragment key={p.path}>
                             <ProgramRow
-                              key={p.path}
                               program={p}
                               checked={selected.has(p.path)}
                               busy={busy}
@@ -576,7 +746,20 @@ export default function Programs({ initialFilter = "all" }: Props) {
                               onSaveName={(draft) => saveName(p, draft)}
                               onCancelName={() => cancelName(p)}
                               onDraft={() => setEditing((e) => (e && e.path === p.path && e.error ? { ...e, error: "" } : e))}
+                              group={
+                                isGroupRow(p)
+                                  ? {
+                                      expanded: expanded.has(p.path),
+                                      onToggle: () => toggleGroup(p.path),
+                                      onUngroup: () => setDialog({ kind: "ungroup", group: p }),
+                                    }
+                                  : undefined
+                              }
                             />
+                            {isGroupRow(p) && expanded.has(p.path)
+                              ? (p.members ?? []).map((m, k) => <MemberRow key={m.path} member={m} id={memberRowId(p, k)} />)
+                              : null}
+                            </Fragment>
                           ))}
                         </tbody>
                       </table>
@@ -588,7 +771,261 @@ export default function Programs({ initialFilter = "all" }: Props) {
           </>
         )}
       </div>
+
+      {dialog?.kind === "mergeAsk" ? (
+        <Dialog
+          title="Объединить программы"
+          onClose={() => setDialog(null)}
+          actions={
+            <>
+              <button type="button" className="btn btn-primary" onClick={() => setDialog({ kind: "mergeName", picked: dialog.picked, error: "", errorSeq: 0 })}>
+                Объединить
+              </button>
+              <button type="button" className="btn" onClick={() => setDialog(null)}>
+                Отмена
+              </button>
+            </>
+          }
+        >
+          <p className="dialog-text">{dialog.note}</p>
+        </Dialog>
+      ) : null}
+      {dialog?.kind === "mergeName" ? (
+        <GroupNameDialog
+          picked={dialog.picked}
+          error={dialog.error}
+          errorSeq={dialog.errorSeq}
+          busy={busy?.kind === "group"}
+          onDraft={() => setDialog((d) => (d?.kind === "mergeName" && d.error ? { ...d, error: "" } : d))}
+          onSave={(draft) => submitMerge(dialog.picked, draft)}
+          onClose={() => (busy ? undefined : setDialog(null))}
+        />
+      ) : null}
+      {dialog?.kind === "add" ? (
+        <GroupAddDialog
+          picked={dialog.picked}
+          groups={groups}
+          groupId={dialog.groupId}
+          busy={busy?.kind === "group"}
+          onPick={(id) => setDialog((d) => (d?.kind === "add" ? { ...d, groupId: id } : d))}
+          onSave={() => submitAdd(dialog.picked, dialog.groupId)}
+          onClose={() => (busy ? undefined : setDialog(null))}
+        />
+      ) : null}
+      {dialog?.kind === "ungroup" ? (
+        <Dialog
+          title="Разъединить группу"
+          onClose={() => (busy ? undefined : setDialog(null))}
+          actions={
+            <>
+              <button type="button" className="btn btn-primary" disabled={busy !== null} onClick={() => submitUngroup(dialog.group)}>
+                {busy?.kind === "group" ? "Сохраняю…" : "Разъединить"}
+              </button>
+              <button type="button" className="btn" disabled={busy !== null} onClick={() => setDialog(null)}>
+                Отмена
+              </button>
+            </>
+          }
+        >
+          <p className="dialog-text">{ungroupQuestion(dialog.group.name)}</p>
+        </Dialog>
+      ) : null}
     </section>
+  );
+}
+
+/** id строки участника: на неё ссылается aria-controls кнопки раскрытия группы. */
+function memberRowId(group: ProgramDTO, index: number): string {
+  return `group-member-${groupIdOf(group.path)}-${index}`;
+}
+
+interface BulkActionProps {
+  label: string;
+  ariaLabel?: string;
+  /** Почему недоступна; "" — доступна. */
+  hint: string;
+  hintId: string;
+  busy: boolean;
+  onClick: () => void;
+}
+
+/** Кнопка панели «Выбрано: N»: недоступная объясняет почему справа от себя (ТЗ 8.0 п.5). */
+function BulkAction({ label, ariaLabel, hint, hintId, busy, onClick }: BulkActionProps) {
+  const off = busy || hint !== "";
+  return (
+    <div className="bulk-action">
+      <button
+        type="button"
+        className="btn"
+        aria-label={ariaLabel}
+        aria-disabled={off || undefined}
+        aria-describedby={hint ? hintId : undefined}
+        onClick={() => (off ? undefined : onClick())}
+      >
+        {label}
+      </button>
+      {hint ? (
+        <span id={hintId} className="field-hint bulk-hint">
+          {hint}
+        </span>
+      ) : null}
+    </div>
+  );
+}
+
+interface GroupNameProps {
+  picked: ProgramDTO[];
+  error: string;
+  /** Номер ошибки: та же ошибка второй раз снова ставит фокус в поле. */
+  errorSeq: number;
+  busy: boolean;
+  onDraft: () => void;
+  onSave: (draft: string) => void;
+  onClose: () => void;
+}
+
+/**
+ * «Название группы» (8.3.4 п. 6): предложено название первой отмеченной, выделено (ввод заменяет),
+ * Enter — «Объединить», Esc — закрыть. Ошибка — у поля, фокус снова в поле.
+ */
+function GroupNameDialog({ picked, error, errorSeq, busy, onDraft, onSave, onClose }: GroupNameProps) {
+  const [draft, setDraft] = useState(picked[0]?.name ?? "");
+  const input = useRef<HTMLInputElement>(null);
+  // Эффект родителя идёт после эффекта Dialog (тот ставит фокус на первую кнопку): фокус — в поле.
+  useEffect(() => {
+    const el = input.current;
+    if (!el) return;
+    el.focus();
+    el.setSelectionRange(0, el.value.length);
+  }, []);
+  useEffect(() => {
+    if (errorSeq > 0) input.current?.focus();
+  }, [errorSeq]);
+  return (
+    <Dialog
+      title="Название группы"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={() => onSave(draft)}>
+            {busy ? "Сохраняю…" : "Объединить"}
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+            Отмена
+          </button>
+        </>
+      }
+    >
+      <div className={error ? "field field-invalid" : "field"}>
+        <label className="field-label" htmlFor="group-name">
+          Название
+        </label>
+        <input
+          ref={input}
+          id="group-name"
+          type="text"
+          name="groupName"
+          autoComplete="off"
+          spellCheck={false}
+          className="field-input"
+          aria-invalid={error ? true : undefined}
+          aria-describedby={error ? "group-name-error" : "group-name-hint"}
+          value={draft}
+          disabled={busy}
+          onChange={(e) => {
+            setDraft(e.target.value);
+            onDraft();
+          }}
+          onKeyDown={(e) => {
+            if (e.key === "Enter") {
+              e.preventDefault();
+              if (!busy) onSave(draft);
+            }
+          }}
+        />
+        {error ? (
+          <p id="group-name-error" className="field-error">
+            {error}
+          </p>
+        ) : (
+          <p id="group-name-hint" className="field-hint">
+            До 60 символов
+          </p>
+        )}
+      </div>
+      <p className="dialog-text group-dialog-members">{`Войдут: ${picked.map((p) => p.name).join(", ")}`}</p>
+    </Dialog>
+  );
+}
+
+interface GroupAddProps {
+  picked: ProgramDTO[];
+  groups: ProgramDTO[];
+  groupId: number;
+  busy: boolean;
+  onPick: (groupId: number) => void;
+  onSave: () => void;
+  onClose: () => void;
+}
+
+/** «Добавить в группу» (FR-50): выбор группы; новые участники получают её решение. */
+function GroupAddDialog({ picked, groups, groupId, busy, onPick, onSave, onClose }: GroupAddProps) {
+  const adding = picked.filter((p) => !isGroupRow(p)).length;
+  return (
+    <Dialog
+      title="Добавить в группу"
+      onClose={onClose}
+      actions={
+        <>
+          <button type="button" className="btn btn-primary" disabled={busy} onClick={onSave}>
+            {busy ? "Сохраняю…" : "Добавить"}
+          </button>
+          <button type="button" className="btn" disabled={busy} onClick={onClose}>
+            Отмена
+          </button>
+        </>
+      }
+    >
+      <fieldset className="group-choices">
+        <legend className="field-label">Группа</legend>
+        {groups.map((g) => (
+          <label key={g.path} className="group-choice">
+            <input
+              type="radio"
+              name="group-target"
+              checked={groupIdOf(g.path) === groupId}
+              disabled={busy}
+              onChange={() => onPick(groupIdOf(g.path))}
+            />
+            <span className="group-choice-name">{g.name}</span>
+            <span className="group-choice-meta">{`${membersText((g.members ?? []).length)} · ${categoryTitle(g.category)}`}</span>
+          </label>
+        ))}
+      </fieldset>
+      <p className="dialog-text">{adding === 1 ? "Программа получит категорию группы" : "Программы получат категорию группы"}</p>
+    </Dialog>
+  );
+}
+
+/** Строка участника раскрытой группы (8.3.4 п. 7): название, путь, время за неделю; решения — в строке группы. */
+function MemberRow({ member: m, id }: { member: ProgramDTO; id: string }) {
+  const fileName = (m.fileName ?? "").trim();
+  return (
+    <tr id={id} className="group-member" aria-label={m.name} data-path={m.path}>
+      <td className="col-check" />
+      <td>
+        <div className="group-member-body">
+          <LineText className="program-name group-member-name" text={m.name} />
+          {fileName && fileName !== m.name ? <LineText className="program-meta program-filename" text={`из файла: ${fileName}`} /> : null}
+          <p className="program-meta">
+            <PathText path={m.path} max={ROW_PATH_MAX - 4} />
+          </p>
+        </div>
+      </td>
+      <td className="col-category" />
+      <td className="col-week">{weekCell(m)}</td>
+      <td className="col-action" />
+    </tr>
   );
 }
 
@@ -779,6 +1216,8 @@ interface RowProps {
   onSaveName: (draft: string) => void;
   onCancelName: () => void;
   onDraft: () => void;
+  /** Строка группы (FR-50): раскрытие участников и «Разъединить». */
+  group?: { expanded: boolean; onToggle: () => void; onUngroup: () => void };
 }
 
 function ProgramRow(props: RowProps) {
@@ -790,7 +1229,7 @@ function ProgramRow(props: RowProps) {
   const hidden = p.hidden === true;
   const fileName = (p.fileName ?? "").trim();
   return (
-    <tr aria-label={p.name} data-path={p.path}>
+    <tr aria-label={p.name} data-path={p.path} className={props.group ? "group-row" : undefined}>
       <td className="col-check">
         <input type="checkbox" aria-label={`Отметить «${p.name}»`} checked={checked} disabled={locked} onChange={onToggle} />
       </td>
@@ -823,12 +1262,41 @@ function ProgramRow(props: RowProps) {
             </button>
           </div>
         )}
-        {/* Имя из файла — то, по чему родитель узнаёт программу после переименования: тоже до двух строк. */}
-        {fileName && fileName !== p.name ? <LineText className="program-meta program-filename" text={`из файла: ${fileName}`} lines={2} /> : null}
-        <LineText className="program-meta" text={publisherText(p.publisher)} />
-        <p className="program-meta">
-          <PathText path={p.path} max={ROW_PATH_MAX} />
-        </p>
+        {props.group ? (
+          // Под названием группы мелко число участников — оно же раскрывает их список; рядом «Разъединить».
+          <div className="group-meta">
+            <button
+              type="button"
+              className="group-toggle"
+              aria-expanded={props.group.expanded}
+              aria-controls={(p.members ?? []).map((_, k) => memberRowId(p, k)).join(" ") || undefined}
+              onClick={props.group.onToggle}
+            >
+              <svg className="group-chevron" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true" focusable="false">
+                <path d="M4 2.5L7.5 6 4 9.5" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+              </svg>
+              {membersText((p.members ?? []).length)}
+            </button>
+            <button
+              type="button"
+              className="group-ungroup"
+              aria-label={`Разъединить «${p.name}»`}
+              disabled={locked}
+              onClick={props.group.onUngroup}
+            >
+              Разъединить
+            </button>
+          </div>
+        ) : (
+          <>
+            {/* Имя из файла — то, по чему родитель узнаёт программу после переименования: тоже до двух строк. */}
+            {fileName && fileName !== p.name ? <LineText className="program-meta program-filename" text={`из файла: ${fileName}`} lines={2} /> : null}
+            <LineText className="program-meta" text={publisherText(p.publisher)} />
+            <p className="program-meta">
+              <PathText path={p.path} max={ROW_PATH_MAX} />
+            </p>
+          </>
+        )}
       </td>
       <td className="col-category">
         {hidden ? (
@@ -932,7 +1400,7 @@ function NameEditor({ program: p, error, busy, onSave, onCancel, onDraft }: Name
         </p>
       ) : (
         <p id={hintId} className="field-hint name-hint">
-          До 60 символов. Пустое поле вернёт название из файла
+          {isGroupRow(p) ? "До 60 символов" : "До 60 символов. Пустое поле вернёт название из файла"}
         </p>
       )}
       <div className="name-actions">

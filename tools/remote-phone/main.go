@@ -43,6 +43,19 @@
 //	remote-phone end-break -state f.json -child 3          (закончить перерыв на отдых, D-123)
 //	remote-phone forge-end-break -state f.json -child 3    (подпись чужим ключом)
 //
+// Протокол 1.7 (0.8.7), действия ждут компьютер (раздел 5ж):
+//
+//	remote-phone cmd|forbid-off|bank|bank-clear|promo-*|decide|rules-set|end-break … -hold
+//	                       [-exp <UTC мс>] [-ts <UTC мс>] [-hold-until <UTC мс>] [-id <id>] [-exp-raw <JSON>]
+//	                                          (ждущее действие: exp — -exp или ближайшая местная полночь
+//	                                          после ts, id — -id или 16 случайных байт, holdUntilMs = exp;
+//	                                          -exp-raw — поле exp как есть; -id, -exp, -exp-raw, -hold-until
+//	                                          тоже включают ожидание, -hold=false — выключает; ответ
+//	                                          сервера «ждёт» — queued и holdId, код 0; replay повторяет
+//	                                          ждущее с тем же holdUntilMs)
+//	remote-phone cancel -state f.json -hold-id <holdId>    (отменить ждущее: canceled, handed)
+//	remote-phone status …                                  (ещё held и acts — итоги ждущих действий)
+//
 // Вывод — одна строка JSON (с -human у status и today — строки для человека; у rules-get, rules-set,
 // end-break сначала строки для человека, последняя — JSON). Код выхода: 0 — удалось, 2 — компьютер
 // ответил отказом (ответ проверен подписью; у rules-get и rules-set — тоже 0), 1 — любая другая
@@ -94,6 +107,7 @@ type phoneState struct {
 	Confirmed  bool           `json:"confirmed"`
 	Seq        int64          `json:"seq"`
 	LastCmd    *remote.Signed `json:"lastCmd,omitempty"`
+	LastHold   int64          `json:"lastHold,omitempty"` // holdUntilMs последней команды (replay ждущего)
 }
 
 // failure — ошибка с кодом для вывода {"error":…}.
@@ -141,7 +155,7 @@ func main() {
 func (a *app) run(args []string) int {
 	if len(args) == 0 {
 		return a.emitErr(fail(errUsage, "нужна подкоманда: pair, confirm, cmd, status, today, forge-cmd, replay, note, forge-note, notes, forbid-off, forge-forbid-off, "+
-			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide, rules-get, rules-set, end-break, forge-end-break"))
+			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide, rules-get, rules-set, end-break, forge-end-break, cancel"))
 	}
 	sub, rest := args[0], args[1:]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
@@ -177,9 +191,25 @@ func (a *app) run(args []string) int {
 	fs.Var(&forbidAdd, "forbid-add", `добавить промежуток "день:ЧЧ:ММ-ЧЧ:ММ" (rules-set)`)
 	fs.Var(&forbidDel, "forbid-del", `убрать промежуток "день:ЧЧ:ММ-ЧЧ:ММ" (rules-set)`)
 	only := fs.String("only", "", "слать только часть: limits или forbid (rules-set)")
+	fs.StringVar(&op.held.id, "id", "", "id ждущего действия; пусто: 16 случайных байт (действия, 5ж)")
+	fs.StringVar(&op.held.expRaw, "exp-raw", "", "поле exp ждущего действия как есть, JSON (действия, 5ж)")
+	holdID := fs.String("hold-id", "", "holdId ждущего на сервере (cancel)")
 	if err := fs.Parse(rest); err != nil {
 		return a.emitErr(fail(errUsage, "%v", err))
 	}
+	// Действие ждёт компьютер (5ж) только по явному флагу: -hold по умолчанию true — для note.
+	fs.Visit(func(fl *flag.Flag) {
+		switch fl.Name {
+		case "hold":
+			op.held.on = nf.hold
+		case "id", "exp", "exp-raw", "hold-until":
+			op.held.on = true
+		}
+	})
+	if !nf.hold {
+		op.held.on = false
+	}
+	op.held.exp, op.held.ts, op.held.holdUntil = nf.exp, nf.ts, nf.holdUntil
 	var res any
 	var err error
 	rejected := false
@@ -194,7 +224,7 @@ func (a *app) run(args []string) int {
 		var r cmdOut
 		op.child, op.delta, op.code = *child, *delta, *code
 		r, err = a.command(*statePath, sub, op)
-		res, rejected = r, err == nil && !r.OK
+		res, rejected = r, err == nil && !r.OK && !r.Queued // «ждёт» — не отказ (код 0)
 		if err == nil && (sub == "end-break" || sub == "forge-end-break") {
 			a.printAnswer(r)
 		}
@@ -246,6 +276,8 @@ func (a *app) run(args []string) int {
 		var r noteOut
 		r, err = a.note(*statePath, sub, *child, *text, *show, *sticker, *sound, nf)
 		res, rejected = r, err == nil && !r.OK && !r.Queued // «ждёт» — не отказ (код 0)
+	case "cancel":
+		res, err = a.cancel(*statePath, *holdID)
 	case "notes":
 		var r statusOut
 		r, err = a.status(*statePath)
@@ -506,6 +538,19 @@ type cmdOut struct {
 	Rules     *remote.Rules `json:"rules,omitempty"`
 	Field     string        `json:"field,omitempty"`
 	ForbidIdx *int          `json:"forbidIdx,omitempty"`
+	// Ждущее действие (протокол 1.7, 5ж): Queued — сервер держит его (компьютер не ответил), HoldID —
+	// id у сервера (для cancel), ID и Exp — из данных действия.
+	Queued bool   `json:"queued,omitempty"`
+	HoldID string `json:"holdId,omitempty"`
+	ID     string `json:"id,omitempty"`
+	Exp    int64  `json:"exp,omitempty"`
+}
+
+// heldArgs — ждущее действие из флагов (5ж): on — слать exp, id и holdUntilMs.
+type heldArgs struct {
+	on                 bool
+	exp, ts, holdUntil int64
+	id, expRaw         string
 }
 
 // opArgs — поля команды из флагов: child и delta (cmd, forbid-off) и поля разделов 5в–5д.
@@ -520,6 +565,7 @@ type opArgs struct {
 	forbid               []remote.RuleInterval
 	limitsVer, forbidVer string
 	hasLimits, hasForbid bool
+	held                 heldArgs
 }
 
 // opCommand — данные команды подкоманды sub (без подписи): seq и ts — следующего номера и сейчас.
@@ -624,16 +670,26 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 	}
 	forged := strings.HasPrefix(sub, "forge-")
 	var signed remote.Signed
+	var hold int64 // holdUntilMs запроса (ждущее действие)
 	switch sub {
 	case "replay":
 		if st.LastCmd == nil {
 			return cmdOut{}, fail(errNoCmd, "команд ещё не было")
 		}
-		signed = *st.LastCmd
+		signed, hold = *st.LastCmd, st.LastHold
 	default:
-		c, err := opCommand(sub, st.PCID, st.PhoneID, st.Seq+1, a.now().UnixMilli(), op)
+		ts := a.now().UnixMilli()
+		if op.held.on && op.held.ts != 0 {
+			ts = op.held.ts
+		}
+		c, err := opCommand(sub, st.PCID, st.PhoneID, st.Seq+1, ts, op)
 		if err != nil {
 			return cmdOut{}, err
+		}
+		if op.held.on {
+			if hold, err = a.holdCommand(&c, op.held); err != nil {
+				return cmdOut{}, err
+			}
 		}
 		data, err := json.Marshal(c)
 		if err != nil {
@@ -653,7 +709,7 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 		}
 		if !forged {
 			// seq записан до отправки: повтор (replay) берёт ровно эту команду.
-			st.Seq, st.LastCmd = c.Seq, &signed
+			st.Seq, st.LastCmd, st.LastHold = c.Seq, &signed, hold
 			if err := saveState(statePath, st); err != nil {
 				return cmdOut{}, err
 			}
@@ -667,13 +723,26 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 	_ = json.Unmarshal(data, &sent)
 
 	var resp struct {
-		Reply remote.Msg `json:"reply"`
+		Reply  remote.Msg `json:"reply"`
+		Queued bool       `json:"queued"`
+		HoldID string     `json:"holdId"`
+	}
+	in := map[string]any{"kind": remote.KindCmd, "body": signed}
+	if hold > 0 {
+		in["holdUntilMs"] = hold
 	}
 	start := time.Now()
-	err = a.call(http.MethodPost, st.URL, "/v1/phone/send", st.PhoneToken, map[string]any{"kind": remote.KindCmd, "body": signed}, &resp)
+	err = a.call(http.MethodPost, st.URL, "/v1/phone/send", st.PhoneToken, in, &resp)
 	ms := time.Since(start).Milliseconds()
 	if err != nil {
 		return cmdOut{}, err
+	}
+	var sentID string
+	_ = json.Unmarshal(sent.IDRaw, &sentID)
+	var sentExp int64
+	_ = json.Unmarshal(sent.ExpRaw, &sentExp)
+	if resp.Queued && resp.Reply.Kind == "" {
+		return cmdOut{Queued: true, HoldID: resp.HoldID, ID: sentID, Exp: sentExp, Ms: ms, Seq: sent.Seq}, nil
 	}
 	if resp.Reply.Kind != remote.KindCmdR {
 		return cmdOut{}, fail(errBadAnswer, "ответ не cmdr (%q)", resp.Reply.Kind)
@@ -698,7 +767,8 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 		return cmdOut{}, fail(errBadSig, "cmdr не на нашу команду (t=%q, cmd совпал: %v)", res.T, res.Cmd == remote.HashData(data))
 	}
 	out := cmdOut{OK: res.OK, Message: res.Message, Error: res.Error, Ms: ms, Seq: sent.Seq, LastSeq: res.LastSeq,
-		Promos: res.Promos, Codes: res.Codes, Report: res.Report, Rules: res.Rules, Field: res.Field, ForbidIdx: res.ForbidIdx}
+		Promos: res.Promos, Codes: res.Codes, Report: res.Report, Rules: res.Rules, Field: res.Field, ForbidIdx: res.ForbidIdx,
+		HoldID: resp.HoldID, ID: sentID, Exp: sentExp}
 	if res.Report != nil {
 		for _, ch := range res.Report.Children {
 			if ch.ID == sent.Child {
@@ -713,6 +783,60 @@ func (a *app) command(statePath, sub string, op opArgs) (cmdOut, error) {
 		// Компьютер помнит больший номер (например, после перезапуска телефона): догоняем.
 		st.Seq = *res.LastSeq
 		_ = saveState(statePath, st)
+	}
+	return out, nil
+}
+
+// holdCommand — поля ждущего действия (5ж) в c: exp сразу после ts — -exp-raw как есть, иначе -exp
+// или ближайшая местная полночь после ts; id — -id или 16 случайных байт. Возвращает holdUntilMs:
+// -hold-until или exp (при -exp-raw без -hold-until — ближайшая полночь).
+func (a *app) holdCommand(c *remote.Command, h heldArgs) (int64, error) {
+	exp := h.exp
+	if exp == 0 {
+		exp = nextMidnight(c.TS, a.local())
+	}
+	c.ExpRaw = json.RawMessage(strconv.FormatInt(exp, 10))
+	if h.expRaw != "" {
+		c.ExpRaw = json.RawMessage(h.expRaw)
+	}
+	id := h.id
+	if id == "" {
+		raw := make([]byte, 16)
+		if _, err := rand.Read(raw); err != nil {
+			return 0, err
+		}
+		id = b64(raw)
+	}
+	c.IDRaw, _ = json.Marshal(id)
+	if h.holdUntil > 0 {
+		return h.holdUntil, nil
+	}
+	return exp, nil
+}
+
+// cancel — POST /v1/phone/cancel (протокол 1.7, раздел 3; без подписи, R-2): canceled — сервер снял
+// ждущее до выдачи; handed — уже выдал компьютеру (итог — в acts); оба false — не найдено.
+func (a *app) cancel(statePath, holdID string) (any, error) {
+	if holdID == "" {
+		return nil, fail(errUsage, "cancel: нужен -hold-id")
+	}
+	st, err := loadState(statePath)
+	if err != nil {
+		return nil, err
+	}
+	if !st.Confirmed {
+		return nil, fail(errNotConfirmed, "сначала confirm")
+	}
+	var resp struct {
+		Canceled bool `json:"canceled"`
+		Handed   bool `json:"handed,omitempty"`
+	}
+	if err := a.call(http.MethodPost, st.URL, "/v1/phone/cancel", st.PhoneToken, map[string]any{"holdId": holdID}, &resp); err != nil {
+		return nil, err
+	}
+	out := map[string]any{"holdId": holdID, "canceled": resp.Canceled}
+	if resp.Handed {
+		out["handed"] = true
 	}
 	return out, nil
 }
@@ -735,6 +859,9 @@ type statusOut struct {
 	Power   string `json:"power,omitempty"`
 	PowerMs int64  `json:"powerMs,omitempty"`
 	PowerAt string `json:"powerAt,omitempty"`
+	// Held, Acts — компьютер выполняет ждущие действия и их итоги (протокол 1.7, раздел 6).
+	Held int                `json:"held"`
+	Acts []remote.ActReport `json:"acts"`
 }
 
 // status — GET /v1/phone/status: доступность по pcLastSeenMs и отчёт, проверенный подписью
@@ -758,7 +885,7 @@ func (a *app) status(statePath string) (statusOut, error) {
 	out := statusOut{
 		Online:       resp.PCLastSeenMs > 0 && resp.ServerNowMs-resp.PCLastSeenMs <= 60_000,
 		PCLastSeenMs: resp.PCLastSeenMs, ServerNowMs: resp.ServerNowMs, Children: []remote.ChildReport{}, Notes: []remote.NoteReport{},
-		Pending: []remote.PendingReport{},
+		Pending: []remote.PendingReport{}, Acts: []remote.ActReport{},
 	}
 	if len(resp.Report) == 0 || string(resp.Report) == "null" {
 		return out, nil
@@ -793,6 +920,10 @@ func (a *app) status(statePath string) (statusOut, error) {
 		out.Pending = rep.Pending
 	}
 	out.PendingCount = rep.PendingCount
+	out.Held = rep.Held
+	if rep.Acts != nil {
+		out.Acts = rep.Acts
+	}
 	if rep.Power != "" {
 		out.Power, out.PowerMs, out.PowerAt = rep.Power, rep.PowerMs, a.hm(rep.PowerMs)
 	}

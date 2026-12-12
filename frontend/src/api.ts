@@ -556,6 +556,32 @@ export async function undoProgram(undoId: string): Promise<UndoProgramReply> {
   return { ...r, programs: programsOf(r.programs) };
 }
 
+// --- Группы программ (FR-50, D-129) ------------------------------------------
+
+/** «Объединить» (8.3.4 п. 6): отмеченные программы в новую группу; отказ названия — у поля name. */
+export async function groupCreate(name: string, paths: string[]): Promise<DecideProgramReply> {
+  const r = await call<object, DecideProgramReply>("GroupCreate", { name, paths });
+  return { ...r, programs: programsOf(r.programs) };
+}
+
+/** «Добавить в группу» (FR-50): отмеченные программы получают решение группы. */
+export async function groupAdd(groupId: number, paths: string[]): Promise<DecideProgramReply> {
+  const r = await call<object, DecideProgramReply>("GroupAdd", { groupId, paths });
+  return { ...r, programs: programsOf(r.programs) };
+}
+
+/** «Разъединить» (8.3.4 п. 9): участники снова отдельными строками с категорией группы. */
+export async function groupUngroup(groupId: number): Promise<DecideProgramReply> {
+  const r = await call<object, DecideProgramReply>("GroupUngroup", { groupId });
+  return { ...r, programs: programsOf(r.programs) };
+}
+
+/** «Отменить» объединения, добавления или разъединения (10 с; слот отмены общий с решениями). */
+export async function groupUndo(undoId: string): Promise<UndoProgramReply> {
+  const r = await call<object, UndoProgramReply>("GroupUndo", { undoId });
+  return { ...r, programs: programsOf(r.programs) };
+}
+
 /** Шаг мастера «Программы»: программы компьютера с предложенной категорией. */
 export async function scanPrograms(): Promise<ScanProgramsReply> {
   const r = await call<object, Partial<ScanProgramsReply>>("ScanPrograms");

@@ -820,7 +820,7 @@ func (c *Controller) fail(act Action, err error, fallback string) {
 	if errors.As(err, &re) && re.Text != "" {
 		text = re.Text
 	}
-	c.model.OnPlateNotice(c.now(), text)
+	c.model.OnPlateFailed(c.now(), text)
 }
 
 func (c *Controller) setNotice(text string) {

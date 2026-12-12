@@ -122,45 +122,96 @@ func ipcIntervals(ivs []remote.RuleInterval) []ipc.Interval {
 	return out
 }
 
-// ApplyRules — лимиты и запретные часы с телефона (FR-48, протокол 5е) под одной s.mu. rulesSet:
-// проверка правил окна до номера (invalid с полем и текстом окна, seq не тратится) → номер записан
-// (takeRemoteSeq) → ребёнок (no_child) → правила из базы (не прочитались — stale, PL-93) → сверка
-// версий (changed со свежими правилами) → запись общими функциями окна (saveWeekLimits, saveForbid) с
-// источником «телефон» → applyRules и remoteChanged один раз. rulesGet: номер → ребёнок → правила.
-func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome {
+// ApplyRules — лимиты и запретные часы с телефона (FR-48, протокол 5е) под одной s.mu. rulesSet без
+// exp: проверка правил окна до номера (invalid с полем и текстом окна, seq не тратится) → ворота
+// (takeRemote); ждущий (с exp) — ворота до проверки правил (отказ invalid тоже записан по id, П3а).
+// Дальше: ребёнок (no_child) → правила из базы (не прочитались — stale, PL-93; у ждущего запись
+// снята, повтор выполнит) → сверка версий (changed со свежими правилами) → запись общими функциями
+// окна (saveWeekLimits, saveForbid) с источником «телефон» → applyRules и remoteChanged один раз →
+// итог по id (endAct). rulesGet: ворота → ребёнок → правила. Повтор ждущего — прежний итог со
+// свежими правилами.
+func (h remoteHost) ApplyRules(gen int64, g remote.ActGate, c remote.Command) remote.RulesOutcome {
 	s := h.s
 	defer h.lockRemote()()
-	if c.Op == remote.OpRulesSet {
-		if c.HasLimits {
-			if _, field, text := weekFromLimits(ipcLimits(c.Limits)); field != "" {
-				return remote.RulesOutcome{Code: remote.ErrCodeInvalid, Msg: text, Field: field, LastSeq: s.rem.st.LastSeq}
-			}
-		}
-		if c.HasForbid {
-			if idx, field, text := checkIntervals(ipcIntervals(c.Forbid)); field != "" {
-				return remote.RulesOutcome{Code: remote.ErrCodeInvalid, Msg: text, Field: field, ForbidIdx: &idx, LastSeq: s.rem.st.LastSeq}
-			}
+	if !g.Held() {
+		if out, bad := checkPhoneRules(c); bad {
+			out.LastSeq = s.rem.st.LastSeq
+			return out
 		}
 	}
-	if code, last := s.takeRemoteSeq(gen, c.Seq); code != "" {
-		return remote.RulesOutcome{Code: code, LastSeq: last}
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		out := remote.RulesOutcome{Msg: gt.msg, Code: gt.code, LastSeq: gt.seq}
+		if p := gt.prior; p != nil {
+			out.Field, out.ForbidIdx, out.WithReport = p.Field, p.ForbidIdx, p.State == remote.ActDone
+			if out.Code == "" || out.Code == remote.ErrCodeChanged {
+				if cs := s.children[c.Child]; cs != nil {
+					if cur := s.readRules(cs.child.ID); !cur.Broken {
+						out.Rules = phoneRules(cs.child.ID, cur)
+					}
+				}
+			}
+		}
+		return out
+	}
+	out, release := s.applyPhoneRules(gt, c)
+	if release {
+		out.Code = s.releaseAct(gt)
+	} else {
+		if gt.rec != nil {
+			gt.rec.Field, gt.rec.ForbidIdx = out.Field, out.ForbidIdx
+		}
+		out.Msg, out.Code = s.endAct(gt, out.Msg, out.Code)
+		if out.Code == remote.ErrCodeUnknown {
+			out.Rules, out.WithReport = nil, false
+		}
+	}
+	out.LastSeq = gt.seq
+	return out
+}
+
+// checkPhoneRules — проверка rulesSet правилами окна: неверное — invalid с полем и текстом окна.
+func checkPhoneRules(c remote.Command) (remote.RulesOutcome, bool) {
+	if c.Op != remote.OpRulesSet {
+		return remote.RulesOutcome{}, false
+	}
+	if c.HasLimits {
+		if _, field, text := weekFromLimits(ipcLimits(c.Limits)); field != "" {
+			return remote.RulesOutcome{Code: remote.ErrCodeInvalid, Msg: text, Field: field}, true
+		}
+	}
+	if c.HasForbid {
+		if idx, field, text := checkIntervals(ipcIntervals(c.Forbid)); field != "" {
+			return remote.RulesOutcome{Code: remote.ErrCodeInvalid, Msg: text, Field: field, ForbidIdx: &idx}, true
+		}
+	}
+	return remote.RulesOutcome{}, false
+}
+
+// applyPhoneRules — rulesGet и rulesSet после ворот (под s.mu). release — сбой чтения до эффекта
+// (ничего не записано).
+func (s *Service) applyPhoneRules(gt *remoteGate, c remote.Command) (out remote.RulesOutcome, release bool) {
+	if gt.held() {
+		if out, bad := checkPhoneRules(c); bad {
+			return out, false
+		}
 	}
 	cs := s.children[c.Child]
 	if cs == nil {
-		return remote.RulesOutcome{Code: remote.ErrCodeNoChild, LastSeq: c.Seq}
+		return remote.RulesOutcome{Code: remote.ErrCodeNoChild}, false
 	}
 	real := s.cfg.RealNow()
 	s.real = real
 	cur := s.readRules(cs.child.ID)
 	if cur.Broken {
-		return remote.RulesOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq}
+		return remote.RulesOutcome{Code: remote.ErrCodeStale}, true
 	}
 	if c.Op != remote.OpRulesSet {
-		return remote.RulesOutcome{Rules: phoneRules(cs.child.ID, cur), LastSeq: c.Seq}
+		return remote.RulesOutcome{Rules: phoneRules(cs.child.ID, cur)}, false
 	}
 	lv, fv := rulesVersions(cur)
 	if (c.HasLimits && c.LimitsVer != lv) || (c.HasForbid && c.ForbidVer != fv) {
-		return remote.RulesOutcome{Code: remote.ErrCodeChanged, Rules: phoneRules(cs.child.ID, cur), LastSeq: c.Seq}
+		return remote.RulesOutcome{Code: remote.ErrCodeChanged, Rules: phoneRules(cs.child.ID, cur)}, false
 	}
 	applied, fail := false, ""
 	if c.HasLimits {
@@ -179,11 +230,11 @@ func (h remoteHost) ApplyRules(gen int64, c remote.Command) remote.RulesOutcome 
 		s.remoteChanged()
 	}
 	if fail != "" {
-		return remote.RulesOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq} // R-6: номер потрачен
+		return remote.RulesOutcome{Code: remote.ErrCodeStale}, false // R-6: номер потрачен
 	}
 	fresh := s.readRules(cs.child.ID)
 	if fresh.Broken {
-		return remote.RulesOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq} // записано, но не прочиталось (PL-93)
+		return remote.RulesOutcome{Code: remote.ErrCodeStale}, false // записано, но не прочиталось (PL-93)
 	}
-	return remote.RulesOutcome{Msg: textSaved, Rules: phoneRules(cs.child.ID, fresh), WithReport: true, LastSeq: c.Seq}
+	return remote.RulesOutcome{Msg: textSaved, Rules: phoneRules(cs.child.ID, fresh), WithReport: true}, false
 }
