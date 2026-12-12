@@ -33,6 +33,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import ru.atlas404.pcblock.R
 import ru.atlas404.pcblock.proto.Format
+import ru.atlas404.pcblock.proto.Presence
 import ru.atlas404.pcblock.proto.Proto
 import ru.atlas404.pcblock.proto.TodayView
 
@@ -42,7 +43,7 @@ import ru.atlas404.pcblock.proto.TodayView
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun StatsScreen(child: Proto.Child?, onBack: () -> Unit) {
+fun StatsScreen(child: Proto.Child?, report: Proto.Report?, onBack: () -> Unit) {
     BackHandler(onBack = onBack)
     Scaffold(
         topBar = {
@@ -82,7 +83,9 @@ fun StatsScreen(child: Proto.Child?, onBack: () -> Unit) {
                 return@LazyColumn
             }
             val v = TodayView.of(t)
-            item(key = "summary") { SummaryCard(t) }
+            // Строка присутствия — та же функция, что на карточке (FB-48: после выключения — «Не за компьютером с …»).
+            val presence = child?.let { c -> Presence.of(c, report ?: Proto.Report(t.asOfMs, listOf(c))) } ?: Presence.Away
+            item(key = "summary") { SummaryCard(t, presence) }
             item(key = "games") {
                 Section(stringResource(R.string.stats_games)) {
                     if (v.games.isEmpty()) {
@@ -141,14 +144,10 @@ fun StatsScreen(child: Proto.Child?, onBack: () -> Unit) {
 }
 
 @Composable
-private fun SummaryCard(t: Proto.Today) {
+private fun SummaryCard(t: Proto.Today, presence: Presence) {
     Section(null) {
         Text(
-            when {
-                t.nowAt && t.sinceMs > 0 -> stringResource(R.string.stats_at_pc_since, clockText(t.sinceMs))
-                !t.nowAt && t.sinceMs > 0 -> stringResource(R.string.stats_away_since, clockText(t.sinceMs))
-                else -> stringResource(R.string.stats_away)
-            },
+            presenceText(presence),
             style = MaterialTheme.typography.titleMedium,
         )
         Text(

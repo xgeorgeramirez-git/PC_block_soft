@@ -67,7 +67,9 @@ import ru.atlas404.pcblock.proto.Proto
  * «Промокоды» (FR-45, 8.3.10, макет phones_more.py): вкладки «Действующие» и «Использованные», корзина
  * у кода с подтверждением, «Создать код» и «Придумать коды» (нижние листы, те же поля и тексты, что окно),
  * подсказка, «Данные на HH:MM». Список запрашивается при открытии вкладки и при возврате в приложение;
- * компьютер не на связи — последний список и «Компьютер не на связи с HH:MM», кнопки недоступны.
+ * компьютер не на связи — последний список и «Компьютер не на связи с HH:MM»; «Создать», «Придумать» и
+ * «Удалить» ждут компьютер (FR-49, список ждущих с «Отменить» под кнопками), недоступны, только если ждать не
+ * умеет сервер или компьютер.
  */
 @Composable
 fun PromosScreen(vm: AppViewModel) {
@@ -83,7 +85,7 @@ fun PromosScreen(vm: AppViewModel) {
     var sheet by rememberSaveable { mutableStateOf(0) } // 0 — нет, 1 — «Создать код», 2 — «Придумать коды»
     var delCode by rememberSaveable { mutableStateOf<String?>(null) }
     val list = vm.promos
-    val canAct = online && !vm.isBusy
+    val canAct = vm.canAct && !vm.isBusy
 
     Column(
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -131,6 +133,15 @@ fun PromosScreen(vm: AppViewModel) {
             okText = note?.takeIf { it.ok && it.message.isNotEmpty() }?.message,
             problem = note?.problem,
             lastSeenMs = vm.lastSeenMs,
+        )
+        // Ждущие «Создать», «Придумать», «Удалить» (FR-45, FR-49): новые коды появятся в списке после выполнения.
+        HeldActsList(
+            views = rememberActViews(vm.acts) { it.op in PROMO_OPS },
+            cancelBusy = vm.cancelBusy,
+            problem = vm.actProblem,
+            lastSeenMs = vm.lastSeenMs,
+            onCancel = vm::cancelAct,
+            onClose = vm::closeAct,
         )
         if (vm.promosTs > 0) MutedText(stringResource(R.string.data_at, clockText(vm.promosTs)))
     }
@@ -297,6 +308,8 @@ private val DIGITS = KeyboardOptions(keyboardType = KeyboardType.Number)
 private fun digits(v: String, max: Int): String = v.filter { it in '0'..'9' }.take(max)
 
 /** «Создать код»: «Код», «Минуты» → «Создать»; «Такой код уже есть…» — у поля кода. */
+private val PROMO_OPS = setOf(Proto.OP_PROMO_CREATE, Proto.OP_PROMO_GEN, Proto.OP_PROMO_DELETE)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun CreateSheet(vm: AppViewModel, onClose: () -> Unit) {
@@ -343,7 +356,7 @@ private fun CreateSheet(vm: AppViewModel, onClose: () -> Unit) {
                     tried = true
                     if (codeProblem == null && minProblem == null) vm.createPromo(code, min)
                 },
-                enabled = vm.pcOnline && !vm.isBusy,
+                enabled = vm.canAct && !vm.isBusy,
             )
             if (!vm.pcOnline) OfflineHint(vm.lastSeenMs)
             StatusLine(
@@ -420,7 +433,7 @@ private fun GenSheet(vm: AppViewModel, onClose: () -> Unit) {
                     copied = false
                     if (countProblem == null && lenProblem == null && minProblem == null) vm.genPromos(count, len, charset, min)
                 },
-                enabled = vm.pcOnline && !vm.isBusy,
+                enabled = vm.canAct && !vm.isBusy,
             )
             if (!vm.pcOnline) OfflineHint(vm.lastSeenMs)
             StatusLine(

@@ -23,12 +23,28 @@ data class Msg(val id: String, val from: String, val kind: String, val body: JSO
 
 data class PairResult(val pcId: String, val phoneId: String, val phoneToken: String, val reply: Msg)
 
-data class Status(val serverNowMs: Long, val pcLastSeenMs: Long, val report: Signed?)
+/** features — что умеет сервер (раздел 3): "holdNote" (1.6), "holdCmd" (1.7); старый сервер поля не шлёт. */
+data class Status(val serverNowMs: Long, val pcLastSeenMs: Long, val report: Signed?, val features: Set<String> = emptySet())
 
-/** Ответ phone/send (протокол 1.6, раздел 3): ответ компьютера или «ждёт» (ждущее сообщение принято сервером). */
+/**
+ * Ответ phone/send (протокол 1.7, раздел 3): ответ компьютера или «ждёт» (ждущее принято сервером).
+ * holdId — у ждущих (сервер 1.7): по нему phone/cancel; сервер 1.6 и обычный ответ — "".
+ */
 sealed interface SendResult {
-    data class Reply(val msg: Msg) : SendResult
-    data object Queued : SendResult
+    data class Reply(val msg: Msg, val holdId: String = "") : SendResult
+    data class Queued(val holdId: String = "") : SendResult
+}
+
+/** Ответ phone/cancel (раздел 3, FR-49). */
+enum class CancelResult {
+    /** Убрано: компьютер его не получал («Отменено»). */
+    CANCELED,
+
+    /** Компьютер уже забрал: итог придёт ответом или в отчёте («Уже у компьютера»). */
+    HANDED,
+
+    /** Такого ждущего нет: выполнено или срок прошёл; итог — в отчёте. */
+    NOT_FOUND,
 }
 
 /**
@@ -55,10 +71,29 @@ class RelayClient(private val base: String) {
 
         /** {"reply":Msg} или {"queued":true}; другое — bad_response (старый сервер так не отвечает: у него 504). */
         fun parseSend(o: JSONObject): SendResult {
+            val holdId = (o.opt("holdId") as? String).orEmpty()
             val r = o.opt("reply")
-            if (r is JSONObject) return SendResult.Reply(msg(r))
-            if (o.opt("queued") == true) return SendResult.Queued
+            if (r is JSONObject) return SendResult.Reply(msg(r), holdId)
+            if (o.opt("queued") == true) return SendResult.Queued(holdId)
             throw RelayException(BAD_RESPONSE)
+        }
+
+        /** Ответ phone/status: кривой отчёт — bad_response; features — только строки. */
+        fun parseStatus(o: JSONObject): Status = try {
+            val rep = if (o.isNull("report")) null else Proto.signedFromJson(o.optJSONObject("report"))
+            val arr = o.optJSONArray("features")
+            val features = if (arr == null) emptySet() else (0 until arr.length()).mapNotNull { arr.opt(it) as? String }.toSet()
+            Status(o.optLong("serverNowMs", 0), o.optLong("pcLastSeenMs", 0), rep, features)
+        } catch (e: Exception) {
+            throw RelayException(BAD_RESPONSE)
+        }
+
+        fun cancelBody(holdId: String): JSONObject = JSONObject().put("holdId", holdId)
+
+        fun parseCancel(o: JSONObject): CancelResult = when {
+            o.opt("canceled") == true -> CancelResult.CANCELED
+            o.opt("handed") == true -> CancelResult.HANDED
+            else -> CancelResult.NOT_FOUND
         }
 
         private fun msg(o: JSONObject) = Msg(
@@ -95,22 +130,18 @@ class RelayClient(private val base: String) {
     }
 
     /**
-     * phone/send сообщения со сроком (раздел 3): компьютер ответил за 10 с — Reply; не ответил — сервер 1.6
-     * держит сообщение до holdUntilMs (Queued); сервер до 1.6 — 504 pc_offline, как раньше (раздел 8).
+     * phone/send сообщения или действия со сроком (раздел 3): компьютер ответил за 10 с — Reply; не ответил —
+     * сервер держит его до holdUntilMs (Queued); сервер до 1.6 — 504 pc_offline, как раньше (раздел 8).
      */
     fun sendHeld(token: String, kind: String, body: JSONObject, holdUntilMs: Long): SendResult =
         parseSend(call("POST", "/v1/phone/send", token, sendBody(kind, body, holdUntilMs)))
 
     /** phone/status: когда компьютер был на связи и его последний подписанный отчёт. */
-    fun status(token: String): Status {
-        val o = call("GET", "/v1/phone/status", token, null)
-        return try {
-            val rep = if (o.isNull("report")) null else Proto.signedFromJson(o.optJSONObject("report"))
-            Status(o.optLong("serverNowMs", 0), o.optLong("pcLastSeenMs", 0), rep)
-        } catch (e: Exception) {
-            throw RelayException(BAD_RESPONSE)
-        }
-    }
+    fun status(token: String): Status = parseStatus(call("GET", "/v1/phone/status", token, null))
+
+    /** phone/cancel (раздел 3, FR-49): убрать своё ждущее действие, пока компьютер его не забрал. */
+    fun cancel(token: String, holdId: String): CancelResult =
+        parseCancel(call("POST", "/v1/phone/cancel", token, cancelBody(holdId)))
 
     private fun call(method: String, path: String, token: String?, body: JSONObject?): JSONObject {
         val url = try {

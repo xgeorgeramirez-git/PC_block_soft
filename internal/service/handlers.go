@@ -644,6 +644,7 @@ func (s *Service) changeExtra(cs *childState, delta int, src extraSource, real t
 		changed int // минуты фактического изменения (без знака)
 		msg     string
 		undoMsg string
+		notice  = ipc.NoticeAdded
 	)
 	if delta > 0 {
 		var err error
@@ -659,7 +660,7 @@ func (s *Service) changeExtra(cs *childState, delta int, src extraSource, real t
 		if d, removed, err = cs.eng.ReduceExtra(-delta); err != nil {
 			return ipc.AddExtraReply{}, false
 		}
-		changed, msg, undoMsg = removed, "Убирать нечего", "Убранное время возвращено"
+		changed, msg, undoMsg, notice = removed, "Убирать нечего", "Убранное время возвращено", ipc.NoticeRemoved
 		if removed != 0 {
 			msg = "Убрано " + minutesText(removed)
 		}
@@ -678,7 +679,7 @@ func (s *Service) changeExtra(cs *childState, delta int, src extraSource, real t
 			reply.ExtraID, reply.UndoUntilMs = rec.id, rec.until.UnixMilli()
 		}
 		if src != extraFromGuard {
-			s.noticeGuards(cs, msg)
+			s.noticeGuards(cs, notice, msg)
 		}
 		if src != extraFromPhone {
 			s.remoteChanged()
@@ -688,11 +689,12 @@ func (s *Service) changeExtra(cs *childState, delta int, src extraSource, real t
 	return reply, true
 }
 
-// noticeGuards просит стражей сеансов ребёнка показать короткое сообщение.
-func (s *Service) noticeGuards(cs *childState, text string) {
+// noticeGuards просит стражей сеансов ребёнка показать короткое сообщение text вида kind (ipc.Notice*):
+// по виду страж выбирает стикер и строку под заголовком, текст не разбирает (PL-81).
+func (s *Service) noticeGuards(cs *childState, kind, text string) {
 	for _, id := range s.sessionOrder() {
 		if ss := s.sessions[id]; ss.childID == cs.child.ID {
-			s.guardCmd[id] = append(s.guardCmd[id], ipc.GuardCommand{Kind: ipc.GuardCmdNotice, Text: text})
+			s.guardCmd[id] = append(s.guardCmd[id], ipc.GuardCommand{Kind: ipc.GuardCmdNotice, Notice: kind, Text: text})
 		}
 	}
 }
@@ -770,7 +772,7 @@ func (s *Service) hClearExtra(c *callCtx) ipc.Reply {
 		cs.undo = rec
 		reply.Message = "Доп. время убрано"
 		reply.ExtraID, reply.UndoUntilMs = rec.id, rec.until.UnixMilli()
-		s.noticeGuards(cs, reply.Message)
+		s.noticeGuards(cs, ipc.NoticeRemoved, reply.Message)
 		s.remoteChanged()
 	}
 	return ipc.OK(reply)

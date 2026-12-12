@@ -64,7 +64,7 @@ func TestShutdownSendsFinalReportAfterSave(t *testing.T) {
 		h.store.mu.Lock()
 		n := len(h.store.saves)
 		h.store.mu.Unlock()
-		_, code, _ := remoteHost{h.svc}.ApplyCommand(gen, 50, id, 15)
+		_, code, _ := remoteHost{h.svc}.ApplyCommand(gen, remote.ActGate{Seq: 50}, id, 15)
 		mu.Lock()
 		savedAtReport, cmdCode = n, code
 		mu.Unlock()

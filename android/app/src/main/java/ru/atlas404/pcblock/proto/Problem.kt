@@ -47,6 +47,11 @@ enum class Problem(val resName: String) {
     RULES_INVALID("err_rules_invalid"),
     PC_OLD_RULES("err_pc_old_rules"),
     NOTE_EXPIRED("err_note_expired"),
+
+    // Протокол 1.7 (раздел 5ж): ответ на ждущее действие — итог не сохранился или пришло после срока.
+    HELD_UNKNOWN("err_held_unknown"),
+    HELD_EXPIRED("err_held_expired"),
+    HELD_LOST("err_held_lost"),
     ;
 
     companion object {
@@ -81,6 +86,8 @@ enum class Problem(val resName: String) {
                 Proto.OP_RULES_GET, Proto.OP_RULES_SET, Proto.OP_END_BREAK -> PC_OLD_RULES
                 else -> RANGE
             }
+            "unknown" -> HELD_UNKNOWN
+            "expired" -> HELD_EXPIRED
             "changed" -> RULES_CHANGED
             "invalid" -> RULES_INVALID
             "promo_exists" -> PROMO_EXISTS
@@ -98,6 +105,15 @@ enum class Problem(val resName: String) {
             "range" -> NOTE_RANGE
             "expired" -> NOTE_EXPIRED
             else -> fromCmd(code)
+        }
+
+        /**
+         * Сбой связи при отправке ждущего действия (5ж): ответ сервера не дошёл (обрыв, таймаут чтения, не
+         * разобран), а действие могло уже лечь на сервер. Повтор безопасен — уйдёт с тем же id (HoldRetry).
+         */
+        fun fromRelayHeld(code: String): Problem = when (code) {
+            "network", "bad_response" -> HELD_LOST
+            else -> fromRelay(code)
         }
 
         /** Сбой связи при отправке сообщения: «не на связи» говорит, что не отправлено именно сообщение. */

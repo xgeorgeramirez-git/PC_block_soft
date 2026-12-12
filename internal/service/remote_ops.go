@@ -10,9 +10,10 @@ import (
 )
 
 // Команды телефона протокола 1.5 (разделы 5в, 5г, 5д): копилка, промокоды и решения о программах.
-// Каждая — под одной s.mu: поколение → номер seq записан до эффекта (takeRemoteSeq) → та же функция
-// службы, что кнопка окна родителя (PL-83), с источником «телефон». Сбой записи после номера —
-// stale (R-6): номер потрачен, повтор пойдёт со следующим.
+// Каждая — под одной s.mu: поколение → ворота (takeRemote: seq или id ждущего действия записан до
+// эффекта) → та же функция службы, что кнопка окна родителя (PL-83), с источником «телефон» → итог
+// по id (endAct). Сбой записи после номера — stale (R-6): номер потрачен, повтор пойдёт со
+// следующим; у ждущего — unknown (повтор не выполнит его второй раз).
 
 // lockRemote — общий вход методов remoteHost с командами: крючок тестов до блокировки, затем s.mu.
 func (h remoteHost) lockRemote() func() {
@@ -26,50 +27,98 @@ func (h remoteHost) lockRemote() func() {
 
 // ApplyBank — «Положить в копилку» и «Обнулить копилку» с телефона (FR-44, протокол 5в): grantBonus и
 // clearBonus окна с источником «телефон» (причина «С телефона», журнал «… с телефона»).
-func (h remoteHost) ApplyBank(gen, seq, childID int64, op string, delta int) (string, string, int64) {
+func (h remoteHost) ApplyBank(gen int64, g remote.ActGate, childID int64, op string, delta int) (string, string, int64) {
 	s := h.s
 	defer h.lockRemote()()
-	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
-		return "", code, last
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
 	}
+	msg, code := s.applyBank(childID, op, delta)
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
+}
+
+func (s *Service) applyBank(childID int64, op string, delta int) (string, string) {
 	cs := s.children[childID]
 	if cs == nil {
-		return "", remote.ErrCodeNoChild, seq
+		return "", remote.ErrCodeNoChild
 	}
 	s.real = s.cfg.RealNow()
 	switch op {
 	case remote.OpBankAdd:
 		if !bonusMinutesValid(delta) {
-			return "", remote.ErrCodeRange, seq
+			return "", remote.ErrCodeRange
 		}
 		bal, fail := s.grantBonus(cs, delta, "", extraFromPhone)
 		if fail != "" {
-			return "", remote.ErrCodeStale, seq
+			return "", remote.ErrCodeStale
 		}
-		return fmt.Sprintf("Положено %s. В копилке %s", minutesText(delta), core.FormatLimit(bal)), "", seq
+		return fmt.Sprintf("Положено %s. В копилке %s", minutesText(delta), core.FormatLimit(bal)), ""
 	case remote.OpBankClear:
 		was, _, fail := s.clearBonus(cs, extraFromPhone)
 		if fail != "" {
-			return "", remote.ErrCodeStale, seq
+			return "", remote.ErrCodeStale
 		}
 		if was == 0 {
-			return "Копилка уже пуста", "", seq
+			return "Копилка уже пуста", ""
 		}
-		return "Копилка обнулена", "", seq
+		return "Копилка обнулена", ""
 	}
-	return "", remote.ErrCodeRange, seq
+	return "", remote.ErrCodeRange
 }
 
 // ApplyPromo — промокоды с телефона (FR-45, протокол 5г): createPromo, generatePromos, deletePromo и
-// promoLists окна с источником «телефон». Список — в ответе при ok и при promo_exists, not_found.
-func (h remoteHost) ApplyPromo(gen int64, c remote.Command) remote.PromoOutcome {
+// promoLists окна с источником «телефон». Список — в ответе при ok и при promo_exists, not_found
+// (и при повторе ждущего — текущий; новые коды promoGen — те же, что в первом ответе).
+func (h remoteHost) ApplyPromo(gen int64, g remote.ActGate, c remote.Command) remote.PromoOutcome {
 	s := h.s
 	defer h.lockRemote()()
-	if code, last := s.takeRemoteSeq(gen, c.Seq); code != "" {
-		return remote.PromoOutcome{Code: code, LastSeq: last}
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		out := remote.PromoOutcome{Msg: gt.msg, Code: gt.code, LastSeq: gt.seq}
+		if gt.prior != nil {
+			out.Codes = gt.prior.Codes
+			s.attachPromoList(&out, c.Op)
+		}
+		return out
 	}
+	out := s.applyPromo(c)
+	out.LastSeq = gt.seq
+	if gt.rec != nil {
+		gt.rec.Codes = out.Codes
+	}
+	out.Msg, out.Code = s.endAct(gt, out.Msg, out.Code)
+	if out.Code != "" && out.Code != remote.ErrCodePromoExists && out.Code != remote.ErrCodeNotFound {
+		out.Codes = nil
+		return out
+	}
+	return s.attachPromoList(&out, c.Op)
+}
+
+// attachPromoList — список промокодов в ответ (ok, promo_exists, not_found). Не прочитался: у
+// promoList — stale; у действия — ответ без списка (действие выполнено; телефон оставит прежний
+// список до следующего ответа).
+func (s *Service) attachPromoList(out *remote.PromoOutcome, op string) remote.PromoOutcome {
+	if out.Code != "" && out.Code != remote.ErrCodePromoExists && out.Code != remote.ErrCodeNotFound {
+		return *out
+	}
+	active, used, err := s.promoLists()
+	if err != nil {
+		s.logRate("remote-promos", "связь с телефоном: список промокодов не прочитан: %v", err)
+		if op == remote.OpPromoList {
+			return remote.PromoOutcome{Code: remote.ErrCodeStale, LastSeq: out.LastSeq}
+		}
+		return *out
+	}
+	out.List = promoListOf(active, used)
+	return *out
+}
+
+// applyPromo — действие промокодов после ворот (под s.mu): сообщение, код отказа и новые коды.
+func (s *Service) applyPromo(c remote.Command) remote.PromoOutcome {
 	s.real = s.cfg.RealNow()
-	out := remote.PromoOutcome{LastSeq: c.Seq}
+	out := remote.PromoOutcome{}
 	switch c.Op {
 	case remote.OpPromoList:
 	case remote.OpPromoCreate:
@@ -88,11 +137,11 @@ func (h remoteHost) ApplyPromo(gen int64, c remote.Command) remote.PromoOutcome 
 		created, field, fail, noCodes := s.generatePromos(c.Count, c.Len, c.Charset, c.Min, extraFromPhone)
 		switch {
 		case noCodes:
-			return remote.PromoOutcome{Code: remote.ErrCodePromoGen, LastSeq: c.Seq}
+			return remote.PromoOutcome{Code: remote.ErrCodePromoGen}
 		case fail == ipc.TextBadRequest || fail != "" && field != "":
-			return remote.PromoOutcome{Code: remote.ErrCodeRange, LastSeq: c.Seq}
+			return remote.PromoOutcome{Code: remote.ErrCodeRange}
 		case fail != "":
-			return remote.PromoOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq}
+			return remote.PromoOutcome{Code: remote.ErrCodeStale}
 		}
 		out.Codes = make([]string, 0, len(created))
 		for _, p := range created {
@@ -105,25 +154,13 @@ func (h remoteHost) ApplyPromo(gen int64, c remote.Command) remote.PromoOutcome 
 		case notFound:
 			out.Code = remote.ErrCodeNotFound
 		case fail != "":
-			return remote.PromoOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq}
+			return remote.PromoOutcome{Code: remote.ErrCodeStale}
 		default:
 			out.Msg = fmt.Sprintf("Промокод %s удалён", promoViewOf(p, "").CodeDisplay)
 		}
 	default:
-		return remote.PromoOutcome{Code: remote.ErrCodeRange, LastSeq: c.Seq}
+		return remote.PromoOutcome{Code: remote.ErrCodeRange}
 	}
-	if out.Code != "" && out.Code != remote.ErrCodePromoExists && out.Code != remote.ErrCodeNotFound {
-		return out
-	}
-	active, used, err := s.promoLists()
-	if err != nil {
-		s.logRate("remote-promos", "связь с телефоном: список промокодов не прочитан: %v", err)
-		if c.Op == remote.OpPromoList {
-			return remote.PromoOutcome{Code: remote.ErrCodeStale, LastSeq: c.Seq}
-		}
-		return out // действие выполнено; телефон оставит прежний список до следующего ответа
-	}
-	out.List = promoListOf(active, used)
 	return out
 }
 
@@ -146,19 +183,21 @@ func promoListOf(active, used []ipc.PromoView) *remote.PromoList {
 // ApplyDecide — решение о незнакомой программе с телефона (FR-47, протокол 5д): ждущая с тем же
 // ключом PendingKey(путь) решается decideProgram окна с источником «телефон» (запись, журнал,
 // плашки детям, отчёт). Нет такой ждущей — not_found («Решение уже принято»).
-func (h remoteHost) ApplyDecide(gen, seq int64, key, cat string) (string, string, int64) {
+func (h remoteHost) ApplyDecide(gen int64, g remote.ActGate, key, cat string) (string, string, int64) {
 	s := h.s
 	defer h.lockRemote()()
-	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
-		return "", code, last
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
 	}
 	if !parentCategories[cat] {
-		return "", remote.ErrCodeRange, seq
+		msg, code := s.endAct(gt, "", remote.ErrCodeRange)
+		return msg, code, gt.seq
 	}
 	list, err := s.cfg.Store.ListPending()
 	if err != nil {
 		s.logRate("pending", "не удалось прочитать «Ждут решения»: %v", err)
-		return "", remote.ErrCodeStale, seq
+		return "", s.releaseAct(gt), gt.seq // до эффекта: ждущее выполнится при повторе
 	}
 	path := ""
 	for _, p := range list {
@@ -167,18 +206,22 @@ func (h remoteHost) ApplyDecide(gen, seq int64, key, cat string) (string, string
 			break
 		}
 	}
-	if path == "" {
-		return "", remote.ErrCodeNotFound, seq
+	msg, code := "", remote.ErrCodeNotFound
+	if path != "" {
+		s.real = s.cfg.RealNow()
+		name, _, _, fail := s.decideProgram(path, cat, extraFromPhone, 0, s.real)
+		switch {
+		case fail == textNoProgram:
+		case fail == textRetry: // служба останавливается до записи: ждущее выполнится при повторе
+			return "", s.releaseAct(gt), gt.seq
+		case fail != "":
+			code = remote.ErrCodeStale
+		default:
+			msg, code = name+": "+categoryWord[cat], ""
+		}
 	}
-	s.real = s.cfg.RealNow()
-	name, _, _, fail := s.decideProgram(path, cat, extraFromPhone, 0, s.real)
-	switch {
-	case fail == textNoProgram:
-		return "", remote.ErrCodeNotFound, seq
-	case fail != "":
-		return "", remote.ErrCodeStale, seq
-	}
-	return name + ": " + categoryWord[cat], "", seq
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
 }
 
 // Pending — «Ждут решения» для отчёта телефону (протокол, раздел 6): по убыванию последней попытки,
@@ -207,22 +250,29 @@ func (h remoteHost) Pending() ([]remote.PendingReport, int) {
 	return out, len(list)
 }
 
-// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123) под одной s.mu: номер записан до
-// эффекта (takeRemoteSeq) → ребёнок → та же функция, что экран перерыва (endBreak, источник
-// «телефон»). Перерыва нет — ok «Перерыва сейчас нет», журнал не пишется.
-func (h remoteHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+// ApplyEndBreak — «Закончить перерыв» с телефона (протокол 5б, D-123) под одной s.mu: ворота
+// (takeRemote) → ребёнок → та же функция, что экран перерыва (endBreak, источник «телефон») → итог
+// по id. Перерыва нет — ok «Перерыва сейчас нет», журнал не пишется.
+func (h remoteHost) ApplyEndBreak(gen int64, g remote.ActGate, childID int64) (string, string, int64) {
 	s := h.s
 	defer h.lockRemote()()
-	if code, last := s.takeRemoteSeq(gen, seq); code != "" {
-		return "", code, last
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
 	}
+	msg, code := s.applyEndBreak(childID)
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
+}
+
+func (s *Service) applyEndBreak(childID int64) (string, string) {
 	cs := s.children[childID]
 	if cs == nil {
-		return "", remote.ErrCodeNoChild, seq
+		return "", remote.ErrCodeNoChild
 	}
 	s.real = s.cfg.RealNow()
 	if !s.endBreak(cs, extraFromPhone) {
-		return textNoBreak, "", seq
+		return textNoBreak, ""
 	}
-	return textBreakEnded, "", seq
+	return textBreakEnded, ""
 }

@@ -17,6 +17,13 @@ import (
 // оборачивает в неё storage.ErrCorrupt; по ней OpenStore отличает порчу от занятого файла.
 var ErrStoreCorrupt = errors.New("service: база данных повреждена")
 
+// Ошибки групп программ (FR-50): адаптер хранилища оборачивает в них storage.ErrNotFound и
+// storage.ErrGroupBadMember групповых методов, служба отвечает по ним словами окна.
+var (
+	ErrGroupGone      = errors.New("service: группы нет")
+	ErrGroupBadMember = errors.New("service: программу нельзя добавить в группу")
+)
+
 // Child — детская учётка, отмеченная родителем (storage.Child без служебных полей).
 type Child struct {
 	ID           int64
@@ -48,6 +55,15 @@ type Program struct {
 	DecidedAt   int64  // момент решения родителя, UTC мс; 0 — нет
 	Hidden      bool   // родитель скрыл программу (D-57, RF9-1); категория сохраняется
 	CustomName  string // своё название родителя (D-59); пусто — название из файла (Name). Как storage.Program
+	GroupID     int64  // группа программ (FR-50, D-129); 0 — не в группе
+	GroupName   string // название группы при чтении; при записи не используется
+}
+
+// ProgramGroup — группа программ (storage.ProgramGroup, FR-50).
+type ProgramGroup struct {
+	ID        int64
+	Name      string
+	CreatedAt int64 // UTC мс
 }
 
 // PendingChild — попытки одного ребёнка запустить ждущую решения программу (storage.PendingChild).
@@ -241,6 +257,23 @@ type Store interface {
 	// MergePrograms — слияние повторов приложений магазина (RM4-11) одной транзакцией: ошибка —
 	// ничего не изменилось.
 	MergePrograms(ms []ProgramMerge) error
+	// Группы программ (FR-50, D-129, R-5): решение группы — в строках участников; SetProgramsCategory
+	// и SetProgramsHidden по пути участника меняют всех участников. Нет группы — ErrGroupGone;
+	// участник не годится (нет в списке, ждёт решения, скрыт, «системная», в другой группе) —
+	// ErrGroupBadMember; в обоих случаях ничего не изменилось.
+	// CreateGroup — «Объединить»: две программы или больше, решение первой; прежние значения участников.
+	CreateGroup(name string, paths []string, at int64) (id int64, prev []Program, err error)
+	// AddToGroup — «Добавить в группу»: решение группы новым; прежние значения добавленных.
+	AddToGroup(groupID int64, paths []string, at int64) (prev []Program, err error)
+	// Ungroup — «Разъединить»: категория группы остаётся у участников; группа и прежние значения.
+	Ungroup(groupID int64) (ProgramGroup, []Program, error)
+	RenameGroup(groupID int64, name string) (prev ProgramGroup, err error)
+	RestoreGroup(g ProgramGroup) error // «Отменить»: та же группа с тем же номером
+	DeleteGroup(groupID int64) error   // «Отменить» объединения; участники снова отдельно
+	ListGroups() ([]ProgramGroup, error)
+	// JoinGroup — новая версия файла участника (R-6): вставка с категорией группы, если группа есть,
+	// не скрыта и пути нет в списке; joined = false — не вставлена.
+	JoinGroup(p Program, groupID int64) (joined bool, groupName string, err error)
 
 	// Сайты (M4: R14, FR-21, RM4-5). Домен нормализует служба (sites.NormalizeInput); хранилище
 	// отклоняет пустой, длиннее 253 и чужой список. Предел 1000 запрещённых проверяет служба.

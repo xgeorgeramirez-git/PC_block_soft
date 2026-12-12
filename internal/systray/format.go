@@ -118,6 +118,26 @@ func TrayStatus(remainingMin int, unlimited, locked, paused bool) Status {
 	}
 }
 
+// greenAboveMin — порог зелёного значка (ТЗ 8.2.1 п. 1, 8.0 п. 3): больше часа — зелёный.
+const greenAboveMin = 60
+
+// TrayTone — цвет значка у часов по остатку тем же правилом, что остаток в окне родителя и на
+// телефоне (ТЗ 8.0 п. 3, D-109, remainTone): блокировка — красный; без лимита — зелёный; больше
+// 60 мин — зелёный, больше 15 — синий, иначе (и «0») — красный. Минуты — вверх до целой (ceilMin).
+// Пауза, запретные часы, не ребёнок и «нет данных» решает DisplayFor.
+func TrayTone(remainingMin int, unlimited, locked bool) IconTone {
+	switch {
+	case locked:
+		return ToneRed
+	case unlimited, remainingMin > greenAboveMin:
+		return ToneGreen
+	case remainingMin > lowThresholdMin:
+		return ToneBlue
+	default:
+		return ToneRed
+	}
+}
+
 // TrayTooltip — подсказка при наведении (ТЗ 8.2.1 п.2, без игр в M1). Длительности
 // форматирует ядро (ТЗ 4): остаток «1 ч 25 мин», лимит «2 ч». Не детская учётка и блокировка
 // перекрывают остаток; остаток 0 при лимите читается как «время закончилось», как красный

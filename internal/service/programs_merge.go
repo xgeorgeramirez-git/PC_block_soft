@@ -106,6 +106,12 @@ func mergeProgramRows(roots programs.Roots, key string, rows []Program) Program 
 			break
 		}
 	}
+	for _, p := range byDecided { // участие в группе (FR-50, П8): последнего решения с группой
+		if p.GroupID != 0 {
+			into.GroupID = p.GroupID
+			break
+		}
+	}
 	for _, p := range byVer {
 		into.Hidden = into.Hidden || p.Hidden
 		into.DecidedAt = max(into.DecidedAt, p.DecidedAt)

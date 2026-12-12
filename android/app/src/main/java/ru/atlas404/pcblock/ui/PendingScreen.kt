@@ -10,13 +10,16 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.remember
@@ -31,16 +34,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import ru.atlas404.pcblock.R
+import ru.atlas404.pcblock.proto.ActMark
 import ru.atlas404.pcblock.proto.Format
 import ru.atlas404.pcblock.proto.PendingView
 import ru.atlas404.pcblock.proto.Proto
+import ru.atlas404.pcblock.store.ActView
 import java.time.ZoneId
 
 /**
  * «Ждут решения» (FR-47, макет phone_pending.py): все ждущие программы отчёта, сверху — этого ребёнка;
  * название, издатель или «Без подписи издателя», кто и сколько раз запускал, путь; «Игра», «Учёба»,
  * «Прочее», «Запретить» — решение для всех детей (R12). Ответ — снэкбар «SuperGame: игра»; решение уже
- * принято — «Решение уже принято», список обновляется отчётом. Без связи кнопки недоступны.
+ * принято — «Решение уже принято», список обновляется отчётом. Без связи решение ждёт компьютер (FR-49);
+ * кнопки недоступны, только если ждать не умеет сервер или компьютер.
  */
 @Composable
 fun PendingScreen(vm: AppViewModel, childId: Long) {
@@ -58,6 +64,12 @@ fun PendingScreen(vm: AppViewModel, childId: Long) {
     }
     val names = rep?.children?.associate { it.id to it.name }.orEmpty()
     val list = if (rep == null) emptyList() else PendingView.sorted(rep, childId)
+    // Решения, ждущие компьютер (FR-47, FR-49): у строки программы — «Решение ждёт компьютер» и «Отменить»;
+    // итоги и решения о программах, которых в списке уже нет, — блоком сверху.
+    val decideViews = rememberActViews(vm.acts) { it.op == Proto.OP_DECIDE }
+    val keys = list.map { it.id }.toSet()
+    val waitingByKey = decideViews.filter { it.mark == ActMark.WAITING && it.action.key in keys }.associateBy { it.action.key }
+    val topViews = decideViews.filter { it.action.key !in waitingByKey }
 
     Box(Modifier.fillMaxSize()) {
         Column(Modifier.fillMaxSize()) {
@@ -69,16 +81,34 @@ fun PendingScreen(vm: AppViewModel, childId: Long) {
             ) {
                 item(key = "lead") { MutedText(stringResource(R.string.pending_lead), size = 14) }
                 if (!online) item(key = "offline") { OfflineHint(vm.lastSeenMs) }
+                if (topViews.isNotEmpty()) {
+                    item(key = "acts") {
+                        AppCard {
+                            HeldActsList(
+                                views = topViews,
+                                cancelBusy = vm.cancelBusy,
+                                problem = vm.actProblem,
+                                lastSeenMs = vm.lastSeenMs,
+                                onCancel = vm::cancelAct,
+                                onClose = vm::closeAct,
+                            )
+                        }
+                    }
+                }
                 if (list.isEmpty()) {
                     item(key = "empty") { Text(stringResource(R.string.pending_empty), fontSize = 16.sp, color = Tok.Ink) }
                 }
                 items(list, key = { it.id }) { p ->
+                    val waiting = waitingByKey[p.id]
                     PendingCard(
                         p = p,
                         names = names,
-                        enabled = online && !vm.isBusy,
+                        enabled = vm.canAct && !vm.isBusy && waiting == null,
                         busy = vm.decideBusy == p.id,
                         onDecide = { cat -> vm.decide(p.id, cat) },
+                        waiting = waiting,
+                        cancelBusy = vm.cancelBusy,
+                        onCancel = vm::cancelAct,
                     )
                 }
                 if (rep != null) item(key = "at") { MutedText(stringResource(R.string.data_at, clockText(rep.ts))) }
@@ -89,7 +119,16 @@ fun PendingScreen(vm: AppViewModel, childId: Long) {
 }
 
 @Composable
-private fun PendingCard(p: Proto.Pending, names: Map<Long, String>, enabled: Boolean, busy: Boolean, onDecide: (String) -> Unit) {
+private fun PendingCard(
+    p: Proto.Pending,
+    names: Map<Long, String>,
+    enabled: Boolean,
+    busy: Boolean,
+    onDecide: (String) -> Unit,
+    waiting: ActView? = null,
+    cancelBusy: String? = null,
+    onCancel: (String) -> Unit = {},
+) {
     val zone = ZoneId.systemDefault()
     val who = PendingView.who(
         p,
@@ -130,6 +169,28 @@ private fun PendingCard(p: Proto.Pending, names: Map<Long, String>, enabled: Boo
             }
         }
         if (busy) StatusLine(busyText = stringResource(R.string.pending_sending), okText = null, problem = null, lastSeenMs = 0)
+        if (waiting != null) {
+            // Решение отправлено и ждёт компьютер: кнопки решения недоступны, пока его можно отменить.
+            val label = waiting.action.label
+            val cancelDesc = stringResource(R.string.act_cancel_desc, label)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+                Column(Modifier.weight(1f)) {
+                    Text(stringResource(R.string.act_decide_waiting), fontSize = 15.sp, fontWeight = FontWeight.SemiBold, color = Tok.Waiting)
+                    MutedText(stringResource(R.string.act_item, label, hmText(waiting.action.sentAtMs)))
+                }
+                if (cancelBusy == waiting.action.id) {
+                    CircularProgressIndicator(modifier = Modifier.size(20.dp), strokeWidth = 2.dp, color = Tok.Accent)
+                } else {
+                    TextButton(
+                        onClick = { onCancel(waiting.action.id) },
+                        enabled = cancelBusy == null,
+                        modifier = Modifier
+                            .heightIn(min = 48.dp)
+                            .semantics { contentDescription = cancelDesc },
+                    ) { Text(stringResource(R.string.act_cancel), fontSize = 15.sp, fontWeight = FontWeight.SemiBold) }
+                }
+            }
+        }
     }
 }
 

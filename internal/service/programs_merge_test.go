@@ -233,3 +233,13 @@ func TestStoreMergeFlagOnFreshInstall(t *testing.T) {
 		t.Errorf("новая установка: флаг %q, вызовов слияния %d; want 1 и 0", h.store.settings[settingStoreMerged], h.store.mergeCalls)
 	}
 }
+
+// Ловит (П8, FR-50): слияние повторов магазина теряет участие строки в группе.
+func TestPlanStoreMergeKeepsGroup(t *testing.T) {
+	rows := edgeRows()
+	rows[1].GroupID, rows[1].GroupName = 4, "Edge"
+	m := planStoreMerge(svcRoots, rows, nil)
+	if len(m) != 1 || m[0].Into == nil || m[0].Into.GroupID != 4 {
+		t.Fatalf("план = %s, want строка ключа в группе 4", jsonOf(t, m))
+	}
+}

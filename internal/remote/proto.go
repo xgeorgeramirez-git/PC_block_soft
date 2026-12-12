@@ -43,6 +43,13 @@ const (
 	NoteExpired = "expired" // наступил exp (без exp — 10 минут) без показа, или пришло после exp
 )
 
+// Итог ждущего действия в отчёте (ActReport.State, протокол 1.7, разделы 5ж, 6).
+const (
+	ActDone    = "done"    // выполнено, Message — сообщение компьютера (как в cmdr)
+	ActFailed  = "failed"  // не выполнено, Error — код отказа cmdr
+	ActUnknown = "unknown" // компьютер выключился посреди выполнения, итог не сохранён
+)
+
 // Действия команды (поле "op", разделы 5б–5д). Пустое — доп. время (телефон 0.8.0/0.8.1).
 const (
 	OpExtra       = "extra"       // доп. время на delta минут
@@ -101,6 +108,7 @@ const (
 	MaxUsedPromos      = 50  // строк used в ответе не больше
 	MaxPending         = 10  // строк pending в отчёте не больше
 	MaxPathRunes       = 120 // путь в pending не длиннее, знаков
+	MaxActs            = 20  // строк acts в отчёте не больше (раздел 6)
 	pendingKeyBytes    = 16
 	// Раздел 5е: вид частей правил (числа минут и «7 дней» — правила окна, их проверяет служба).
 	MaxRulesVerLen  = 64 // версия части — непустая строка не длиннее
@@ -143,6 +151,12 @@ const (
 	ErrCodeExpired = "expired" // сообщение пришло позже своего exp (5а, R-3)
 	ErrCodeInvalid = "invalid" // правила не по правилам окна: message и field — как у окна (5е)
 	ErrCodeChanged = "changed" // версия части не совпала: правила поменяли на компьютере (5е)
+	// Протокол 1.7.
+	ErrCodeUnknown = "unknown" // повтор ждущего действия, итог которого не сохранён (5ж)
+	// ErrCodeStaleFinal — только между службой и связью, в сеть не уходит: повтор id, прежний итог
+	// которого stale по ts (окончательный отказ). Связь отвечает им как stale; обычный stale ждущего —
+	// временный, без ответа (сервер выдаст снова).
+	ErrCodeStaleFinal = "stale-final"
 )
 
 const (
@@ -211,9 +225,14 @@ type Command struct {
 	Phone string `json:"phone"`
 	Seq   int64  `json:"seq"`
 	TS    int64  `json:"ts"`
-	Child int64  `json:"child"`
-	Delta int    `json:"delta,omitempty"`
-	Op    string `json:"op,omitempty"`
+	// ExpRaw, IDRaw — срок и id ждущего действия (протокол 1.7, раздел 5ж) как пришли, сразу после
+	// ts (порядок примера 5ж и сборки телефона): сырыми по PL-85, разбирает CheckCommand в Exp и ID.
+	// Нет exp — действие без ожидания (правила 1.6).
+	ExpRaw json.RawMessage `json:"exp,omitempty"`
+	IDRaw  json.RawMessage `json:"id,omitempty"`
+	Child  int64           `json:"child"`
+	Delta  int             `json:"delta,omitempty"`
+	Op     string          `json:"op,omitempty"`
 	// Поля разделов 5г, 5д как пришли (PL-85): неверный JSON-тип даёт range без траты seq, а не
 	// bad_sig; разбирает и проверяет CheckCommand по op.
 	CodeRaw    json.RawMessage `json:"code,omitempty"`
@@ -245,6 +264,48 @@ type Command struct {
 	Forbid    []RuleInterval `json:"-"`
 	ForbidVer string         `json:"-"`
 	HasForbid bool           `json:"-"`
+	// Exp, ID — разобранные срок (UTC мс) и id ждущего действия (5ж); 0 и "" — действие без exp.
+	// ID заполняется и при отказе range/stale после верной подписи: итог пишется по id.
+	Exp int64  `json:"-"`
+	ID  string `json:"-"`
+}
+
+// ActGate — ворота действия телефона для службы (протокол 1.7, раздел 5ж; Host.Apply*, RecordAct):
+// без exp (Held() false) — номер Seq сверяется и записывается до эффекта, как в 1.6; с exp — Seq не
+// трогается, повтор отсекается по ID, итог записывается по ID (журнал действий, отчёт acts). Op —
+// как в acts: OpExtra и для команды без op. Child — ребёнок действия (0 у общих).
+type ActGate struct {
+	Seq   int64
+	Exp   int64
+	ID    string
+	Op    string
+	Child int64
+}
+
+// Held — действие ждало компьютер (пришло с exp и верным id).
+func (g ActGate) Held() bool { return g.ID != "" }
+
+// GateOf — ворота разобранной команды: у команды без exp ID и Exp пустые.
+func GateOf(c Command) ActGate {
+	op := c.Op
+	if op == "" {
+		op = OpExtra
+	}
+	g := ActGate{Seq: c.Seq, Op: op, Child: c.Child}
+	if c.ExpRaw != nil {
+		g.Exp, g.ID = c.Exp, c.ID
+	}
+	return g
+}
+
+// HeldOp — op действия раздела 5ж (может ждать компьютер); чтение (promoList, rulesGet) и
+// неизвестные — false.
+func HeldOp(op string) bool {
+	switch op {
+	case "", OpExtra, OpNoForbidden, OpEndBreak, OpBankAdd, OpBankClear, OpPromoCreate, OpPromoGen, OpPromoDelete, OpDecide, OpRulesSet:
+		return true
+	}
+	return false
 }
 
 // RuleLimit — день недели в правилах телефона (протокол 5е): те же поля и JSON, что ipc.WeekdayLimit.
@@ -368,6 +429,10 @@ type Report struct {
 	// сколько ждёт всего, даже когда Pending урезан.
 	Pending      []PendingReport `json:"pending"`
 	PendingCount int             `json:"pendingCount"`
+	// Held — 1: компьютер выполняет ждущие действия (протокол 1.7, раздел 5ж); 0 — поля нет.
+	// Acts — итоги действий с id (не больше MaxActs, новые первыми, [] — нет).
+	Held int         `json:"held,omitempty"`
+	Acts []ActReport `json:"acts"`
 	// Power, PowerMs — только в последнем отчёте перед выключением (PowerOff) или сном (PowerSleep),
 	// раздел 7; в обычных отчётах полей нет.
 	Power   string `json:"power,omitempty"`
@@ -465,6 +530,19 @@ type Note struct {
 	Sound   int    `json:"-"`
 	// Exp — разобранный срок, UTC мс (0 — сообщения без exp, правила 1.5). Заполняет CheckNote.
 	Exp int64 `json:"-"`
+}
+
+// ActReport — итог ждущего действия в отчёте (раздел 6): Child 0 у общих (promo*, decide), Op —
+// как в команде (OpExtra и для команды без op), State — Act*, Error — код при ActFailed, AtMs —
+// когда выполнено (часы компьютера).
+type ActReport struct {
+	ID      string `json:"id"`
+	Child   int64  `json:"child"`
+	Op      string `json:"op"`
+	State   string `json:"state"`
+	Message string `json:"message"`
+	Error   string `json:"error,omitempty"`
+	AtMs    int64  `json:"atMs"`
 }
 
 // NoteReport — строка сообщения в отчёте: состояние и момент последней смены (часы компьютера).
@@ -618,19 +696,40 @@ func checkSigned(st State, s Signed, from string, now time.Time, typ string, int
 // JSON разбирается только из проверенных байтов (раздел 2).
 // Пустой код — команду можно отдать Host.ApplyCommand (он проверит seq ещё раз под своей
 // блокировкой). data — подписанные байты (их хэш идёт в ответ cmdr).
+//
+// Действие с exp (протокол 1.7, раздел 5ж): окно ts одностороннее (stale — только ts позже часов
+// + 5 мин), exp — целое, ts < exp ≤ ts + 26 ч, id — 1…64 знака base64url, op — действие (HeldOp),
+// иначе range; seq с LastSeq не сверяется (повтор служба отсекает по id). Exp и ID разобраны и при
+// отказе range/stale (итог после верной подписи пишется по id, Host.RecordAct); ID пустой — id
+// неверного вида, записать итог не по чему.
 func CheckCommand(st State, s Signed, from string, now time.Time) (Command, []byte, string) {
 	var c Command
-	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c, nil)
+	h, data, code := checkSigned(st, s, from, now, TypeCmd, &c, func() bool { return c.ExpRaw != nil })
 	if code == ErrCodeBadSig {
 		return Command{}, data, code
+	}
+	if code == ErrCodeNotPaired {
+		return c, data, code
+	}
+	held := c.ExpRaw != nil
+	okHeld := true
+	if held {
+		exp, okExp := noteExp(c.ExpRaw, h.TS)
+		if okExp {
+			c.Exp = exp // неверный срок не уходит в ворота: запись хранится по своему сроку
+		}
+		if id, isStr := rawString(c.IDRaw); isStr && validNoteID(id) {
+			c.ID = id
+		}
+		okHeld = okExp && c.ID != "" && HeldOp(c.Op)
 	}
 	if code != "" {
 		return c, data, code
 	}
-	if !checkOp(&c) {
+	if !okHeld || !checkOp(&c) {
 		return c, data, ErrCodeRange
 	}
-	if h.Seq <= st.LastSeq {
+	if !held && h.Seq <= st.LastSeq {
 		return c, data, ErrCodeReplay
 	}
 	return c, data, ""

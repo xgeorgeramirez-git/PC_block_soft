@@ -268,18 +268,17 @@ function matchesFilter(p: ProgramDTO, filter: ProgramFilter): boolean {
   return filter === "all" || p.category === filter;
 }
 
-/** Строки списка «Все программы»: без системных, с поиском, фильтром и сортировкой. */
+/** Поиск по названию, имени файла и пути; путь строки группы («group:3») родитель не видит и не ищет. */
+function matchesQuery(p: ProgramDTO, q: string): boolean {
+  if (p.name.toLowerCase().includes(q) || (p.fileName ?? "").toLowerCase().includes(q)) return true;
+  if (isGroupRow(p)) return (p.members ?? []).some((m) => matchesQuery(m, q));
+  return p.path.toLowerCase().includes(q);
+}
+
+/** Строки списка «Все программы»: без системных, с поиском (группа — и по участникам), фильтром и сортировкой. */
 export function visiblePrograms(list: ProgramDTO[], view: ProgramView): ProgramDTO[] {
   const q = view.query.trim().toLowerCase();
-  const shown = list.filter(
-    (p) =>
-      p.category !== "system" &&
-      matchesFilter(p, view.filter) &&
-      (q === "" ||
-        p.name.toLowerCase().includes(q) ||
-        (p.fileName ?? "").toLowerCase().includes(q) ||
-        p.path.toLowerCase().includes(q)),
-  );
+  const shown = list.filter((p) => p.category !== "system" && matchesFilter(p, view.filter) && (q === "" || matchesQuery(p, q)));
   const sign = view.sort.dir === "asc" ? 1 : -1;
   return shown.sort((a, b) => {
     if (view.sort.key === "week" && a.weekS !== b.weekS) {
@@ -287,4 +286,131 @@ export function visiblePrograms(list: ProgramDTO[], view: ProgramView): ProgramD
     }
     return view.sort.key === "name" ? sign * byName(a, b) : byName(a, b);
   });
+}
+
+// --- Группы программ (FR-50, D-129, ТЗ 8.3.4 п. 6–9) -----------------------------------------
+
+/** Начало пути строки группы, как ipc.GroupPathPrefix: «group:3». */
+export const GROUP_PATH_PREFIX = "group:";
+
+/** Наибольшая длина названия группы в символах, как ipc.MaxGroupName. */
+export const MAX_GROUP_NAME = 60;
+
+/** Номер группы по пути строки группы, как ipc.GroupOfPath; не строка группы — 0. */
+export function groupIdOf(path: string): number {
+  if (!path.startsWith(GROUP_PATH_PREFIX)) return 0;
+  const rest = path.slice(GROUP_PATH_PREFIX.length);
+  return /^[1-9][0-9]*$/.test(rest) ? Number(rest) : 0;
+}
+
+/** Строка группы в списке (путь «group:N»); участник группы несёт groupId, но строкой группы не является. */
+export function isGroupRow(p: ProgramDTO): boolean {
+  return groupIdOf(p.path) > 0;
+}
+
+/** «1 программа», «3 программы», «5 программ»: под названием группы мелко. */
+export function membersText(n: number): string {
+  const mod100 = n % 100;
+  const mod10 = n % 10;
+  if (mod100 >= 11 && mod100 <= 14) return `${n} программ`;
+  if (mod10 === 1) return `${n} программа`;
+  if (mod10 >= 2 && mod10 <= 4) return `${n} программы`;
+  return `${n} программ`;
+}
+
+// Причины недоступности «Объединить» и «Добавить в группу» (ТЗ 8.0 п. 5): те же тексты, что отказы
+// службы (internal/service/groups.go), окно говорит их заранее, рядом с кнопкой.
+export const MERGE_NEED_TWO = "Отметьте две программы или больше";
+export const MERGE_PENDING = "Сначала решите, что это за программа";
+export const MERGE_HIDDEN = "Сначала покажите скрытую программу";
+export const GROUP_NESTED = "Группу нельзя добавить в другую группу";
+export const ADD_NO_GROUPS = "Групп пока нет: сначала объедините программы";
+export const ADD_PICK = "Отметьте программы, которые нужно добавить";
+
+/** Строка группы среди отмеченных для «Объединить» (FR-50, П8). */
+export function mergeUseAdd(groupName: string): string {
+  return `Чтобы добавить программы в «${groupName}», нажмите «Добавить в группу»`;
+}
+
+/** Причина, по которой программа не может стать участником: ждёт решения или скрыта; "" — может. */
+function memberReason(p: ProgramDTO, pending: ReadonlySet<string>): string {
+  if (pending.has(p.path)) return MERGE_PENDING;
+  if (p.hidden === true) return MERGE_HIDDEN;
+  return "";
+}
+
+/**
+ * Почему «Объединить» недоступна для отмеченных (в порядке отметки, как проверяет служба): строка
+ * группы, ждущая решения, скрытая; меньше двух — «две или больше». "" — доступна.
+ */
+export function mergeBlockReason(selected: ProgramDTO[], pending: ReadonlySet<string>): string {
+  for (const p of selected) {
+    if (isGroupRow(p)) return mergeUseAdd(p.name);
+    const why = memberReason(p, pending);
+    if (why) return why;
+  }
+  return selected.length < 2 ? MERGE_NEED_TWO : "";
+}
+
+/**
+ * Почему «Добавить в группу» недоступна: групп нет; отмечены две группы; ждущая или скрытая; отмечена
+ * только группа (добавлять нечего). Одна отмеченная группа рядом с программами — та группа, куда их
+ * добавляют. "" — доступна.
+ */
+export function addBlockReason(selected: ProgramDTO[], pending: ReadonlySet<string>, groups: ProgramDTO[]): string {
+  if (groups.length === 0) return ADD_NO_GROUPS;
+  if (selected.filter(isGroupRow).length > 1) return GROUP_NESTED;
+  let plain = 0;
+  for (const p of selected) {
+    if (isGroupRow(p)) continue;
+    const why = memberReason(p, pending);
+    if (why) return why;
+    plain += 1;
+  }
+  return plain === 0 ? ADD_PICK : "";
+}
+
+/** Группы для «Добавить в группу»: видимые строки групп по названию (скрытые родитель в списке не видит). */
+export function groupChoices(list: ProgramDTO[]): ProgramDTO[] {
+  return list
+    .filter((p) => isGroupRow(p) && p.hidden !== true && p.category !== "system")
+    .sort((a, b) => a.name.localeCompare(b.name, "ru", { sensitivity: "base" }) || a.path.localeCompare(b.path, "en"));
+}
+
+/**
+ * Вопрос перед «Объединить», если категории отмеченных разные (8.3.4 п. 6): группе — категория первой
+ * отмеченной. Категории одинаковые — "" (без вопроса).
+ */
+export function mergeCategoryNote(selected: ProgramDTO[]): string {
+  if (selected.length === 0) return "";
+  const first = selected[0].category;
+  if (selected.every((p) => p.category === first)) return "";
+  return `У программ разные категории. Группе будет «${categoryTitle(first)}»`;
+}
+
+/** Ошибка названия группы у поля, как проверит служба (groupName): 1–60 символов после обрезки пробелов. */
+export function groupNameError(draft: string): string {
+  const t = draft.trim();
+  if (t === "") return "Введите название";
+  if (Array.from(t).length > MAX_GROUP_NAME) return "Не длиннее 60 символов";
+  return "";
+}
+
+/** Подтверждение «Разъединить» (8.3.4 п. 9). */
+export function ungroupQuestion(groupName: string): string {
+  return `Разъединить «${groupName}»? Программы снова будут отдельными строками`;
+}
+
+/**
+ * Отмеченные строки в порядке отметки (Set хранит порядок добавления): первая отмеченная даёт группе
+ * категорию и предложенное название (8.3.4 п. 6). Отмеченные вне показанного списка не входят.
+ */
+export function orderedSelection(selected: Iterable<string>, shown: ProgramDTO[]): ProgramDTO[] {
+  const byPath = new Map(shown.map((p) => [p.path, p]));
+  const out: ProgramDTO[] = [];
+  for (const path of selected) {
+    const p = byPath.get(path);
+    if (p) out.push(p);
+  }
+  return out;
 }

@@ -24,9 +24,12 @@ func (a *app) runTestAction(t ipc.TestGuardAction) {
 			return
 		}
 		if b == ButtonWarningClose {
-			// Крестик табло: щелчок мыши окну карточки, тот же путь, что у человека.
-			if a.board != nil && a.board.Visible() {
-				a.board.ClickClose()
+			// Крестик табло или «Добавлено N минут»: щелчок мыши в окне, тот же путь, что у человека.
+			if a.board != nil && a.board.Visible() && a.board.click(b) {
+				return
+			}
+			if a.plate != nil {
+				a.plate.click(b)
 			}
 			return
 		}

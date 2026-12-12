@@ -69,6 +69,7 @@ object AppIcons {
         )
     }
     val Chevron: ImageVector by lazy { line("chev", "M9 6l6 6 -6 6") }
+    val Close: ImageVector by lazy { line("close", "M6 6l12 12M18 6L6 18") }
     val Trash: ImageVector by lazy { line("trash", "M4 7h16M10 11v6M14 11v6M6 7l1 13h10l1 -13M9 7V4h6v3") }
     /** Чашка — «Закончить перерыв» на отдых (D-123). */
     val Cup: ImageVector by lazy {

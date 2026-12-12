@@ -34,6 +34,8 @@ var statsCatOrder = map[string]int{programs.CatGames: 0, usageCatVideo: 1, progr
 // Строка сайта — домен (или запись списка) в той категории, где секунды засчитаны (перенос из
 // «Видео» в «Учёбу» прошлое не переносит); сайт, который сейчас запрещён или в «18+» ребёнка, строки
 // не получает (PL-38, S-8); списки не прочитаны — все сайты в «Остальное время» (безопасный вид).
+// Участники группы программ (FR-50) — одной строкой группы в каждой категории (путь group:N);
+// группировка при показе, поэтому после «Разъединить» прошлое снова по отдельности.
 func (s *Service) programTimes(cs *childState, day core.DayState, past []UsageRow) []ipc.ProgramTime {
 	type key struct{ cat, kind, path string }
 	kindOf := func(k string) string {
@@ -84,6 +86,10 @@ func (s *Service) programTimes(cs *childState, day core.DayState, past []UsageRo
 	}
 	named := map[string]int{}
 	out := []ipc.ProgramTime{}
+	// Группа программ (FR-50, П1) — одна строка внутри каждой категории: секунды участников этой
+	// категории (засчитанные до объединения как «Прочее» — во вкладке «Прочее»), путь group:N
+	// одинаковый во всех вкладках (список периода и «Неделя» складывают их в одно число).
+	groupRow := map[key]int{} // (категория, «программа», путь группы) → индекс строки в out
 	for k, n := range secs {
 		if _, ok := totals[k.cat]; !ok || n <= 0 {
 			continue
@@ -103,6 +109,17 @@ func (s *Service) programTimes(cs *childState, day core.DayState, past []UsageRo
 		if p, ok := known[k.path]; ok {
 			if p.Hidden || p.Category == programs.CatBlocked {
 				continue // секунды скрытой и запрещённой остаются в «Остальное время» категории
+			}
+			if p.GroupID != 0 && p.GroupName != "" {
+				gk := key{k.cat, usageKindProgram, ipc.GroupPath(p.GroupID)}
+				if i, ok := groupRow[gk]; ok {
+					out[i].Seconds += n
+				} else {
+					groupRow[gk] = len(out)
+					out = append(out, ipc.ProgramTime{Path: gk.path, Name: displayName(p), Category: k.cat, Seconds: n, Kind: usageKindProgram})
+				}
+				named[k.cat] += n
+				continue
 			}
 			name = displayName(p)
 		} else if pn, ok := pending[k.path]; ok {

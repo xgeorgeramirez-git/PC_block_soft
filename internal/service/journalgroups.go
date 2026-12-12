@@ -21,6 +21,7 @@ var journalGroups = map[string][]string{
 	ipc.JournalGroupPrograms: {
 		evProgramDecided, evProgramUndone, evProgramHidden, evProgramShown, evProgramRenamed, evProgramPending,
 		evProgramAutoClosed, evProgramClosedGames, evProgramClosedStudyOnly,
+		evGroupCreated, evGroupAdded, evGroupUngrouped, evGroupJoined,
 		evSiteClosedVideo, evSiteClosedStudyOnly, evSiteUnread, evSiteAdded, evSiteMoved, evSiteRemoved,
 		evSiteAdultFilter, evBraveRestored,
 		evStartupNew, evStartupDecided, evStartupClosed,

@@ -184,6 +184,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /v1/pc/unpair", s.hUnpair)
 	mux.HandleFunc("POST /v1/phone/pair", s.hPhonePair)
 	mux.HandleFunc("POST /v1/phone/send", s.hPhoneSend)
+	mux.HandleFunc("POST /v1/phone/cancel", s.hPhoneCancel)
 	mux.HandleFunc("GET /v1/phone/status", s.hPhoneStatus)
 	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) { s.fail(w, http.StatusNotFound, "not_found") })
 	return s.logged(mux)
@@ -510,7 +511,10 @@ func (s *Server) takeForPoll(pcID string, b *pcBox) []Msg {
 	if len(b.held) > 0 && s.dropHeld(pcID, now) {
 		s.persistHeld()
 	}
-	out, used := b.takeHeld(now, pollBudget)
+	out, used, handed := b.takeHeld(now, pollBudget)
+	if handed {
+		s.persistHeld()
+	}
 	return append(out, b.q.takeAfter(now, s.cfg.MsgTTL, pollBudget-used, len(out) > 0)...)
 }
 
@@ -770,8 +774,8 @@ func addPhone(list []phoneRec, ph phoneRec) []phoneRec {
 type sendReq struct {
 	Kind string          `json:"kind"`
 	Body json.RawMessage `json:"body"`
-	// HoldUntilMs — срок ждущего сообщения (только note, протокол 1.6, раздел 3). Не целое
-	// число — ошибка разбора тела, 400.
+	// HoldUntilMs — срок ждущего сообщения или действия (только note и cmd, протокол 1.7,
+	// раздел 3). Не целое число — ошибка разбора тела, 400.
 	HoldUntilMs *int64 `json:"holdUntilMs"`
 }
 
@@ -822,38 +826,50 @@ func (s *Server) hPhoneSend(w http.ResponseWriter, r *http.Request) {
 	s.ok(w, map[string]any{"reply": reply})
 }
 
+// heldKinds — виды, которые могут ждать компьютер (протокол 1.7, раздел 3): сообщение 5а и действие 5ж.
+var heldKinds = map[string]bool{"note": true, "cmd": true}
+
 // sendHeld — phone/send с holdUntilMs (вызывается под s.mu, отпускает его): сообщение ложится
-// в список ждущих компьютера и в held.json; ответ компьютера за ReplyWait — {"reply"}, нет —
-// {"queued":true}, а сообщение ждёт дальше до срока.
+// в список ждущих компьютера и в held.json; ответ компьютера за ReplyWait — {"reply","holdId"},
+// нет — {"queued":true,"holdId"}, а сообщение ждёт дальше до срока. holdId — id сообщения.
+// Повтор того же телефона с тем же видом и теми же байтами data, пока прежняя запись ждёт
+// (выданная тоже), новой записи не создаёт: ответ — как на прежнюю, с её holdId.
 func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, in sendReq) {
 	now := s.now()
 	until := *in.HoldUntilMs
-	if in.Kind != "note" || until <= now.UnixMilli() || until > now.Add(heldMaxAhead).UnixMilli() {
+	if !heldKinds[in.Kind] || until <= now.UnixMilli() || until > now.Add(heldMaxAhead).UnixMilli() {
 		s.mu.Unlock()
 		s.fail(w, http.StatusBadRequest, "bad_request")
 		return
 	}
 	b := s.box(ph.PCID)
-	if len(b.held) >= heldMaxPerPC {
-		s.mu.Unlock()
-		s.fail(w, http.StatusServiceUnavailable, "busy")
-		return
+	// Повтор после обрыва связи (те же байты data) — прежняя запись и её holdId, новой нет.
+	msgID, again := b.heldRetry(ph.ID, in.Kind, in.Body, now)
+	if !again {
+		if len(b.held) >= heldMaxPerPC {
+			s.mu.Unlock()
+			s.fail(w, http.StatusServiceUnavailable, "busy")
+			return
+		}
+		var err error
+		msgID, err = s.newID()
+		if err != nil {
+			s.mu.Unlock()
+			s.fail(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		msg := Msg{ID: msgID, From: ph.ID, Kind: in.Kind, Body: in.Body}
+		b.held = append(b.held, heldMsg{Msg: msg, PCID: ph.PCID, HoldUntilMs: until, AcceptedMs: now.UnixMilli()})
+		if err := s.store.saveHeld(s.heldList()); err != nil {
+			b.removeHeld(msgID, ph.ID)
+			s.mu.Unlock()
+			s.cfg.Log.Printf("запись %s: %v", heldFile, err)
+			s.fail(w, http.StatusInternalServerError, "internal")
+			return
+		}
 	}
-	msgID, err := s.newID()
-	if err != nil {
-		s.mu.Unlock()
-		s.fail(w, http.StatusInternalServerError, "internal")
-		return
-	}
-	msg := Msg{ID: msgID, From: ph.ID, Kind: in.Kind, Body: in.Body}
-	b.held = append(b.held, heldMsg{Msg: msg, PCID: ph.PCID, HoldUntilMs: until, AcceptedMs: now.UnixMilli()})
-	if err := s.store.saveHeld(s.heldList()); err != nil {
-		b.removeHeld(msgID, ph.ID)
-		s.mu.Unlock()
-		s.cfg.Log.Printf("запись %s: %v", heldFile, err)
-		s.fail(w, http.StatusInternalServerError, "internal")
-		return
-	}
+	// Ожидатель повтора заменяет ожидателя первой попытки: её соединение оборвалось, ответ
+	// компьютера нужен повтору (первая по сроку ожидания получит {"queued":true}).
 	wt := &waiter{pcID: ph.PCID, phoneID: ph.ID, ch: make(chan Msg, 1)}
 	s.waiters[msgID] = wt
 	b.notify()
@@ -861,10 +877,60 @@ func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, i
 
 	reply, ok := s.awaitHeldReply(r.Context(), msgID, wt)
 	if !ok {
-		s.ok(w, map[string]any{"queued": true})
+		s.ok(w, map[string]any{"queued": true, "holdId": msgID})
 		return
 	}
-	s.ok(w, map[string]any{"reply": reply})
+	s.ok(w, map[string]any{"reply": reply, "holdId": msgID})
+}
+
+type cancelReq struct {
+	HoldID string `json:"holdId"`
+}
+
+// hPhoneCancel — отмена ждущего (протокол 1.7, раздел 3; без подписи, R-2): только своего, только
+// ни разу не выданного. Ожидающий ответа телефон этого сообщения получит {"queued":true} по сроку
+// ожидания, как раньше: ожидатель не трогается.
+func (s *Server) hPhoneCancel(w http.ResponseWriter, r *http.Request) {
+	var in cancelReq
+	if !s.body(w, r, &in, false) {
+		return
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	ph, ok := s.authPhone(w, r)
+	if !ok {
+		return
+	}
+	if in.HoldID == "" {
+		s.fail(w, http.StatusBadRequest, "bad_request")
+		return
+	}
+	b := s.boxes[ph.PCID]
+	if b == nil {
+		s.ok(w, map[string]any{"canceled": false})
+		return
+	}
+	// Срок прошёл — ждущего уже нет: телефон напишет «компьютер не включали», а не «Отменено».
+	if s.dropHeld(ph.PCID, s.now()) {
+		s.persistHeld()
+	}
+	before := append([]heldMsg(nil), b.held...)
+	canceled, handed := b.cancelHeld(in.HoldID, ph.ID)
+	switch {
+	case canceled:
+		// «Отменено» — только когда отмена записана: иначе после перезапуска сервера оно вернётся.
+		if err := s.store.saveHeld(s.heldList()); err != nil {
+			b.held = before
+			s.cfg.Log.Printf("запись %s: %v", heldFile, err)
+			s.fail(w, http.StatusInternalServerError, "internal")
+			return
+		}
+		s.ok(w, map[string]any{"canceled": true})
+	case handed:
+		s.ok(w, map[string]any{"canceled": false, "handed": true})
+	default:
+		s.ok(w, map[string]any{"canceled": false})
+	}
 }
 
 // awaitHeldReply ждёт ответа компьютера на ждущее до ReplyWait. В отличие от awaitReply сообщение
@@ -880,7 +946,9 @@ func (s *Server) awaitHeldReply(ctx context.Context, msgID string, wt *waiter) (
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.waiters, msgID)
+	if s.waiters[msgID] == wt { // повтор отправки мог поставить своего ожидателя — его не трогаем
+		delete(s.waiters, msgID)
+	}
 	select {
 	case m := <-wt.ch: // ответ успел прийти в последний момент
 		return m, true
@@ -916,6 +984,9 @@ func (s *Server) awaitReply(ctx context.Context, pcID, msgID string, wt *waiter)
 	}
 }
 
+// serverFeatures — что умеет сервер (протокол 1.7, раздел 3): ждущие сообщения (1.6) и действия (1.7).
+var serverFeatures = []string{"holdNote", "holdCmd"}
+
 func (s *Server) hPhoneStatus(w http.ResponseWriter, r *http.Request) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -933,7 +1004,7 @@ func (s *Server) hPhoneStatus(w http.ResponseWriter, r *http.Request) {
 			report = b.report
 		}
 	}
-	s.ok(w, map[string]any{"pcLastSeenMs": seen, "report": report})
+	s.ok(w, map[string]any{"pcLastSeenMs": seen, "report": report, "features": serverFeatures})
 }
 
 // ---------- для тестов ----------

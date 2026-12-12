@@ -2831,6 +2831,177 @@ html:has(.shell-child) body {
   margin-top: 0;
 }
 
+/* Кнопка панели «Выбрано: N» и причина её недоступности справа, в той же строке панели (ТЗ 8.0 п.5,
+   ревью M4): длинная причина переносится не шире 260 px и остаётся рядом со своей кнопкой. */
+.bulk-action {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.bulk-action .bulk-hint {
+  max-width: 260px;
+  line-height: 1.3;
+}
+
+.bulk-pair {
+  display: flex;
+  gap: var(--space-2);
+}
+
+/* --- Группы программ (FR-50, 8.3.4 п. 6–9) ------------------------------------------- */
+
+/* Под названием группы: «3 программы» (раскрывает участников) и «Разъединить» — текстовые кнопки
+   строкой обычной подписи, без рамки, чтобы строка группы не выросла. */
+.group-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-1) var(--space-4);
+  font-size: 14px;
+}
+
+.group-toggle,
+.group-ungroup {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  padding: 2px 4px;
+  margin-left: -4px;
+  background: none;
+  border: 0;
+  border-radius: 6px;
+  font: inherit;
+  line-height: 1.4;
+  cursor: pointer;
+}
+
+.group-toggle {
+  color: var(--primary);
+  font-weight: 600;
+}
+
+.group-ungroup {
+  color: var(--text-muted);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+.group-toggle:hover,
+.group-ungroup:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.group-ungroup:hover:not(:disabled) {
+  color: var(--text);
+}
+
+.group-ungroup:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.group-chevron {
+  flex: none;
+  transition: transform 150ms ease;
+}
+
+.group-toggle[aria-expanded="true"] .group-chevron {
+  transform: rotate(90deg);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .group-chevron {
+    transition: none;
+  }
+}
+
+/* Участники раскрытой группы: та же сетка колонок (время — в «За неделю»), тон фона и отступ
+   слева с линией показывают, что строки принадлежат группе выше. */
+.programs-table tr.group-member td {
+  background: var(--bg);
+  border-bottom-color: var(--line);
+}
+
+.group-member-body {
+  min-width: 0;
+  padding-left: var(--space-3);
+  border-left: 2px solid var(--line);
+}
+
+.group-member-name {
+  font-weight: 500;
+}
+
+.programs-table tr.group-member .col-week {
+  color: var(--text-muted);
+}
+
+/* Окна групп. */
+.dialog-text {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.group-dialog-members {
+  margin-top: var(--space-3);
+  color: var(--text-muted);
+  font-size: 14px;
+}
+
+.group-choices + .dialog-text {
+  margin-top: var(--space-3);
+}
+
+.group-choices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  max-height: 260px;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  border: 0;
+}
+
+.group-choices legend {
+  margin-bottom: var(--space-2);
+  padding: 0;
+}
+
+.group-choice {
+  display: grid;
+  grid-template-columns: auto 1fr;
+  column-gap: var(--space-2);
+  align-items: center;
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  cursor: pointer;
+}
+
+.group-choice:has(input:checked) {
+  border-color: var(--primary);
+  background: var(--accent-soft);
+}
+
+.group-choice input {
+  grid-row: span 2;
+  width: 18px;
+  height: 18px;
+  margin: 0;
+}
+
+.group-choice-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.group-choice-meta {
+  color: var(--text-muted);
+  font-size: 13px;
+}
+
 .programs-table {
   width: 100%;
   border-collapse: collapse;

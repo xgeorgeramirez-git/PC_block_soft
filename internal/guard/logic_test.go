@@ -1208,15 +1208,24 @@ func TestAddedPluralForms(t *testing.T) {
 
 func TestAddedPlate(t *testing.T) {
 	// Ловит: доп. время не заменяет видимую плашку предупреждения (ТЗ 8.2.2 п.4); «Добавлено»
-	// висит дольше 5 с или закрывается раньше; у неё есть звук/отсчёт/кнопки; ноль и минус минут рисуют плашку.
+	// висит дольше 5 с или закрывается раньше; у неё есть звук или отсчёт; кнопки кроме крестика или
+	// крестика нет, крестик не закрывает (8.2.2 п. 5, D-131); ноль и минус минут рисуют плашку.
 	m := NewModel()
 	m.OnDecision(t0, runningDecision(300), false, []int{5})
 	old := m.View(t0).Warning
 	m.OnDecision(at(time.Second), runningDecision(2099), false, nil)
 	m.OnExtraAdded(at(time.Second), 30)
 	w := m.View(at(time.Second)).Warning
-	if w == nil || w.Text != "Добавлено 30 минут" || w.Sound || w.Countdown != "" || len(w.Buttons) != 0 || w.Buttons == nil || w.ID == old.ID {
+	if w == nil || w.Text != "Добавлено 30 минут" || w.Sound || w.Countdown != "" || len(w.Buttons) != 1 ||
+		w.Buttons[0].Button != ButtonWarningClose || !w.Buttons[0].Enabled || w.ID == old.ID {
 		t.Fatalf("плашка %+v", w)
+	}
+	closed := NewModel()
+	closed.OnDecision(t0, runningDecision(900), false, nil)
+	closed.OnExtraAdded(t0, 30)
+	closed.Press(at(time.Second), ButtonWarningClose, "")
+	if w := closed.View(at(time.Second)).Warning; w != nil {
+		t.Fatalf("крестик не закрыл «Добавлено»: %+v", w)
 	}
 	for _, c := range []struct {
 		after   time.Duration

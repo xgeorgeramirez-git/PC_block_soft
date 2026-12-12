@@ -84,6 +84,11 @@ type watchEntry struct {
 	// startupSpared — проход с готовым набором автозагрузки оставил процесс живым (RM5b-3):
 	// правило автозагрузки его больше не закрывает; дочерний процесс того же exe наследует.
 	startupSpared bool
+	// joinGroup — новая версия файла участника группы (R-6, FR-50): классификатор взял решение у
+	// участника группы, а пути в списке нет; служба вставит программу в группу под s.mu (applyWatch,
+	// joinGroups). joinDone — вставка сделана или не нужна: больше не пытаться для этого процесса.
+	joinGroup int64
+	joinDone  bool
 }
 
 // launchPending — запрещённая, закрытая как «запустилась сама», ждёт уточнения до until: снимка
@@ -244,7 +249,8 @@ func (s *Service) Watch(real time.Time) {
 	for _, path := range s.fetchMeta(need, real) {
 		notes = append(notes, fmt.Sprintf("watch-meta|%s\x00наблюдатель: свойства %s читаются дольше %v, решение отложено", path, path, metaBudget))
 	}
-	var firsts []watchNote // первые решения вне доверенных папок (B-67): пишутся под s.mu
+	var firsts []watchNote  // первые решения вне доверенных папок (B-67): пишутся под s.mu
+	var joins []*watchEntry // новые версии участников групп (R-6): вставляются под s.mu
 	for _, it := range items {
 		if s.needsMeta(it.e) {
 			continue // отпечаток или издатель ещё читаются: «не знаю» — не трогать (PL-9)
@@ -252,6 +258,9 @@ func (s *Service) Watch(real time.Time) {
 		first := !it.e.classified
 		if a := s.watchDecide(it.t, it.p, it.e); a != nil {
 			acts = append(acts, *a)
+		}
+		if it.e.joinGroup != 0 {
+			joins = append(joins, it.e)
 		}
 		if first && it.e.classified && !it.e.quiet && !s.classifier.Roots().IsTrusted(it.e.norm) {
 			firsts = append(firsts, s.firstDecisionNote(it.p, it.e))
@@ -294,7 +303,7 @@ func (s *Service) Watch(real time.Time) {
 	s.real = real
 	s.fpSeen = fps   // категория секунды переднего плана сверяет тот же отпечаток (RM3-12)
 	s.pubSeen = pubs // и того же издателя (RM3-13)
-	s.applyWatch(acts, notes, unreadable, others, real)
+	s.applyWatch(acts, notes, unreadable, others, joins, real)
 	s.logFirstDecisions(firsts)
 }
 
@@ -765,6 +774,10 @@ func (s *Service) watchDecide(t *watchTarget, p ProcInfo, e *watchEntry) *watchA
 	if !e.classified {
 		e.classified, e.forbiddenAtStart = true, res.Verdict == programs.VerdictForbidden
 	}
+	e.joinGroup = 0
+	if res.GroupID != 0 && !res.Known && !e.joinDone {
+		e.joinGroup = res.GroupID // новая версия участника группы (R-6): вставка в applyWatch
+	}
 	if res.Verdict == programs.VerdictSystem || res.Verdict == programs.VerdictHidden {
 		return nil // скрытую родителем не закрывает ни одно правило (D-57, RF9-2)
 	}
@@ -851,7 +864,7 @@ func coreCategory(cat string) core.Category {
 
 // applyWatch записывает итог прохода под s.mu: «Ждут решения», журнал родителя (с ограничителем
 // повторов), плашки стражу сеанса на экране, журнал работы о незакрытом и нечитаемом.
-func (s *Service) applyWatch(acts []watchAct, notes []string, unreadable, others map[uint32]int, real time.Time) {
+func (s *Service) applyWatch(acts []watchAct, notes []string, unreadable, others map[uint32]int, joins []*watchEntry, real time.Time) {
 	for _, n := range notes {
 		key, text, _ := strings.Cut(n, "\x00")
 		s.logRate(key, "%s", text)
@@ -866,6 +879,7 @@ func (s *Service) applyWatch(acts []watchAct, notes []string, unreadable, others
 			"наблюдатель: %d процессов в сеансе %d идут от имени другого пользователя или пользователь не прочитан, они не трогаются", n, session)
 	}
 	s.pruneWatchLimits(real)
+	s.joinGroups(joins, real)
 	for i := range acts {
 		a := &acts[i]
 		if !a.killed && a.again {

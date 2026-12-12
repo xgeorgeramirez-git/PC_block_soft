@@ -71,7 +71,7 @@ func TestSetProgramsHidden(t *testing.T) {
 	}
 	got, ok := programDTO(rep.Programs, pathLauncher)
 	want := ipc.ProgramDTO{Path: pathLauncher, Name: "Stalker2", Publisher: "Epic Games", Category: "games", Source: "parent", WeekS: 0, Hidden: true}
-	if !ok || got != want {
+	if !ok || !reflect.DeepEqual(got, want) {
 		t.Errorf("строка скрытой = %+v (есть %v), want %+v", got, ok, want)
 	}
 	if p, _, _ := h.store.GetProgram(pathLauncher); !p.Hidden || p.Category != "games" || p.Source != "parent" || p.DecidedAt != 5 {

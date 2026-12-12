@@ -317,4 +317,30 @@ class RulesModelTest {
         assertEquals(RulesModel.LoadHint.OFFLINE, RulesModel.loadHint(fresh = false, changed = false, online = false, busy = false))
         assertEquals(RulesModel.LoadHint.RETRY, RulesModel.loadHint(fresh = false, changed = false, online = true, busy = false))
     }
+
+    /**
+     * Сохранение ждёт компьютер (FR-48, FR-49): черновик становится «отправленным» — не dirty, уход с экрана
+     * не спрашивает, а версии остаются прежними (повторное сохранение до итога шлёт те же версии, и компьютер
+     * ответит changed, а не перезапишет). Ловит: версии подменены, правки потеряны, черновик остался dirty.
+     */
+    @Test
+    fun queuedSaveKeepsDraftAndVersions() {
+        var s = RulesModel.setCell(loaded(), 1, RulesModel.Col.TOTAL, "1", "30")
+        s = RulesModel.removeInterval(s, 5, 0)
+        assertTrue(RulesModel.dirty(s))
+        val q = RulesModel.queued(s)
+        assertFalse(RulesModel.dirty(q))
+        assertNull(RulesModel.request(q))
+        assertEquals("L1", q.base!!.limitsVer)
+        assertEquals("F1", q.base!!.forbidVer)
+        assertEquals(90, q.base!!.limits[0].totalMin)
+        assertTrue(q.base!!.forbid.isEmpty())
+        assertEquals(s.days, q.days)
+        // Новая правка после ожидания уходит с прежней версией.
+        val again = RulesModel.setCell(q, 2, RulesModel.Col.TOTAL, "3", "00")
+        assertEquals("L1", RulesModel.request(again)!!.limits!!.ver)
+        // С ошибкой в поле — не «отправлено».
+        val bad = RulesModel.setCell(loaded(), 1, RulesModel.Col.TOTAL, "25", "00")
+        assertEquals(bad, RulesModel.queued(bad))
+    }
 }

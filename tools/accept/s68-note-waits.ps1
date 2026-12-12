@@ -4,10 +4,13 @@
 # Часы ядра на паузе (Start-Child): сообщения живут по настоящим часам. Ввод не имитируется: «заблокирован» ставит
 # TestSession lock, а свежий ввод снял бы признак (resetLockBySample).
 # Дано: телефон привязан (как S55), служба остановлена (компьютер не на связи). Когда: «Пора ужинать», затем «+15».
-# Тогда: сообщение «принято» (queued, «Ждёт: компьютер не в сети»), «+15» — отказ pc_offline (команды не копятся).
+# Тогда: сообщение «принято» (queued, «Ждёт: компьютер не в сети»); «+15» тоже ждёт компьютер (протокол 1.7, 5ж:
+# -hold, ответ сервера queued с holdId; D-126, FR-49, Ruling R-9 — до 0.8.7 здесь был отказ pc_offline).
 # Через 2 мин служба запускается, ребёнка нет на экране (сеанс помечен заблокированным TestSession lock сразу после
 # запуска; сервер связи на эти секунды остановлен, чтобы сообщение не пришло раньше пометки — Ruling S68-1).
-# Тогда: отметка queued («Отправлено»), сообщение не показано; «+15» применяется. Ребёнок входит (TestSession
+# Тогда: отметка queued («Отправлено»), сообщение не показано; ждавшая «+15» выполнена ровно один раз: доп. время 15,
+# повторная выдача того же действия (replay — те же байты, тот же id) не добавляет, запись журнала одна. Чтение
+# списка промокодов (promos, без ожидания) тратит номер команды — для проверки R-2 ниже. Ребёнок входит (TestSession
 # logon) — окно «Сообщение от родителя», отметка shown («Доставлено»), «Понял» — read.
 # Сообщение с номером меньше уже применённой команды (-seq 1) принимается и показывается (R-2). Сообщение со
 # сроком «конец вчерашнего дня» (-exp вчерашняя полночь, -hold-until завтра) — отказ expired, отметка expired
@@ -39,14 +42,17 @@ Invoke-Scenario "S68" "Сообщение ждёт выключенный ком
     }
 
     $script:Id1 = ""
-    Step "«Пора ужинать»: сервер принял и держит (queued), «+15» — отказ «не на связи»" {
+    $script:CmdId = ""
+    Step "«Пора ужинать»: сервер принял и держит (queued), «+15» тоже ждёт компьютер (queued)" {
       $noteArgs = @("note", "-child", "$($script:ChildId)", "-text", "Пора ужинать", "-show", "0")
+      $cmdArgs = @("cmd", "-child", "$($script:ChildId)", "-delta", "15", "-hold")
       $mid = [DateTimeOffset]::new([DateTime]::Today.AddDays(1)).ToUnixTimeMilliseconds()
       $now = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
       if ($mid - $now -lt 20 * 60 * 1000) {
         # До местной полуночи меньше 20 мин: срок по умолчанию наступил бы посреди сценария.
         $noteArgs += @("-exp", "$($now + 3 * 3600 * 1000)")
-        Write-Log "До полуночи меньше 20 мин: срок сообщения — через 3 ч"
+        $cmdArgs += @("-exp", "$($now + 3 * 3600 * 1000)")
+        Write-Log "До полуночи меньше 20 мин: срок сообщения и «+15» — через 3 ч"
       }
       $r = Invoke-Phone $noteArgs
       Write-Log "Ответ телефону через $($r.Result.ms) мс: $($r.Result | ConvertTo-Json -Compress)"
@@ -54,8 +60,9 @@ Invoke-Scenario "S68" "Сообщение ждёт выключенный ком
       Assert-That ([int64]$r.Result.exp -gt $now) "Срок сообщения $($r.Result.exp) не в будущем"
       $script:Id1 = [string]$r.Result.id
       $script:Sent = [Diagnostics.Stopwatch]::StartNew()
-      $c = Invoke-Phone @("cmd", "-child", "$($script:ChildId)", "-delta", "15")
-      Assert-That ($c.Code -eq 1 -and [string]$c.Result.error -eq "pc_offline") "«+15» при выключенном компьютере: код $($c.Code), $($c.Result | ConvertTo-Json -Compress), ждали pc_offline"
+      $c = Invoke-Phone $cmdArgs
+      Assert-That ($c.Code -eq 0 -and $c.Result.queued -eq $true -and -not $c.Result.ok -and [string]$c.Result.holdId -and [string]$c.Result.id) "«+15» при выключенном компьютере: код $($c.Code), $($c.Result | ConvertTo-Json -Compress), ждали queued с holdId и id (D-126)"
+      $script:CmdId = [string]$c.Result.id
     }
 
     Step "Через 2 мин служба запущена, ребёнка нет на экране: отметка queued, сообщение не показано" {
@@ -74,14 +81,24 @@ Invoke-Scenario "S68" "Сообщение ждёт выключенный ком
       Assert-That ((Get-NoteRow $script:Id1).state -eq "queued") "Отметка сообщения сменилась без ребёнка на экране: $((Get-NoteRow $script:Id1).state)"
     }
 
-    Step "«+15» после запуска применена; сообщение по-прежнему ждёт" {
-      $c = Invoke-Phone @("cmd", "-child", "$($script:ChildId)", "-delta", "15")
-      Assert-That ($c.Code -eq 0 -and $c.Result.ok) "«+15» после запуска: код $($c.Code), $($c.Result | ConvertTo-Json -Compress)"
-      $script:LastCmdSeq = [int64]$c.Result.seq
+    Step "Ждавшая «+15» выполнена один раз: доп. время 15, повторная выдача не добавляет; сообщение по-прежнему ждёт" {
+      Use-Parent {
+        Wait-Until { $script:Extra = [int](@(List (Get-Today).children)[0].extraMin); $script:Extra -ne 0 } 60 "ждавшая «+15» выполнена после запуска службы" 1000
+        Assert-That ($script:Extra -eq 15) "Доп. время $($script:Extra) мин после запуска, ждали 15"
+      }
+      $p = Invoke-Phone @("replay")
+      Assert-That ($p.Code -eq 0 -and $p.Result.ok -and [string]$p.Result.id -eq $script:CmdId -and [string]$p.Result.message -eq "Добавлено 15 минут") "Повторная выдача «+15» (тот же id $($script:CmdId)): код $($p.Code), $($p.Result | ConvertTo-Json -Compress), ждали прежний итог «Добавлено 15 минут»"
       Use-Parent {
         $card = @(List (Get-Today).children)[0]
-        Assert-That ([int]$card.extraMin -eq 15) "Доп. время $($card.extraMin) мин, ждали 15"
+        Assert-That ([int]$card.extraMin -eq 15) "После повторной выдачи доп. время $($card.extraMin) мин, ждали 15 (второй раз не применяется)"
+        $n = @(Find-Events 'вы добавили 15 мин с телефона').Count
+        Assert-That ($n -eq 1) "Записей «вы добавили 15 мин с телефона»: $n, ждали одну; журнал: $(Format-Events)"
       }
+      # Чтение без ожидания тратит номер команды (R-4): ниже сообщение с номером меньше него (R-2).
+      $c = Invoke-Phone @("promos")
+      Assert-That ($c.Code -eq 0 -and $c.Result.ok) "Список промокодов после запуска: код $($c.Code), $($c.Result | ConvertTo-Json -Compress)"
+      $script:LastCmdSeq = [int64]$c.Result.seq
+      Assert-That ($script:LastCmdSeq -gt 1) "Номер команды списка промокодов $($script:LastCmdSeq): проверке R-2 нужен номер больше 1"
       Assert-That ((Get-NoteRow $script:Id1).state -eq "queued") "После «+15» отметка $((Get-NoteRow $script:Id1).state), ждали queued (не отклонено как старое)"
     }
 
@@ -137,5 +154,5 @@ Invoke-Scenario "S68" "Сообщение ждёт выключенный ком
     Stop-Relay
   }
 
-  Write-Log "S68: сообщение при выключенном компьютере принято и дождалось входа ребёнка, «+15» после запуска применена, номер меньше команды не мешает, истёкшее не показано"
+  Write-Log "S68: сообщение при выключенном компьютере принято и дождалось входа ребёнка, ждавшая «+15» выполнена после запуска один раз, номер меньше команды не мешает, истёкшее не показано"
 }

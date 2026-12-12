@@ -7,8 +7,9 @@ import (
 	"pcblock/internal/core"
 )
 
-// «За компьютером» для телефона (FR-43, D-99): когда ребёнок сегодня впервые сел за компьютер и
-// сидит ли сейчас («За компьютером с 18:20» / «Не за компьютером с 19:05»). Считается в одном
+// «За компьютером» для телефона и карточки окна (FR-43, D-99, D-125): когда ребёнок сегодня впервые
+// сел за компьютер и сидит ли сейчас («За компьютером с 18:20» — с первого входа за день / «Не за
+// компьютером с 19:05»). Считается в одном
 // месте — тике учёта (notePresence); отчёт телефону только читает.
 
 // settingPresenceFirst — ключ настройки (+ id ребёнка): UTC мс первого входа за день по часам
@@ -46,10 +47,11 @@ func (s *Service) notePresence(cs *childState, now time.Time) {
 	if !p.known || p.at != on {
 		p.known, p.at, p.sinceMs = true, on, ms
 	}
-	if !on {
+	if !on || !s.loadPresenceFirst(cs) {
+		// Первый вход не прочитался — не затирать его этим моментом (PL-93, П12): повтор на следующем
+		// тике.
 		return
 	}
-	s.loadPresenceFirst(cs)
 	if day := core.DayOf(now.In(s.cfg.Loc)); p.firstDay != day {
 		p.firstDay, p.firstMs = day, ms
 		if err := s.cfg.Store.SetSetting(settingPresenceFirst+strconv.FormatInt(cs.child.ID, 10), strconv.FormatInt(ms, 10)); err != nil {
@@ -58,28 +60,32 @@ func (s *Service) notePresence(cs *childState, now time.Time) {
 	}
 }
 
-// loadPresenceFirst читает первый вход за день из настроек один раз за жизнь службы.
-func (s *Service) loadPresenceFirst(cs *childState) {
+// loadPresenceFirst читает первый вход за день из настроек один раз за жизнь службы. База не
+// ответила — false и попытка при следующем вызове (не прочитано — не «нет»).
+func (s *Service) loadPresenceFirst(cs *childState) bool {
 	p := &cs.presence
 	if p.firstLoaded {
-		return
+		return true
 	}
-	p.firstLoaded = true
 	v, ok, err := s.cfg.Store.GetSetting(settingPresenceFirst + strconv.FormatInt(cs.child.ID, 10))
 	if err != nil {
 		s.logRate("presence-load", "не удалось прочитать первый вход за день у %s: %v", cs.child.Name, err)
-		return
+		return false
 	}
+	p.firstLoaded = true
 	if !ok {
-		return
+		return true
 	}
 	if ms, err := strconv.ParseInt(v, 10, 64); err == nil && ms > 0 {
 		p.firstDay, p.firstMs = core.DayOf(time.UnixMilli(ms).In(s.cfg.Loc)), ms
 	}
+	return true
 }
 
-// presenceToday — для отчёта: первый вход сегодня (0 — сегодня не садился), сейчас ли за
-// компьютером и с какого момента. Ни одного замера с запуска — «не за компьютером» с этого момента.
+// presenceToday — для отчёта и карточки окна (presenceCard): первый вход сегодня (0 — сегодня не
+// садился), сейчас ли за компьютером и с какого момента: сидит — с первого входа за день (FB-48,
+// D-125: блокировка, сон и перезапуск службы его не двигают), не сидит — с момента, как встал. Ни
+// одного замера с запуска — «не за компьютером» с этого момента.
 func (s *Service) presenceToday(cs *childState) (firstMs int64, at bool, sinceMs int64) {
 	s.loadPresenceFirst(cs)
 	now := s.cfg.Clock.Now().In(s.cfg.Loc)
@@ -89,6 +95,9 @@ func (s *Service) presenceToday(cs *childState) (firstMs int64, at bool, sinceMs
 	}
 	if p.firstDay == core.DayOf(now) {
 		firstMs = p.firstMs
+	}
+	if p.at && firstMs > 0 {
+		return firstMs, true, firstMs
 	}
 	return firstMs, p.at, p.sinceMs
 }

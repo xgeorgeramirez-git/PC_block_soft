@@ -255,6 +255,53 @@ func TestWarningCardKeepsFocusAndCloses(t *testing.T) {
 	}
 }
 
+// Ловит (8.2.2 п. 1, D-127): окно табло «Лобби» забирает фокус при показе или щелчке по крестику,
+// крестик не доходит до стража, окно не прячется; плашка 1 мин в окне плашки с крестиком.
+func TestLobbyBoardKeepsFocusAndCloses(t *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+
+	var pressed []Button
+	b, err := newBoardWindow(func(x Button) { pressed = append(pressed, x) })
+	if err != nil {
+		t.Skipf("окно создать нельзя (нет рабочего стола): %v", err)
+	}
+	defer func() {
+		b.close()
+		pump(20 * time.Millisecond)
+	}()
+	m := NewModel()
+	m.OnWarnings(time.Now(), core.Decision{Day: "2026-10-19", RemainingS: 900, LimitS: 7200, UsedS: 6300, Status: core.StatusLow}, false,
+		[]Incoming{{Threshold: 15, Text: "Через 15 минут время на сегодня закончится", Event: ipc.WarnEventLimit, EventS: 900}})
+	w := m.View(time.Now()).Warning
+	if w == nil || w.Board == nil {
+		t.Fatalf("табло %+v", w)
+	}
+	before, _, _ := procGetForegroundWin.Call()
+	b.apply(w)
+	pump(30 * time.Millisecond)
+	if r, _, _ := procIsWindowVisible.Call(b.hwnd); r == 0 || !b.Visible() {
+		t.Fatal("табло должно быть видно")
+	}
+	if after, _, _ := procGetForegroundWin.Call(); after == b.hwnd || after != before {
+		t.Fatalf("фокус ушёл: до %x, после %x, табло %x", before, after, b.hwnd)
+	}
+	if !b.click(ButtonWarningClose) || b.click(ButtonPlateSpendBonus) {
+		t.Fatal("крестик не нажат или нажата кнопка, которой нет")
+	}
+	pump(30 * time.Millisecond)
+	if len(pressed) != 1 || pressed[0] != ButtonWarningClose {
+		t.Fatalf("нажатия %v, ждали крестик табло", pressed)
+	}
+	if after, _, _ := procGetForegroundWin.Call(); after == b.hwnd {
+		t.Fatal("щелчок по крестику активировал табло")
+	}
+	b.apply(nil)
+	if r, _, _ := procIsWindowVisible.Call(b.hwnd); r != 0 {
+		t.Fatal("табло должно прятаться")
+	}
+}
+
 var procFindWindow = user32.NewProc("FindWindowW")
 
 func findHost(class string) uintptr {

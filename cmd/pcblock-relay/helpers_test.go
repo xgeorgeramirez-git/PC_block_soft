@@ -235,6 +235,13 @@ type paired struct {
 func (e *env) pair() paired {
 	e.t.Helper()
 	pcID, pcTok := e.register()
+	phoneID, phoneTok := e.pairPhone(pcTok)
+	return paired{pcID: pcID, pcToken: pcTok, phoneID: phoneID, phoneToken: phoneTok}
+}
+
+// pairPhone привязывает ещё один телефон к компьютеру pcTok (полный круг pair1 → pair1r).
+func (e *env) pairPhone(pcTok string) (phoneID, phoneTok string) {
+	e.t.Helper()
 	code := e.pairCode(pcTok)
 	ph := e.async(req{method: "POST", path: "/v1/phone/pair",
 		body: `{"code":"` + code + `","kind":"pair1","body":{"phonePub":"AAA","name":"Pixel 7"}}`})
@@ -248,7 +255,7 @@ func (e *env) pair() paired {
 	expect(e.t, rep, 200, "")
 	r := wait(e.t, ph, 2*time.Second)
 	expect(e.t, r, 200, "")
-	return paired{pcID: pcID, pcToken: pcTok, phoneID: r.str("phoneId"), phoneToken: r.str("phoneToken")}
+	return r.str("phoneId"), r.str("phoneToken")
 }
 
 func (e *env) logText() string {

@@ -104,11 +104,11 @@ func (t *trayIcon) notify(msg uintptr, d *notifyIconData) bool {
 // не запущена, перезапущена), пробует его добавить; не получилось, повторит при следующем
 // вызове.
 func (t *trayIcon) apply(d Display) {
-	key := fmt.Sprintf("%s|%d|%s", d.Label, d.Status, d.Tooltip)
+	key := fmt.Sprintf("%s|%d|%s", d.Label, d.Tone, d.Tooltip)
 	if t.added && key == t.key {
 		return
 	}
-	hIcon, err := makeIcon(d.Label, d.Status)
+	hIcon, err := makeIcon(d.Label, d.Tone)
 	if err != nil {
 		return
 	}
@@ -170,14 +170,15 @@ func (t *trayIcon) clicked(lParam uintptr) bool {
 }
 
 // makeIcon рисует значок функциями icon.go, упаковывает в ICO (PNG внутри) и достаёт из
-// него картинку нужной стороны. Если система не приняла PNG, значок собирается из пикселей.
-func makeIcon(label string, st Status) (uintptr, error) {
+// него картинку нужной стороны: 16, 20, 24 или 32 по метрике малого значка и dpi системы
+// (100…200 %, ТЗ 8.2.1 п. 1). Если система не приняла PNG, значок собирается из пикселей.
+func makeIcon(label string, tone IconTone) (uintptr, error) {
 	px := int(metric(smCXSmIcon))
+	side := IconSideFor(px, systemDPI())
 	if px <= 0 {
-		px = size100
+		px = side
 	}
-	side := PickSide(px)
-	ico, err := BuildICO(label, st)
+	ico, err := BuildICO(label, tone)
 	if err != nil {
 		return 0, err
 	}
@@ -190,7 +191,7 @@ func makeIcon(label string, st Status) (uintptr, error) {
 	if h != 0 {
 		return h, nil
 	}
-	return iconFromPixels(RenderIcon(label, st, side))
+	return iconFromPixels(RenderIcon(label, tone, side))
 }
 
 // iconFromPixels собирает значок из пикселей картинки: цветная часть с прозрачностью (BGRA)

@@ -83,7 +83,7 @@ class Note085Test {
     /** Ловит: {"queued":true} принят за сбой ответа («Ответ компьютера не прошёл проверку»). */
     @Test
     fun sendReplyQueuedOrMsg() {
-        assertEquals(SendResult.Queued, RelayClient.parseSend(JSONObject("{\"queued\":true,\"serverNowMs\":5}")))
+        assertEquals(SendResult.Queued(), RelayClient.parseSend(JSONObject("{\"queued\":true,\"serverNowMs\":5}")))
         val r = RelayClient.parseSend(JSONObject("{\"reply\":{\"id\":\"m1\",\"from\":\"pc\",\"kind\":\"noter\",\"body\":{\"data\":\"a\",\"sig\":\"b\"}}}"))
         assertTrue(r is SendResult.Reply)
         assertEquals("noter", (r as SendResult.Reply).msg.kind)

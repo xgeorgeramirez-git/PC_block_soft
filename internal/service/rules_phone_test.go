@@ -39,7 +39,7 @@ func (e *rulesEnv) apply(c remote.Command) remote.RulesOutcome {
 	if c.Child == 0 {
 		c.Child = e.id
 	}
-	return remoteHost{e.h.svc}.ApplyRules(e.gen, c)
+	return remoteHost{e.h.svc}.ApplyRules(e.gen, remote.GateOf(c), c)
 }
 
 func (e *rulesEnv) get() remote.RulesOutcome {

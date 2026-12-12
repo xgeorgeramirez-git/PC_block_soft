@@ -17,7 +17,6 @@ import (
 	"pcblock/internal/ipc"
 	"pcblock/internal/launch"
 	"pcblock/internal/sound"
-	"pcblock/internal/systray"
 )
 
 const (
@@ -49,13 +48,15 @@ type app struct {
 	hInst uintptr
 	speed int // ускорение часов в тестовом режиме, иначе 1
 
-	lock      *LockWindow
-	ui        *lockUI
-	plate     *plateWindow
-	plaque    *plaqueWindow // плашки «Игрового лобби» про программы и сайты (ТЗ 8.2.4, 8.2.5)
-	note      *noteWindow   // плашка «Сообщение от родителя» (FR-41), поверх экрана блокировки
-	board     *systray.WarningCard
-	boardFail time.Time // когда не удалось создать окно табло; повтор не чаще boardRetry
+	lock *LockWindow
+	ui   *lockUI
+	// Окна «Игрового лобби» (plaque_windows.go): короткие плашки и «Осталась 1 минута», плашки про
+	// программы и сайты (ТЗ 8.2.4, 8.2.5), табло 30/15/5 минут и «ПОРА ОТДОХНУТЬ» (8.2.2).
+	plate     *plaqueWindow
+	plaque    *plaqueWindow
+	board     *plaqueWindow
+	boardFail time.Time   // когда не удалось создать окно табло; повтор не чаще boardRetry
+	note      *noteWindow // плашка «Сообщение от родителя» (FR-41), поверх экрана блокировки
 	hookTried bool
 	anim      *stickerAnim // шаг кадров стикера промокода; nil — стикер не движется
 	roundFor  time.Time    // начало показа удачи, для которого конец круга уже сверен с моделью
@@ -387,21 +388,29 @@ func (a *app) animFrame() {
 	a.ui.animate(now)
 }
 
-// applyPlate показывает плашку предупреждения или прячет её: табло за 30/15/5 мин — общей
-// карточкой (systray.WarningCard, R-2), плашки про программы и сайты — окном «Игрового лобби»
-// (PlaqueStyleOf), плашку 1 мин, «Добавлено N минут» и сбой кнопки — текстовым окном с кнопками.
+// applyPlate показывает плашку предупреждения или прячет её. Все три окна — «Игровое лобби»: табло за
+// 30/15/5 мин и «ПОРА ОТДОХНУТЬ» — окном табло, плашки про программы и сайты (PlaqueStyleOf) — своим
+// окном, короткие плашки и плашку 1 мин — окном плашки (SplitPlaque). Сначала прячутся ненужные, потом
+// показывается нужное: иначе спрятанное окно затёрло бы стикер показанного в GuardState.
 func (a *app) applyPlate(v View) {
 	board, text, plaque := SplitPlaque(v.Warning)
-	a.applyPlaque(plaque)
-	if board == nil {
-		if a.board != nil {
-			a.board.Hide()
+	for _, h := range []struct {
+		w   *WarningView
+		win *plaqueWindow
+	}{{board, a.board}, {text, a.plate}, {plaque, a.plaque}} {
+		if h.w == nil && h.win != nil {
+			h.win.hide()
 		}
-	} else {
+	}
+	switch {
+	case plaque != nil:
+		a.applyPlaque(plaque)
+	case board != nil:
 		if a.board == nil && (a.boardFail.IsZero() || time.Since(a.boardFail) >= boardRetry) {
-			c, err := systray.NewWarningCard(func() { a.press(ButtonWarningClose) })
+			b, err := newBoardWindow(a.press)
 			if err == nil {
-				a.board, a.boardFail = c, time.Time{}
+				b.onShown = a.ctl.SetPlaqueShown
+				a.board, a.boardFail = b, time.Time{}
 			} else {
 				if a.boardFail.IsZero() {
 					// Один раз за серию отказов: у стража нет своего журнала, строка идёт в stderr
@@ -412,26 +421,22 @@ func (a *app) applyPlate(v View) {
 			}
 		}
 		if a.board != nil {
-			a.board.Show(*board.Board)
+			a.board.apply(board)
 		}
-	}
-	if text == nil {
-		if a.plate != nil {
-			a.plate.hide()
+	case text != nil:
+		if a.plate == nil {
+			p, err := newPlateWindow(a.press)
+			if err != nil {
+				return // следующий кадр попробует снова
+			}
+			p.onShown = a.ctl.SetPlaqueShown
+			a.plate = p
 		}
-		return
+		a.plate.apply(text)
 	}
-	if a.plate == nil {
-		p, err := newPlateWindow(a.press)
-		if err != nil {
-			return
-		}
-		a.plate = p
-	}
-	a.plate.apply(text)
 }
 
-// applyPlaque показывает плашку «Игрового лобби» или прячет её (nil).
+// applyPlaque показывает плашку «Игрового лобби» про программы и сайты или прячет её (nil).
 func (a *app) applyPlaque(w *WarningView) {
 	if w == nil {
 		if a.plaque != nil {
@@ -510,7 +515,7 @@ func (a *app) shutdown() {
 		a.note.close()
 	}
 	if a.board != nil {
-		a.board.Close()
+		a.board.close()
 	}
 	if a.host != 0 {
 		procDestroyWindow.Call(a.host)

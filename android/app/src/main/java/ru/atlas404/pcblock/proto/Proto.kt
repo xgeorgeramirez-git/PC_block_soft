@@ -81,6 +81,41 @@ object Proto {
     const val OP_PROMO_DELETE = "promoDelete"
     const val OP_DECIDE = "decide"
 
+    /** Доп. время (раздел 5): op "extra" или нет поля; в acts отчёта — "extra" (раздел 6). */
+    const val OP_EXTRA = "extra"
+
+    /** Сервер 1.7 держит действия до срока и отменяет их (раздел 3, поле features). */
+    const val FEATURE_HOLD_CMD = "holdCmd"
+
+    /** id ждущего действия (как id сообщения 5а): base64url, 1…64 знака. */
+    const val MAX_HOLD_ID = 64
+    private val HOLD_ID = Regex("^[A-Za-z0-9_-]{1,$MAX_HOLD_ID}$")
+
+    /**
+     * Действия раздела 5ж: ждут выключенный компьютер до конца дня. "" — доп. время без op.
+     * Чтение (promoList, rulesGet) не ждёт: у него exp нет.
+     */
+    private val HELD_OPS = setOf(
+        "", OP_EXTRA, OP_NO_FORBIDDEN, OP_END_BREAK, OP_BANK_ADD, OP_BANK_CLEAR,
+        OP_PROMO_CREATE, OP_PROMO_GEN, OP_PROMO_DELETE, OP_DECIDE, OP_RULES_SET,
+    )
+
+    fun heldOp(op: String): Boolean = op in HELD_OPS
+
+    /**
+     * Срок и id ждущего действия (раздел 5ж): exp — ближайшая местная полночь телефона после ts, UTC мс
+     * (то же число уходит серверу в holdUntilMs); id — 16 случайных байт base64url, повтор узнаётся по нему.
+     */
+    data class Hold(val exp: Long, val id: String)
+
+    fun newHold(nowMs: Long, zone: java.time.ZoneId, rnd: java.util.Random): Hold = Hold(Format.endOfDay(nowMs, zone), newNoteId(rnd))
+
+    /**
+     * Слать действия ждущими можно, только если умеют оба (раздел 5ж): сервер (features содержит holdCmd)
+     * и компьютер (последний отчёт с held:1). Иначе — как раньше: 10 с и «Не отправлено».
+     */
+    fun canHold(features: Set<String>, report: Report?): Boolean = FEATURE_HOLD_CMD in features && report?.held == true
+
     /** Одно начисление в копилку: 1…600 минут (FR-44, D-113); предела баланса нет. */
     const val MAX_BANK_ADD = 600
 
@@ -299,6 +334,8 @@ object Proto {
         val newPc: Boolean = false,
         val power: Power? = null,
         val powerMs: Long = 0,
+        val held: Boolean = false,
+        val acts: List<ActStatus> = emptyList(),
     ) {
         /**
          * Компьютер 0.8.4 и новее: копилка, «Промокоды» и ждущие программы на телефоне есть.
@@ -308,6 +345,32 @@ object Proto {
         val hasBank: Boolean
             get() = if (children.isEmpty()) newPc else children.all { it.bankMin != null }
     }
+
+    /** Итог ждущего действия в отчёте (раздел 6, acts). */
+    enum class ActState(val wire: String) {
+        DONE("done"),
+        FAILED("failed"),
+        UNKNOWN("unknown"),
+        ;
+
+        companion object {
+            fun of(s: String): ActState? = values().firstOrNull { it.wire == s }
+        }
+    }
+
+    /**
+     * Строка acts (раздел 6): child 0 у общих действий (промокоды, решения); message — сообщение компьютера
+     * (у done — как в cmdr), error — код отказа у failed; atMs — когда выполнено по часам компьютера.
+     */
+    data class ActStatus(
+        val id: String,
+        val child: Long,
+        val op: String,
+        val state: ActState,
+        val message: String,
+        val error: String,
+        val atMs: Long,
+    )
 
     /** Действующий промокод (раздел 5г). */
     data class PromoActive(val code: String, val min: Int, val createdMs: Long)
@@ -353,71 +416,76 @@ object Proto {
      * Байты data команды. Порядок полей для компьютера неважен (подписываются байты как есть),
      * но фиксирован, чтобы совпадать с вектором Go байт в байт.
      */
-    fun commandData(pc: String, phone: String, seq: Long, ts: Long, child: Long, delta: Int): ByteArray {
+    fun commandData(pc: String, phone: String, seq: Long, ts: Long, child: Long, delta: Int, hold: Hold? = null): ByteArray {
         require(delta != 0 && delta in -MAX_DELTA..MAX_DELTA) { "delta вне 1…240" }
-        val json = "{\"v\":$VERSION,\"t\":\"cmd\",\"pc\":${JSONObject.quote(pc)},\"phone\":${JSONObject.quote(phone)}," +
-            "\"seq\":$seq,\"ts\":$ts,\"child\":$child,\"delta\":$delta}"
-        return json.toByteArray(Charsets.UTF_8)
+        return (cmdHead(pc, phone, seq, ts, child, hold) + ",\"delta\":$delta}").toByteArray(Charsets.UTF_8)
     }
 
     /**
      * Байты data команды «Снять запрет на сегодня» (раздел 5б): поля как у команды доп. времени,
      * вместо delta — op. Порядок фиксирован, чтобы совпадать с вектором Go байт в байт.
      */
-    fun noForbiddenData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray {
-        val json = "{\"v\":$VERSION,\"t\":\"cmd\",\"pc\":${JSONObject.quote(pc)},\"phone\":${JSONObject.quote(phone)}," +
-            "\"seq\":$seq,\"ts\":$ts,\"child\":$child,\"op\":\"$OP_NO_FORBIDDEN\"}"
-        return json.toByteArray(Charsets.UTF_8)
+    fun noForbiddenData(pc: String, phone: String, seq: Long, ts: Long, child: Long, hold: Hold? = null): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child, hold) + ",\"op\":\"$OP_NO_FORBIDDEN\"}").toByteArray(Charsets.UTF_8)
+
+    /**
+     * Начало data команды до поля child включительно: общий порядок полей Go (v, t, pc, phone, seq, ts,
+     * exp, id, child). hold — ждущее действие (раздел 5ж): exp и id сразу после ts, как в примере 5ж и в
+     * remote.Command; null — полей нет (байты как до 0.8.7).
+     */
+    private fun cmdHead(pc: String, phone: String, seq: Long, ts: Long, child: Long, hold: Hold? = null): String {
+        if (hold != null) {
+            require(hold.exp > ts && hold.exp <= ts + MAX_NOTE_AHEAD_MS) { "exp вне ts…ts + 26 ч" }
+            require(HOLD_ID.matches(hold.id)) { "id не base64url 1…64" }
+        }
+        val held = if (hold == null) "" else ",\"exp\":${hold.exp},\"id\":${goQuote(hold.id)}"
+        return "{\"v\":$VERSION,\"t\":\"cmd\",\"pc\":${goQuote(pc)},\"phone\":${goQuote(phone)}," +
+            "\"seq\":$seq,\"ts\":$ts$held,\"child\":$child"
     }
 
-    /** Начало data команды до поля child включительно: общий порядок полей Go (v, t, pc, phone, seq, ts, child). */
-    private fun cmdHead(pc: String, phone: String, seq: Long, ts: Long, child: Long): String =
-        "{\"v\":$VERSION,\"t\":\"cmd\",\"pc\":${goQuote(pc)},\"phone\":${goQuote(phone)}," +
-            "\"seq\":$seq,\"ts\":$ts,\"child\":$child"
-
     /** Копилка (раздел 5в): положить minutes (1…600) в копилку ребёнка; минуты — в поле delta. */
-    fun bankAddData(pc: String, phone: String, seq: Long, ts: Long, child: Long, minutes: Int): ByteArray {
+    fun bankAddData(pc: String, phone: String, seq: Long, ts: Long, child: Long, minutes: Int, hold: Hold? = null): ByteArray {
         require(minutes in 1..MAX_BANK_ADD) { "минуты вне 1…600" }
-        return (cmdHead(pc, phone, seq, ts, child) + ",\"delta\":$minutes,\"op\":\"$OP_BANK_ADD\"}").toByteArray(Charsets.UTF_8)
+        return (cmdHead(pc, phone, seq, ts, child, hold) + ",\"delta\":$minutes,\"op\":\"$OP_BANK_ADD\"}").toByteArray(Charsets.UTF_8)
     }
 
     /** Копилка (раздел 5в): обнулить копилку ребёнка, delta нет. */
-    fun bankClearData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
-        (cmdHead(pc, phone, seq, ts, child) + ",\"op\":\"$OP_BANK_CLEAR\"}").toByteArray(Charsets.UTF_8)
+    fun bankClearData(pc: String, phone: String, seq: Long, ts: Long, child: Long, hold: Hold? = null): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child, hold) + ",\"op\":\"$OP_BANK_CLEAR\"}").toByteArray(Charsets.UTF_8)
 
     /** Промокоды (раздел 5г): только прочитать список; child 0, номер тратится. */
     fun promoListData(pc: String, phone: String, seq: Long, ts: Long): ByteArray =
         (cmdHead(pc, phone, seq, ts, 0) + ",\"op\":\"$OP_PROMO_LIST\"}").toByteArray(Charsets.UTF_8)
 
     /** Промокоды: создать код (уже проверенный PromoRules.checkCode, заглавными) на min минут. */
-    fun promoCreateData(pc: String, phone: String, seq: Long, ts: Long, code: String, min: Int): ByteArray {
+    fun promoCreateData(pc: String, phone: String, seq: Long, ts: Long, code: String, min: Int, hold: Hold? = null): ByteArray {
         require(PromoRules.checkCode(code).let { it.second == null && it.first == code }) { "код не по R26" }
         require(min in 1..MAX_PROMO_MIN) { "минуты вне 1…600" }
-        return (cmdHead(pc, phone, seq, ts, 0) + ",\"op\":\"$OP_PROMO_CREATE\",\"code\":${goQuote(code)},\"min\":$min}")
+        return (cmdHead(pc, phone, seq, ts, 0, hold) + ",\"op\":\"$OP_PROMO_CREATE\",\"code\":${goQuote(code)},\"min\":$min}")
             .toByteArray(Charsets.UTF_8)
     }
 
     /** Промокоды: «Придумать коды» — count (1…50) кодов длины len (4…12) из charset на min минут. */
-    fun promoGenData(pc: String, phone: String, seq: Long, ts: Long, count: Int, len: Int, charset: String, min: Int): ByteArray {
+    fun promoGenData(pc: String, phone: String, seq: Long, ts: Long, count: Int, len: Int, charset: String, min: Int, hold: Hold? = null): ByteArray {
         require(count in 1..MAX_PROMO_COUNT) { "count вне 1…50" }
         require(len in MIN_PROMO_LEN..MAX_PROMO_LEN) { "len вне 4…12" }
         require(charset in CHARSETS) { "charset не из digits, letters, mixed" }
         require(min in 1..MAX_PROMO_MIN) { "минуты вне 1…600" }
         return (
-            cmdHead(pc, phone, seq, ts, 0) +
+            cmdHead(pc, phone, seq, ts, 0, hold) +
                 ",\"op\":\"$OP_PROMO_GEN\",\"min\":$min,\"count\":$count,\"len\":$len,\"charset\":${goQuote(charset)}}"
             ).toByteArray(Charsets.UTF_8)
     }
 
     /** Промокоды: удалить действующий код — как он пришёл в списке (непустой, до 64 знаков). */
-    fun promoDeleteData(pc: String, phone: String, seq: Long, ts: Long, code: String): ByteArray {
+    fun promoDeleteData(pc: String, phone: String, seq: Long, ts: Long, code: String, hold: Hold? = null): ByteArray {
         require(code.isNotBlank() && code.codePointCount(0, code.length) <= MAX_DELETE_CODE) { "код пустой или длиннее 64" }
-        return (cmdHead(pc, phone, seq, ts, 0) + ",\"op\":\"$OP_PROMO_DELETE\",\"code\":${goQuote(code)}}").toByteArray(Charsets.UTF_8)
+        return (cmdHead(pc, phone, seq, ts, 0, hold) + ",\"op\":\"$OP_PROMO_DELETE\",\"code\":${goQuote(code)}}").toByteArray(Charsets.UTF_8)
     }
 
     /** «Закончить перерыв» (раздел 5б, D-123): как noForbidden, op endBreak. */
-    fun endBreakData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
-        (cmdHead(pc, phone, seq, ts, child) + ",\"op\":\"$OP_END_BREAK\"}").toByteArray(Charsets.UTF_8)
+    fun endBreakData(pc: String, phone: String, seq: Long, ts: Long, child: Long, hold: Hold? = null): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child, hold) + ",\"op\":\"$OP_END_BREAK\"}").toByteArray(Charsets.UTF_8)
 
     /** Прочитать правила ребёнка (раздел 5е); номер тратится, как у promoList. */
     fun rulesGetData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
@@ -437,9 +505,10 @@ object Proto {
         child: Long,
         limits: RulesPart<RuleLimit>? = null,
         forbid: RulesPart<RuleInterval>? = null,
+        hold: Hold? = null,
     ): ByteArray {
         require(limits != null || forbid != null) { "нет ни одной части правил" }
-        val sb = StringBuilder(cmdHead(pc, phone, seq, ts, child)).append(",\"op\":\"$OP_RULES_SET\"")
+        val sb = StringBuilder(cmdHead(pc, phone, seq, ts, child, hold)).append(",\"op\":\"$OP_RULES_SET\"")
         if (limits != null) {
             require(verOk(limits.ver)) { "версия лимитов пустая или длиннее 64" }
             require(limits.items.map { it.weekday }.sorted() == (1..7).toList()) { "лимиты не на 7 дней" }
@@ -470,10 +539,10 @@ object Proto {
             items.groupingBy { it.weekday }.eachCount().values.all { it <= MAX_FORBID_PER_DAY }
 
     /** Решение о программе (раздел 5д): key — id строки pending, cat — games, study, other, blocked. */
-    fun decideData(pc: String, phone: String, seq: Long, ts: Long, key: String, cat: String): ByteArray {
+    fun decideData(pc: String, phone: String, seq: Long, ts: Long, key: String, cat: String, hold: Hold? = null): ByteArray {
         require(key.isNotEmpty()) { "пустой key" }
         require(cat in CATS) { "cat не из games, study, other, blocked" }
-        return (cmdHead(pc, phone, seq, ts, 0) + ",\"op\":\"$OP_DECIDE\",\"key\":${goQuote(key)},\"cat\":${goQuote(cat)}}")
+        return (cmdHead(pc, phone, seq, ts, 0, hold) + ",\"op\":\"$OP_DECIDE\",\"key\":${goQuote(key)},\"cat\":${goQuote(cat)}}")
             .toByteArray(Charsets.UTF_8)
     }
 
@@ -537,7 +606,25 @@ object Proto {
             newPc = o.has("pendingCount"),
             power = Power.of(o.optString("power", "")),
             powerMs = o.optLong("powerMs", 0),
+            held = o.optInt("held", 0) == 1,
+            acts = parseActs(o.optJSONArray("acts")),
         )
+    }
+
+    /** Строки acts: не объект, без id или ребёнка, незнакомое состояние — строка пропускается. */
+    private fun parseActs(arr: JSONArray?): List<ActStatus> {
+        if (arr == null) return emptyList()
+        val out = ArrayList<ActStatus>()
+        for (i in 0 until arr.length()) {
+            val a = arr.optJSONObject(i) ?: continue
+            val id = a.optString("id", "")
+            val state = ActState.of(a.optString("state", "")) ?: continue
+            if (id.isEmpty() || a.isNull("id") || !a.has("child")) continue
+            val child = a.optLong("child", Long.MIN_VALUE)
+            if (child == Long.MIN_VALUE) continue
+            out.add(ActStatus(id, child, a.optString("op", ""), state, a.optString("message", ""), a.optString("error", ""), a.optLong("atMs", 0)))
+        }
+        return out
     }
 
     private fun optLongOrNull(o: JSONObject, key: String): Long? = if (o.has(key)) o.optLong(key, 0) else null

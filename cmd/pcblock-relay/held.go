@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,18 +11,22 @@ import (
 	"time"
 )
 
-// heldMsg — ждущее сообщение (протокол 1.6, раздел 3): живёт до HoldUntilMs, выдаётся опросом, пока
-// компьютер не ответит; выданное и неотвеченное — снова не раньше чем через heldRegive.
+// heldMsg — ждущее сообщение или действие (протокол 1.7, раздел 3): живёт до HoldUntilMs, выдаётся
+// опросом, пока компьютер не ответит; выданное и неотвеченное — снова не раньше чем через heldRegive.
 type heldMsg struct {
 	Msg         Msg    `json:"msg"`
 	PCID        string `json:"pcId"`
 	HoldUntilMs int64  `json:"holdUntilMs"`
 	AcceptedMs  int64  `json:"acceptedMs"`
-	givenMs     int64  // в памяти: когда выдано опросом (0 — не выдавалось)
+	// Handed — хоть раз выдано опросом. В файле: после перезапуска сервера отмена выданного всё так же
+	// отвечает handed (компьютер мог его уже выполнить), а не удаляет его.
+	Handed  bool  `json:"handed,omitempty"`
+	givenMs int64 // в памяти: когда выдано опросом (0 — не выдавалось с запуска сервера)
 }
 
 const (
-	heldMaxPerPC = 20
+	// heldMaxPerPC — ждущих сообщений и действий вместе на компьютер (больше — 503 busy).
+	heldMaxPerPC = 50
 	heldMaxAhead = 26 * time.Hour
 	heldRegive   = 60 * time.Second
 	heldFile     = "held.json"
@@ -128,18 +133,20 @@ func (s *Server) dropHeld(pcID string, now time.Time) bool {
 	return changed
 }
 
-// heldList — все ждущие сервера по времени приёма (для файла).
+// heldList — все ждущие сервера по времени приёма (для файла). Совпавший момент приёма не
+// переставляет ждущие одного компьютера: внутри компьютера — порядок его списка (порядок отправки,
+// R-10), компьютеры — по pcId (файл не меняется от порядка обхода карты).
 func (s *Server) heldList() []heldMsg {
-	out := []heldMsg{}
-	for _, b := range s.boxes {
-		out = append(out, b.held...)
+	ids := make([]string, 0, len(s.boxes))
+	for id := range s.boxes {
+		ids = append(ids, id)
 	}
-	sort.SliceStable(out, func(i, j int) bool {
-		if out[i].AcceptedMs != out[j].AcceptedMs {
-			return out[i].AcceptedMs < out[j].AcceptedMs
-		}
-		return out[i].Msg.ID < out[j].Msg.ID
-	})
+	sort.Strings(ids)
+	out := []heldMsg{}
+	for _, id := range ids {
+		out = append(out, s.boxes[id].held...)
+	}
+	sort.SliceStable(out, func(i, j int) bool { return out[i].AcceptedMs < out[j].AcceptedMs })
 	return out
 }
 
@@ -151,8 +158,9 @@ func (s *Server) persistHeld() {
 }
 
 // takeHeld выдаёт ждущие компьютера для опроса: живые, не выданные за последние heldRegive,
-// по времени приёма, в пределах budget (первое — всегда). Отмечает выдачу. used — байтов занято.
-func (b *pcBox) takeHeld(now time.Time, budget int) (out []Msg, used int) {
+// по времени приёма, в пределах budget (первое — всегда). Отмечает выдачу. used — байтов занято;
+// handed — хоть одно выдано впервые (отметку Handed надо записать в held.json).
+func (b *pcBox) takeHeld(now time.Time, budget int) (out []Msg, used int, handed bool) {
 	out = []Msg{}
 	nowMs := now.UnixMilli()
 	for i := range b.held {
@@ -167,8 +175,57 @@ func (b *pcBox) takeHeld(now time.Time, budget int) (out []Msg, used int) {
 		used += sz
 		out = append(out, h.Msg)
 		h.givenMs = nowMs
+		if !h.Handed {
+			h.Handed, handed = true, true
+		}
 	}
-	return out, used
+	return out, used, handed
+}
+
+// cancelHeld — отмена ждущего id телефоном from (протокол 1.7, раздел 3): невыданное убирается
+// (canceled), выданное остаётся (handed — компьютер мог его выполнить), чужое и неизвестное — ни то,
+// ни другое.
+func (b *pcBox) cancelHeld(id, from string) (canceled, handed bool) {
+	for _, h := range b.held {
+		if h.Msg.ID != id || h.Msg.From != from {
+			continue
+		}
+		if h.Handed {
+			return false, true
+		}
+		return b.removeHeld(id, from), false
+	}
+	return false, false
+}
+
+// heldRetry — ждущее телефона from того же вида kind с теми же байтами data, что в body, ещё
+// живое (протокол 1.7, раздел 3): телефон повторяет неотвеченное после обрыва связи теми же
+// байтами data, подпись при этом другая (ECDSA случайна). Сравниваются только сырые байты data,
+// подписанные поля не разбираются (PL-85). Нет data (телефон до 0.8.7, тело не объект) — не повтор.
+func (b *pcBox) heldRetry(from, kind string, body json.RawMessage, now time.Time) (id string, ok bool) {
+	data := signedData(body)
+	if data == nil {
+		return "", false
+	}
+	nowMs := now.UnixMilli()
+	for _, h := range b.held {
+		if h.Msg.From == from && h.Msg.Kind == kind && h.HoldUntilMs > nowMs &&
+			bytes.Equal(signedData(h.Msg.Body), data) {
+			return h.Msg.ID, true
+		}
+	}
+	return "", false
+}
+
+// signedData — сырые байты поля data подписанного блока; nil — поля нет, null или тело не объект.
+func signedData(body json.RawMessage) []byte {
+	var sb struct {
+		Data json.RawMessage `json:"data"`
+	}
+	if json.Unmarshal(body, &sb) != nil || len(sb.Data) == 0 || bytes.Equal(sb.Data, []byte("null")) {
+		return nil
+	}
+	return sb.Data
 }
 
 // removeHeld убирает ждущее id, отправленное телефоном from; true — было.

@@ -260,3 +260,80 @@ func TestFitReplyPendingInReport(t *testing.T) {
 		t.Fatalf("отказ изменён: %s", raw)
 	}
 }
+
+// bigActs — n итогов ждущих действий (раздел 5ж) с длинными сообщениями, новые первыми.
+func bigActs(n int) []ActReport {
+	out := []ActReport{}
+	for i := 0; i < n; i++ {
+		out = append(out, ActReport{ID: fmt.Sprintf("AAECAwQFBgcICQoLDA0O%02d", i), Child: 3, Op: OpRulesSet, State: ActFailed,
+			Message: strings.Repeat("Правила изменились на компьютере ", 3), Error: ErrCodeChanged, AtMs: 1763490000000 - int64(i)})
+	}
+	return out
+}
+
+// Ловит (раздел 6, PL-84): acts урезается позже pending (телефон теряет ждущие программы раньше
+// итогов); acts не урезается вовсе и отчёт больше 14 КБ; отрезаются новые итоги вместо старых;
+// больше 20 строк acts; ступени acts не 10 → 5.
+func TestReportActsTrimmedBeforePending(t *testing.T) {
+	rep := Report{V: 1, T: TypeReport, PC: "pc-x", Phone: "ph1", TS: 1763490000000, Held: 1,
+		Children: []ChildReport{{ID: 3, Name: "Миша"}}, Acts: bigActs(25)}
+	rep.Pending, rep.PendingCount = bigPending(10, 6), 10
+	cands := reportCandidates(rep)
+	if n := len(cands[0].Acts); n != MaxActs {
+		t.Fatalf("acts в отчёте %d, нужно не больше %d", n, MaxActs)
+	}
+	var steps []string
+	for _, c := range cands {
+		steps = append(steps, fmt.Sprintf("a%d/p%d", len(c.Acts), len(c.Pending)))
+	}
+	if got := strings.Join(steps, " "); got != "a20/p10 a10/p10 a5/p10 a5/p3 a5/p0" {
+		t.Fatalf("ступени: %s", got)
+	}
+	raw, err := fitReport(rep, MaxReportBody)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := signedBodyLen(t, raw); n > MaxReportBody {
+		t.Fatalf("тело %d байт", n)
+	}
+	var got Report
+	if err := json.Unmarshal(raw, &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Acts) >= MaxActs || len(got.Acts) == 0 || got.Acts[0].ID != rep.Acts[0].ID || got.Held != 1 {
+		t.Fatalf("acts после урезания: %d, первый %q, held %d", len(got.Acts), got.Acts[0].ID, got.Held)
+	}
+	if len(got.Pending) < 10 && len(got.Acts) != 5 {
+		t.Fatalf("pending урезан (%d) раньше acts (%d)", len(got.Pending), len(got.Acts))
+	}
+	// Мало итогов — лишних ступеней нет.
+	small := rep
+	small.Acts = bigActs(4)
+	if n := len(reportCandidates(small)); n != 3 {
+		t.Fatalf("ступеней при 4 итогах %d, нужно 3 (как без acts)", n)
+	}
+}
+
+// Ловит: пустой acts уходит телефону null; held пишется у компьютера, который его не ставил; поля
+// итога не по протоколу (раздел 6).
+func TestReportActsJSON(t *testing.T) {
+	raw, _ := fitReport(Report{V: 1, T: TypeReport, Children: []ChildReport{}}, MaxReportBody)
+	if !strings.Contains(string(raw), `"acts":[]`) || strings.Contains(string(raw), `"held"`) {
+		t.Fatalf("пустой отчёт: %s", raw)
+	}
+	rep := Report{V: 1, T: TypeReport, Children: []ChildReport{}, Held: 1, Acts: []ActReport{
+		{ID: "a1", Child: 3, Op: OpExtra, State: ActDone, Message: "Добавлено 15 минут", AtMs: 5},
+		{ID: "a2", Child: 0, Op: OpPromoCreate, State: ActFailed, Error: ErrCodePromoExists, AtMs: 6},
+		{ID: "a3", Child: 3, Op: OpBankAdd, State: ActUnknown, AtMs: 7},
+	}}
+	raw, _ = fitReport(rep, MaxReportBody)
+	for _, part := range []string{
+		`"held":1,"acts":[{"id":"a1","child":3,"op":"extra","state":"done","message":"Добавлено 15 минут","atMs":5},`,
+		`{"id":"a2","child":0,"op":"promoCreate","state":"failed","message":"","error":"promo_exists","atMs":6},`,
+		`{"id":"a3","child":3,"op":"bankAdd","state":"unknown","message":"","atMs":7}]`,
+	} {
+		if !strings.Contains(string(raw), part) {
+			t.Fatalf("нет %s в\n%s", part, raw)
+		}
+	}
+}

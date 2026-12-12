@@ -46,6 +46,10 @@ type Entry struct {
 	// родителя) корню приложения не передаётся: иначе «Запрещено» у chrome.exe досталось бы всем
 	// программам папки издателя (Google Диск, WebView2 рядом с Edge).
 	Parent bool
+	// GroupID, GroupName — группа программ (FR-50): участник называется названием группы; его
+	// решение по имени файла переходит на новые версии вместе с группой (R-6). 0 — не в группе.
+	GroupID   int64
+	GroupName string
 }
 
 // Result — итог классификации.
@@ -55,6 +59,10 @@ type Result struct {
 	Known       bool   // путь есть в списке программ (точное совпадение, отпечаток не разошёлся)
 	Name        string // название для людей (DisplayName: своё, из списка или из пути; не длиннее MaxNameLen)
 	WasCategory string // VerdictUnknown после подмены файла: прежняя категория («раньше: Игра», RM3-12)
+	// GroupID — группа программ (FR-50): у участника и у новой версии файла участника (R-6: то же
+	// имя файла в той же папке приложения, в профиле — ещё и тот же издатель), когда решение взято
+	// у участника группы; у новой версии Known = false — служба вставит её в группу. 0 — нет.
+	GroupID int64
 }
 
 // Classifier — классификация пути exe по списку программ, корням приложений и каталогу (RM3-1).
@@ -70,6 +78,16 @@ type Classifier struct {
 	// profile — решения в профилях (RM3-13): «корень без имени профиля|имя файла» → издатели и
 	// категории. Корень без имени профиля: решение действует для всех детей (R12).
 	profile map[string][]profileRule
+	// rootName — решения участников групп в корнях приложений Program Files (R-6): «корень|имя
+	// файла» → категория и номер группы. Скрытые участники здесь не бывают (RF9-2).
+	rootName map[string]groupRule
+}
+
+// groupRule — решение участника группы для новых версий его файла в корне приложения (R-6).
+type groupRule struct {
+	category string
+	group    int64
+	name     string
 }
 
 // profileRule — решение родителя в профиле: exe с тем же именем файла и тем же издателем внутри
@@ -78,6 +96,8 @@ type Classifier struct {
 type profileRule struct {
 	publisher string // нормализованный издатель (publisherKey)
 	category  string
+	group     int64  // группа участника (FR-50, R-6); 0 — не в группе
+	groupName string // название группы
 }
 
 // publisherKey — издатель для сравнения: без пробелов по краям, без учёта регистра.
@@ -87,15 +107,24 @@ func publisherKey(p string) string { return strings.ToLower(strings.TrimSpace(p)
 // запрет, затем игры, прочее, учёба (учёба даёт больше всего прав).
 var profileRank = map[string]int{CatStudy: 1, CatOther: 2, CatGames: 3, CatBlocked: 4}
 
-// bestProfileRule — категория решения в профиле для exe издателя publisher (пустой — нет).
-func bestProfileRule(rules []profileRule, publisher string) string {
-	best, pub := "", publisherKey(publisher)
+// bestProfileRule — решение в профиле для exe издателя publisher (пустая категория — нет): самая
+// сильная категория; при равной — правило участника группы (R-6), из групп — с меньшим номером.
+func bestProfileRule(rules []profileRule, publisher string) profileRule {
+	var best profileRule
+	pub := publisherKey(publisher)
 	if pub == "" {
-		return ""
+		return best
 	}
 	for _, r := range rules {
-		if r.publisher == pub && profileRank[r.category] > profileRank[best] {
-			best = r.category
+		if r.publisher != pub {
+			continue
+		}
+		rk, bk := profileRank[r.category], profileRank[best.category]
+		switch {
+		case rk > bk:
+			best = r
+		case rk == bk && rk > 0 && r.group != 0 && (best.group == 0 || r.group < best.group):
+			best = r
 		}
 	}
 	return best
@@ -118,7 +147,8 @@ func (c *Classifier) profileKey(p string) (string, bool) {
 
 // NewClassifier создаёт классификатор с пустым списком программ.
 func NewClassifier(roots Roots, cat Catalog) *Classifier {
-	return &Classifier{roots: roots, cat: cat, exact: map[string]Entry{}, rootCat: map[string]string{}, profile: map[string][]profileRule{}}
+	return &Classifier{roots: roots, cat: cat, exact: map[string]Entry{}, rootCat: map[string]string{}, profile: map[string][]profileRule{},
+		rootName: map[string]groupRule{}}
 }
 
 // Roots возвращает корни классификатора.
@@ -147,6 +177,7 @@ func (c *Classifier) Reload(entries []Entry) {
 	exact := make(map[string]Entry, len(entries))
 	rank := map[string]int{}
 	profile := map[string][]profileRule{}
+	rootName := map[string]groupRule{}
 	for _, e := range entries {
 		p := c.roots.StableKey(e.Path) // все версии пакета магазина — одна программа (RM4-11)
 		if p == "" {
@@ -160,7 +191,7 @@ func (c *Classifier) Reload(entries []Entry) {
 		if key, ok := c.profileKey(p); ok {
 			// В профиле решение наследуется только по имени файла и издателю (RM3-13).
 			if pub := publisherKey(e.Publisher); pub != "" && profileRank[e.Category] > 0 {
-				profile[key] = append(profile[key], profileRule{publisher: pub, category: e.Category})
+				profile[key] = append(profile[key], profileRule{publisher: pub, category: e.Category, group: e.GroupID, groupName: e.GroupName})
 			}
 			continue
 		}
@@ -170,6 +201,14 @@ func (c *Classifier) Reload(entries []Entry) {
 		root := c.roots.AppRoot(p)
 		if r := inheritRank[e.Category]; root != "" && r > rank[root] {
 			rank[root] = r
+		}
+		if root != "" && e.GroupID != 0 && profileRank[e.Category] > 0 {
+			// Новая версия файла участника в том же корне — в группу (R-6); у одного имени в разных
+			// группах — группа с меньшим номером.
+			key := root + "|" + p[strings.LastIndex(p, `\`)+1:]
+			if old, ok := rootName[key]; !ok || e.GroupID < old.group {
+				rootName[key] = groupRule{category: e.Category, group: e.GroupID, name: e.GroupName}
+			}
 		}
 	}
 	rootCat := make(map[string]string, len(rank))
@@ -184,7 +223,7 @@ func (c *Classifier) Reload(entries []Entry) {
 		}
 	}
 	c.mu.Lock()
-	c.exact, c.rootCat, c.profile = exact, rootCat, profile
+	c.exact, c.rootCat, c.profile, c.rootName = exact, rootCat, profile, rootName
 	c.mu.Unlock()
 }
 
@@ -258,25 +297,29 @@ func (c *Classifier) Classify(path, fingerprint, publisher string) Result {
 		return Result{Verdict: VerdictSystem, Name: name}
 	}
 	pkey, inProfile := c.profileKey(p)
+	root := c.roots.AppRoot(p)
 	c.mu.RLock()
 	e, known := c.exact[p]
-	rootCat, inRoot := c.rootCat[c.roots.AppRoot(p)]
+	rootCat, inRoot := c.rootCat[root]
+	member, inGroupRoot := c.rootName[root+"|"+p[strings.LastIndex(p, `\`)+1:]]
 	rules := c.profile[pkey]
 	c.mu.RUnlock()
 	if known {
-		name = DisplayName(e.CustomName, e.Name, path)
+		name = GroupDisplayName(e.GroupName, e.CustomName, e.Name, path)
 		if e.Fingerprint != "" && fingerprint != e.Fingerprint {
 			// В корне профиля файл мог обновиться на месте: решение действует, если совпали имя
 			// файла и непустой издатель (сам этот путь — тоже кандидат). Вне профиля — подмена.
-			if best := bestProfileRule(rules, publisher); inProfile && best != "" {
-				return verdictOf(best, false, name)
+			if best := bestProfileRule(rules, publisher); inProfile && best.category != "" {
+				return verdictOf(best.category, false, name)
 			}
 			return Result{Verdict: VerdictUnknown, Name: name, WasCategory: e.Category}
 		}
 		if e.hidden() {
-			return Result{Verdict: VerdictHidden, Category: CatOther, Known: true, Name: name}
+			return Result{Verdict: VerdictHidden, Category: CatOther, Known: true, Name: name, GroupID: e.GroupID}
 		}
-		return verdictOf(e.Category, true, name)
+		r := verdictOf(e.Category, true, name)
+		r.GroupID = e.GroupID
+		return r
 	}
 	if rel := c.roots.braveProfileRel(p); rel != "" && isBravePublisher(publisher) {
 		if rel == braveProfileMain {
@@ -290,10 +333,24 @@ func (c *Classifier) Classify(path, fingerprint, publisher string) Result {
 		return Result{Verdict: VerdictForbidden, Category: CatBlocked, Name: name}
 	}
 	if inProfile {
-		if best := bestProfileRule(rules, publisher); best != "" {
-			return verdictOf(best, false, name)
+		best := bestProfileRule(rules, publisher)
+		if best.category == "" {
+			return Result{Verdict: VerdictUnknown, Name: name}
 		}
-		return Result{Verdict: VerdictUnknown, Name: name}
+		if best.group != 0 {
+			// Новая версия файла участника группы (R-6): решение и название группы.
+			r := verdictOf(best.category, false, GroupDisplayName(best.groupName, "", "", path))
+			r.GroupID = best.group
+			return r
+		}
+		return verdictOf(best.category, false, name)
+	}
+	if inGroupRoot {
+		// То же имя файла, что у участника группы в этом корне Program Files (R-6): решение группы,
+		// а не наследуемая категория корня.
+		r := verdictOf(member.category, false, GroupDisplayName(member.name, "", "", path))
+		r.GroupID = member.group
+		return r
 	}
 	if inRoot {
 		return verdictOf(rootCat, false, name)

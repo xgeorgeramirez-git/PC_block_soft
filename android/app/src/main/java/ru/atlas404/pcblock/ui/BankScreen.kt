@@ -36,6 +36,7 @@ import androidx.compose.ui.unit.sp
 import ru.atlas404.pcblock.R
 import ru.atlas404.pcblock.proto.BankRules
 import ru.atlas404.pcblock.proto.Format
+import ru.atlas404.pcblock.proto.Proto
 
 /**
  * «Копилка Миши» (FR-44, D-113, макет phones_more.py): баланс, поле «Сколько минут положить» (1…600 за раз,
@@ -51,6 +52,8 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
     var tried by rememberSaveable { mutableStateOf(false) }
     var askClear by rememberSaveable { mutableStateOf(false) }
     val online = vm.pcOnline
+    // Без связи действие ждёт компьютер до конца дня, если умеют сервер и компьютер (FR-44, FR-49).
+    val canAct = vm.canAct
     val locked = vm.isBusy
     val busy = vm.busyChild == childId
 
@@ -120,7 +123,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
                         errorBorderColor = Tok.RemainRed,
                     ),
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number, imeAction = ImeAction.Done),
-                    keyboardActions = KeyboardActions(onDone = { if (online && !locked) put() }),
+                    keyboardActions = KeyboardActions(onDone = { if (canAct && !locked) put() }),
                     modifier = Modifier
                         .fillMaxWidth()
                         .heightIn(min = 52.dp)
@@ -135,7 +138,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
                 } else {
                     MutedText(stringResource(R.string.bank_hint))
                 }
-                MainButton(putLabel, onClick = { put() }, enabled = online && !locked)
+                MainButton(putLabel, onClick = { put() }, enabled = canAct && !locked)
                 if (!online) OfflineHint(vm.lastSeenMs)
                 val note = vm.note?.takeIf { it.childId == childId }
                 StatusLine(
@@ -144,12 +147,20 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
                     problem = note?.problem,
                     lastSeenMs = vm.lastSeenMs,
                 )
+                HeldActsList(
+                    views = rememberActViews(vm.acts) { it.child == childId && (it.op == Proto.OP_BANK_ADD || it.op == Proto.OP_BANK_CLEAR) },
+                    cancelBusy = vm.cancelBusy,
+                    problem = vm.actProblem,
+                    lastSeenMs = vm.lastSeenMs,
+                    onCancel = vm::cancelAct,
+                    onClose = vm::closeAct,
+                )
             }
 
             AppCard {
                 Text(stringResource(R.string.bank_clear), fontSize = 16.sp, fontWeight = FontWeight.SemiBold, color = Tok.Ink)
                 MutedText(stringResource(R.string.bank_clear_text, limitText(balance.toLong())), size = 14)
-                PlainButton(stringResource(R.string.bank_clear), onClick = { askClear = true }, enabled = online && !locked, danger = true)
+                PlainButton(stringResource(R.string.bank_clear), onClick = { askClear = true }, enabled = canAct && !locked, danger = true)
                 if (!online) OfflineHint(vm.lastSeenMs)
             }
         }

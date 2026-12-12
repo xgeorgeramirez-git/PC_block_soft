@@ -8,6 +8,7 @@
 import contract from "../../../internal/ipc/testdata/contract.json";
 import { formatDuration, formatHour, formatLimit, genitiveName, localOffsetMin, weekdayOfMs, weekdayShort } from "../lib/format";
 import { isViolation } from "../lib/journal";
+import { groupIdOf, groupNameError, mergeUseAdd } from "../lib/programs";
 import { g15Fields } from "./g15";
 import { normalizeLimits } from "../lib/limits";
 import { breakEqual, DEFAULT_BREAK, validateBreak } from "../lib/rest";
@@ -301,6 +302,7 @@ export const MOCK_JOURNAL_GROUPS: Record<Exclude<JournalGroup, "">, readonly str
   programs: [
     "program_decided", "program_undone", "program_hidden", "program_shown", "program_renamed", "program_pending",
     "program_auto_closed", "program_closed_games", "program_closed_study_only",
+    "program_group_created", "program_group_added", "program_group_ungrouped", "program_group_joined",
     "site_closed_video", "site_closed_study_only", "site_unread", "site_added", "site_moved", "site_removed",
     "site_adult_filter", "brave_restored",
     "startup_new", "startup_decided", "startup_closed",
@@ -362,8 +364,12 @@ export interface MockState {
   programs: ProgramDTO[];
   /** «Ждут решения» (R12), новые сверху. */
   pending: PendingProgramDTO[];
-  /** «Отменить» решений по программам: снимок списков до решения. */
-  programUndo: Map<string, { programs: ProgramDTO[]; pending: PendingProgramDTO[]; undoUntilMs: number }>;
+  /** Названия групп программ по номеру (FR-50); участники — строки programs с groupId. */
+  groups: Map<number, string>;
+  /** Номер следующей группы. */
+  nextGroupId: number;
+  /** «Отменить» решений по программам и группам: снимок списков до решения (слот один, как у службы). */
+  programUndo: Map<string, { programs: ProgramDTO[]; pending: PendingProgramDTO[]; groups: Map<number, string>; undoUntilMs: number }>;
   /** Домены трёх списков «Сайтов»: у домена одна запись (RM4-5). */
   sites: SiteDTO[];
   /** «Автозагрузка» по номеру ребёнка (FR-39), строки по номеру записи, как у службы. */
@@ -968,6 +974,10 @@ const PARENT_COMMANDS = new Set([
   "SetProgramsHidden",
   "RenameProgram",
   "UndoProgram",
+  "GroupCreate",
+  "GroupAdd",
+  "GroupUngroup",
+  "GroupUndo",
   "ListSites",
   "AddSite",
   "RemoveSite",
@@ -1058,7 +1068,7 @@ function makeState(opts: MockOptions): MockState {
     promoSeed: 20261111,
     bonusRate: 5,
     openLogsCount: 0,
-    programs: (opts.programs ?? exampleProgramsReply().programs).map((p) => ({ ...p })),
+    ...flattenPrograms(opts.programs ?? exampleProgramsReply().programs),
     pending: (opts.pending ?? exampleProgramsReply().pending).map((p) => ({ ...p, byChild: [...p.byChild] })),
     programUndo: new Map(),
     sites: (opts.sites ?? exampleSites()).map((x) => ({ ...x })),
@@ -1089,6 +1099,37 @@ const isSiteKind = (k: unknown): k is SiteKind => typeof k === "string" && (SITE
 function exampleProgramsReply(): ProgramsReply {
   return JSON.parse(JSON.stringify(examples.ListPrograms.reply.payload)) as ProgramsReply;
 }
+
+/**
+ * «Программы» на старте в виде ответа службы (строки групп с members) → плоский список с groupId у
+ * участников и названия групп: так мок хранит группы, как база (R-5: решение — в строках участников).
+ */
+function flattenPrograms(list: ProgramDTO[]): { programs: ProgramDTO[]; groups: Map<number, string>; nextGroupId: number } {
+  const programs: ProgramDTO[] = [];
+  const groups = new Map<number, string>();
+  for (const p of list) {
+    const id = groupIdOf(p.path);
+    if (id > 0) {
+      groups.set(id, p.name);
+      for (const m of p.members ?? []) {
+        const { members: _nested, ...member } = m;
+        programs.push({ ...member, groupId: id, category: p.category, hidden: p.hidden });
+      }
+      continue;
+    }
+    const { members: _none, ...plain } = p;
+    programs.push({ ...plain });
+  }
+  return { programs, groups, nextGroupId: Math.max(0, ...groups.keys()) + 1 };
+}
+
+/** «программу», «программы», «программ» (журнал: «Вы объединили 3 программы в «X»»). */
+function programsAcc(n: number): string {
+  return pluralRu(n, "программу", "программы", "программ");
+}
+
+const GROUP_GONE = "Такой группы уже нет. Обновите список";
+const PROGRAM_UNKNOWN = "Такой программы нет в списке";
 
 const PROGRAM_CATEGORY_WORD: Record<string, string> = { games: "игра", study: "учёба", other: "прочее", blocked: "запрещена" };
 const PROGRAM_CATEGORY_TITLE: Record<string, string> = { games: "Игры", study: "Учёба", other: "Прочее" };
@@ -1123,23 +1164,93 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
   };
   const childById = (id: number) => state.children.find((c) => c.childId === id);
   const card = (child: MockChild, now: number) => cardOf(child, now, state.pending.length);
-  const programsReply = (): ProgramsReply => ({
-    pending: state.pending.map((p) => ({ ...p, byChild: [...p.byChild] })),
-    // Как служба: скрытая приходит с флагом и без времени за неделю (D-57).
-    programs: [...state.programs]
-      .sort((a, b) => a.name.localeCompare(b.name))
-      .map((p) => (p.hidden ? { ...p, weekS: 0 } : { ...p })),
-    children: state.children.map((c) => ({ childId: c.childId, name: c.name })),
-  });
+  const byName = (a: ProgramDTO, b: ProgramDTO) => a.name.localeCompare(b.name);
+  const programsReply = (): ProgramsReply => {
+    // Как служба (groupRows): участники группы — одной строкой «group:N» с названием, категорией и
+    // скрытием группы, время — сумма; участники по названию в members. Скрытая — с флагом и без
+    // времени за неделю (D-57).
+    const rows: ProgramDTO[] = [];
+    const byGroup = new Map<number, ProgramDTO>();
+    for (const p of state.programs) {
+      const shown = p.hidden ? { ...p, weekS: 0 } : { ...p };
+      const id = p.groupId ?? 0;
+      const name = state.groups.get(id);
+      if (id === 0 || name === undefined || p.category === "system") {
+        delete shown.groupId;
+        rows.push(shown);
+        continue;
+      }
+      let g = byGroup.get(id);
+      if (!g) {
+        g = { path: `group:${id}`, name, fileName: "", publisher: p.publisher, category: p.category, source: "parent", weekS: 0, hidden: p.hidden === true, groupId: id, members: [] };
+        byGroup.set(id, g);
+        rows.push(g);
+      }
+      g.members!.push(shown);
+      g.weekS += shown.weekS;
+    }
+    for (const g of byGroup.values()) g.members!.sort(byName);
+    return {
+      pending: state.pending.map((p) => ({ ...p, byChild: [...p.byChild] })),
+      programs: rows.sort(byName),
+      children: state.children.map((c) => ({ childId: c.childId, name: c.name })),
+    };
+  };
   const rememberUndo = (now: number) => {
     const undoId = `p-${state.nextExtraId++}`;
     state.programUndo.clear(); // как служба: отменить можно только последнюю операцию
     state.programUndo.set(undoId, {
       programs: state.programs.map((p) => ({ ...p })),
       pending: state.pending.map((p) => ({ ...p, byChild: [...p.byChild] })),
+      groups: new Map(state.groups),
       undoUntilMs: now + UNDO_WINDOW_MS,
     });
     return { undoId, undoUntilMs: now + UNDO_WINDOW_MS };
+  };
+  /** Пути запроса: строка группы — все её участники (R-5), остальные — как есть, в нижнем регистре. */
+  const expandGroups = (raw: unknown): string[] =>
+    (Array.isArray(raw) ? raw : []).flatMap((x: unknown) => {
+      const path = String(x);
+      const id = groupIdOf(path);
+      return id > 0 ? state.programs.filter((p) => p.groupId === id).map((p) => p.path) : [path.toLowerCase()];
+    });
+  /** Название группы, если все программы — участники одной группы (сообщения называют группу). */
+  const oneGroup = (list: ProgramDTO[]): string => {
+    const id = list[0]?.groupId ?? 0;
+    return id > 0 && list.every((p) => p.groupId === id) ? (state.groups.get(id) ?? "") : "";
+  };
+  /**
+   * Проверка будущего участника, как memberCheck службы: строка группы, ждущая, неизвестная, скрытая,
+   * участник группы. into — группа «Добавить в группу» (0 — «Объединить»). skip — уже в этой группе.
+   */
+  const memberCheck = (raw: string, into: number): { fail?: string; skip?: boolean; program?: ProgramDTO } => {
+    const gid = groupIdOf(raw);
+    if (gid > 0) {
+      const name = state.groups.get(gid);
+      if (name === undefined) return { fail: GROUP_GONE };
+      if (into === 0) return { fail: mergeUseAdd(name) };
+      return gid === into ? { skip: true } : { fail: "Группу нельзя добавить в другую группу" };
+    }
+    const path = raw.toLowerCase();
+    if (state.pending.some((x) => x.path === path)) return { fail: "Сначала решите, что это за программа" };
+    const p = state.programs.find((x) => x.path === path);
+    if (!p || p.category === "system") return { fail: PROGRAM_UNKNOWN };
+    if (p.hidden) return { fail: "Сначала покажите скрытую программу" };
+    const own = p.groupId ?? 0;
+    if (own !== 0 && own === into) return { skip: true };
+    if (own !== 0 && into === 0) return { fail: mergeUseAdd(state.groups.get(own) ?? "") };
+    if (own !== 0) return { fail: `«${p.name}» уже в группе «${state.groups.get(own) ?? ""}». Сначала разъедините её` };
+    return { program: p };
+  };
+  /** Отмеченные для группы: программы без повторов или текст отказа. */
+  const groupMembers = (raw: unknown, into: number): { fail?: string; list: ProgramDTO[] } => {
+    const list: ProgramDTO[] = [];
+    for (const x of Array.isArray(raw) ? raw : []) {
+      const r = memberCheck(String(x), into);
+      if (r.fail) return { fail: r.fail, list: [] };
+      if (r.program && !list.includes(r.program)) list.push(r.program);
+    }
+    return { list };
   };
   const sitesReply = (): ListSitesReply => ({
     sites: [...state.sites]
@@ -1827,23 +1938,25 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
 
     SetProgramsCategory: (req, now) => {
       if (!parentCategory(req.category)) return fail("Выберите: игра, учёба, прочее или запретить", "category");
-      const paths = new Set<string>((req.paths ?? []).map((x: string) => x.toLowerCase()));
-      if (paths.size > 200) return fail("Можно изменить не больше 200 программ за раз");
+      if ((req.paths ?? []).length > 200) return fail("Можно изменить не больше 200 программ за раз");
+      const paths = new Set<string>(expandGroups(req.paths)); // строка группы — все участники (R-5)
       if (!state.programs.some((p) => paths.has(p.path))) return fail("Такой программы нет в списке");
       const changing = state.programs.filter((p) => paths.has(p.path) && (p.category !== req.category || p.source !== "parent"));
       // Как служба (B-41): ничего не изменилось — без «Отменить».
       if (changing.length === 0) return okReply({ message: CATEGORY_UNCHANGED, undoId: "", undoUntilMs: 0, programs: programsReply() });
       const undo = rememberUndo(now);
+      const group = oneGroup(changing);
       for (const p of changing) {
         p.category = req.category;
         p.source = "parent";
       }
-      return okReply({ message: `Изменено программ: ${changing.length}`, ...undo, programs: programsReply() });
+      const message = group ? `${group}: ${PROGRAM_CATEGORY_WORD[req.category]}` : `Изменено программ: ${changing.length}`;
+      return okReply({ message, ...undo, programs: programsReply() });
     },
 
     SetProgramsHidden: (req, now) => {
-      const paths = new Set<string>((req.paths ?? []).map((x: string) => x.toLowerCase()));
-      if (paths.size > 200) return fail("Можно изменить не больше 200 программ за раз");
+      if ((req.paths ?? []).length > 200) return fail("Можно изменить не больше 200 программ за раз");
+      const paths = new Set<string>(expandGroups(req.paths)); // строка группы — все участники (R-5)
       const hidden = req.hidden === true;
       // Как служба (RF9-5): запрещённую не скрывают; ничего не изменилось — без «Отменить».
       const listed = state.programs.filter((p) => paths.has(p.path) && p.category !== "system");
@@ -1854,7 +1967,8 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
       const changed = known.filter((p) => (p.hidden === true) !== hidden);
       const undo = changed.length > 0 ? rememberUndo(now) : { undoId: "", undoUntilMs: 0 };
       for (const p of changed) p.hidden = hidden;
-      const one = changed.length === 1 ? changed[0].name : "";
+      // Одна группа — одна программа (FR-50): «Minecraft скрыта».
+      const one = oneGroup(changed) || (changed.length === 1 ? changed[0].name : "");
       const word = (n: number) => (n % 10 === 1 && n % 100 !== 11 ? "программу" : n % 10 >= 2 && n % 10 <= 4 && (n % 100 < 12 || n % 100 > 14) ? "программы" : "программ");
       if (changed.length > 0) {
         const subject = one ? `«${one}»` : `${changed.length} ${word(changed.length)}`;
@@ -1862,7 +1976,7 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
       }
       let message: string;
       if (changed.length === 0) {
-        const single = known.length === 1 ? known[0].name : "";
+        const single = oneGroup(known) || (known.length === 1 ? known[0].name : "");
         message = single ? `${single} ${hidden ? "уже скрыта" : "уже в списке"}` : hidden ? "Эти программы уже скрыты" : "Эти программы уже в списке";
       } else if (one) {
         message = hidden ? `${one} скрыта` : `${one} снова в списке`;
@@ -1875,6 +1989,20 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
 
     // Как служба (D-59): своё название 1–60 символов, пустое — снова из файла.
     RenameProgram: (req, now) => {
+      const gid = groupIdOf(String(req.path ?? ""));
+      if (gid > 0) {
+        // Строка группы — название группы (FR-50): 1–60 символов, пустое — отказ у поля.
+        const bad = groupNameError(String(req.name ?? ""));
+        if (bad) return fail(bad, "name");
+        const from = state.groups.get(gid);
+        if (from === undefined) return fail(GROUP_GONE);
+        const to = String(req.name).trim();
+        if (to === from) return okReply({ message: "Название не изменилось", undoId: "", undoUntilMs: 0, programs: programsReply() });
+        const undo = rememberUndo(now);
+        state.groups.set(gid, to);
+        addEvent(now, undefined, "program_renamed", `Вы переименовали «${from}» в «${to}»`);
+        return okReply({ message: "Название изменено", ...undo, programs: programsReply() });
+      }
       const name = String(req.name ?? "").trim();
       if (/[\u0000-\u001f\u007f-\u009f]/.test(name) || Array.from(name).length > 60) return fail("Название до 60 символов", "name");
       const p = state.programs.find((x) => x.path === String(req.path ?? "").toLowerCase() && x.category !== "system");
@@ -1902,8 +2030,68 @@ export function createBackend(opts: MockOptions = {}): MockBackend {
       addEvent(now, undefined, "program_undone", "Решение по программам отменено");
       state.programs = rec.programs;
       state.pending = rec.pending;
+      state.groups = rec.groups;
       return okReply({ message: "Решение отменено", programs: programsReply() });
     },
+
+    // Группы программ (FR-50) как groups.go службы: тексты, отказы, «Отменить» в общем слоте.
+    GroupCreate: (req, now) => {
+      const bad = groupNameError(String(req.name ?? ""));
+      if (bad) return fail(bad, "name");
+      const name = String(req.name).trim();
+      if ((req.paths ?? []).length > 200) return fail("Можно изменить не больше 200 программ за раз");
+      const { fail: why, list } = groupMembers(req.paths, 0);
+      if (why) return fail(why);
+      if (list.length < 2) return fail("Отметьте две программы или больше");
+      const undo = rememberUndo(now);
+      const id = state.nextGroupId++;
+      state.groups.set(id, name);
+      const [first] = list;
+      for (const p of list) {
+        p.groupId = id;
+        p.category = first.category;
+        p.hidden = first.hidden;
+        p.source = "parent";
+      }
+      addEvent(now, undefined, "program_group_created", `Вы объединили ${list.length} ${programsAcc(list.length)} в «${name}»`);
+      return okReply({ message: `Программы объединены в «${name}»`, ...undo, programs: programsReply() });
+    },
+
+    GroupAdd: (req, now) => {
+      const id = Number(req.groupId ?? 0);
+      const name = state.groups.get(id);
+      if (name === undefined) return fail(GROUP_GONE);
+      const { fail: why, list } = groupMembers(req.paths, id);
+      if (why) return fail(why);
+      if (list.length === 0) return okReply({ message: `Эти программы уже в «${name}»`, undoId: "", undoUntilMs: 0, programs: programsReply() });
+      const undo = rememberUndo(now);
+      const model = state.programs.find((p) => p.groupId === id);
+      for (const p of list) {
+        p.groupId = id;
+        if (model) {
+          p.category = model.category;
+          p.hidden = model.hidden;
+        }
+        p.source = "parent";
+      }
+      const one = list.length === 1;
+      addEvent(now, undefined, "program_group_added", one ? `Вы добавили «${list[0].name}» в «${name}»` : `Вы добавили ${list.length} ${programsAcc(list.length)} в «${name}»`);
+      return okReply({ message: one ? `Программа добавлена в «${name}»` : `Программы добавлены в «${name}»`, ...undo, programs: programsReply() });
+    },
+
+    GroupUngroup: (req, now) => {
+      const id = Number(req.groupId ?? 0);
+      const name = state.groups.get(id);
+      if (name === undefined) return fail(GROUP_GONE);
+      const undo = rememberUndo(now);
+      for (const p of state.programs) if (p.groupId === id) delete p.groupId; // категория группы остаётся
+      state.groups.delete(id);
+      addEvent(now, undefined, "program_group_ungrouped", `Группа «${name}» разъединена`);
+      return okReply({ message: `Группа «${name}» разъединена`, ...undo, programs: programsReply() });
+    },
+
+    // Слот отмены один (PL-83): «Отменить» групп — то же, что UndoProgram.
+    GroupUndo: (req, now) => handlers.UndoProgram(req, now),
 
     // «Сайты» (FR-21) как handlers_m4.go: разбор домена, один домен - один список, предел 1000.
     ListSites: () => okReply(sitesReply()),

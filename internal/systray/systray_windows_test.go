@@ -30,10 +30,10 @@ func TestNotifyIconDataSize(t *testing.T) {
 	}
 }
 
-// Ловит: значок какого-то статуса или надписи не создаётся (ни из PNG, ни из пикселей).
-func TestMakeIconForEveryStatus(t *testing.T) {
-	for _, st := range []Status{StatusNormal, StatusLow, StatusOut, StatusPaused, StatusNotChild} {
-		for _, label := range []string{"", "0", "85", "2ч", "∞"} {
+// Ловит: значок какого-то тона или надписи не создаётся (ни из PNG, ни из пикселей).
+func TestMakeIconForEveryTone(t *testing.T) {
+	for _, st := range []IconTone{ToneGreen, ToneBlue, ToneRed, TonePause, ToneForbidden, ToneNotChild, ToneNoData} {
+		for _, label := range []string{"", "0", "85", "2ч", "99ч", "∞"} {
 			h, err := makeIcon(label, st)
 			if err != nil || h == 0 {
 				t.Fatalf("значок %q (%v): %v", label, st, err)
@@ -45,7 +45,7 @@ func TestMakeIconForEveryStatus(t *testing.T) {
 
 func TestIconFromPixelsFallbackWorks(t *testing.T) {
 	for _, side := range IconSides {
-		h, err := iconFromPixels(RenderIcon("85", StatusLow, side))
+		h, err := iconFromPixels(RenderIcon("85", ToneRed, side))
 		if err != nil || h == 0 {
 			t.Fatalf("сторона %d: %v", side, err)
 		}
@@ -85,10 +85,10 @@ func TestTrayIconLifecycleDoesNotPanic(t *testing.T) {
 	defer procDestroyWindow.Call(hwnd)
 
 	ti := newTrayIcon(hwnd, wmApp+1)
-	ti.apply(Display{Label: "85", Status: StatusNormal, Tooltip: "Осталось 1 ч 25 мин из 2 ч"})
-	ti.apply(Display{Label: "15", Status: StatusLow, Tooltip: "Осталось 15 мин из 2 ч"})
+	ti.apply(Display{Label: "85", Status: StatusNormal, Tone: ToneGreen, Tooltip: "Осталось 1 ч 25 мин из 2 ч"})
+	ti.apply(Display{Label: "15", Status: StatusLow, Tone: ToneRed, Tooltip: "Осталось 15 мин из 2 ч"})
 	ti.forget()
-	ti.apply(Display{Label: "0", Status: StatusOut, Tooltip: "Время на сегодня закончилось"})
+	ti.apply(Display{Label: "0", Status: StatusOut, Tone: ToneRed, Tooltip: "Время на сегодня закончилось"})
 	_, _ = ti.rect()
 	ti.remove()
 	ti.remove()

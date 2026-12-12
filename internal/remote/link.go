@@ -64,40 +64,55 @@ type Host interface {
 	LoadState() State
 	// SaveState пишет состояние целиком; gen не текущий (Link.Gen) — ErrStale, ничего не записано.
 	SaveState(gen int64, st State) error
-	// ApplyCommand под одной блокировкой: gen не текущий — отказ без записи; seq ≤ LastSeq —
-	// replay; иначе записать LastSeq = seq, затем доп. время (общий путь с окном родителя).
-	// code: "" | replay | no_child | range | stale; lastSeq — после вызова.
-	ApplyCommand(gen int64, seq int64, childID int64, delta int) (msg string, code string, lastSeq int64)
-	// ApplyNoForbidden — «снять запрет на сегодня» (раздел 5б) под той же блокировкой и в той же
-	// нумерации seq: gen → seq → запись LastSeq = seq → снятие тем же путём, что кнопка окна.
-	// Уже снят или сегодня запретных часов нет — code "" с сообщением, журнал не пишется.
-	// code: "" | replay | no_child | stale | not_paired.
-	ApplyNoForbidden(gen int64, seq int64, childID int64) (msg string, code string, lastSeq int64)
-	// ApplyEndBreak — «Закончить перерыв» (раздел 5б, D-123): как ApplyNoForbidden — gen → seq → запись
-	// LastSeq = seq → ребёнок → та же функция, что кнопка экрана перерыва. Перерыва нет — code "" с
-	// сообщением «Перерыва сейчас нет», журнал не пишется. code: "" | replay | no_child | stale | not_paired.
-	ApplyEndBreak(gen, seq, childID int64) (msg, code string, lastSeq int64)
+	//
+	// Ворота действий (протокол 1.7, раздел 5ж): каждый Apply* действия получает g (GateOf). Без exp
+	// (g.Held() false) — номер g.Seq: seq ≤ LastSeq — replay, иначе LastSeq = g.Seq записан до
+	// эффекта (правила 1.6). С exp — g.Seq не сверяется и не пишется; первым после поколения —
+	// повтор по g.ID: уже записан — прежний итог (msg, code; списки PromoOutcome.List и
+	// RulesOutcome.Rules — текущие), второй раз не выполняется, журнал не пишется; затем срок
+	// (часы позже g.Exp — expired) и остальные проверки; g.ID записывается до эффекта, итог — под той
+	// же блокировкой, что эффект; любой окончательный итог (и отказ) попадает в Acts. У ждущего
+	// code stale — «не записано, сервер выдаст снова» (поколение, журнал не прочитан или полон, сбой
+	// записи): Link на него не отвечает.
+	//
+	// ApplyCommand под одной блокировкой: gen не текущий — отказ без записи; ворота g; затем доп.
+	// время (общий путь с окном родителя). code: "" | replay | no_child | range | stale | expired |
+	// unknown; lastSeq — после вызова.
+	ApplyCommand(gen int64, g ActGate, childID int64, delta int) (msg string, code string, lastSeq int64)
+	// ApplyNoForbidden — «снять запрет на сегодня» (раздел 5б) под той же блокировкой и теми же
+	// воротами: gen → g → снятие тем же путём, что кнопка окна. Уже снят или сегодня запретных часов
+	// нет — code "" с сообщением, журнал не пишется. code: "" | replay | no_child | stale | not_paired.
+	ApplyNoForbidden(gen int64, g ActGate, childID int64) (msg string, code string, lastSeq int64)
+	// ApplyEndBreak — «Закончить перерыв» (раздел 5б, D-123): как ApplyNoForbidden — gen → g →
+	// ребёнок → та же функция, что кнопка экрана перерыва. Перерыва нет — code "" с сообщением
+	// «Перерыва сейчас нет», журнал не пишется. code: "" | replay | no_child | stale | not_paired.
+	ApplyEndBreak(gen int64, g ActGate, childID int64) (msg, code string, lastSeq int64)
 	// ApplyNote — сообщение ребёнку (раздел 5а) под той же блокировкой и в той же нумерации seq,
 	// что ApplyCommand: gen не текущий — отказ; seq ≤ LastSeq — replay; иначе записать LastSeq = seq,
 	// затем поставить сообщение в очередь показа. code: "" | replay | no_child | stale | not_paired.
 	ApplyNote(gen int64, n Note) (code string, lastSeq int64)
-	// ApplyBank — копилка (раздел 5в) под одной блокировкой: gen → seq → запись LastSeq → общая
-	// функция окна. op — OpBankAdd (delta 1…600) или OpBankClear.
-	// code: "" | replay | no_child | range | stale | not_paired.
-	ApplyBank(gen, seq, childID int64, op string, delta int) (msg, code string, lastSeq int64)
+	// ApplyBank — копилка (раздел 5в) под одной блокировкой: gen → g → общая функция окна. op —
+	// OpBankAdd (delta 1…600) или OpBankClear. code: "" | replay | no_child | range | stale | not_paired.
+	ApplyBank(gen int64, g ActGate, childID int64, op string, delta int) (msg, code string, lastSeq int64)
 	// ApplyPromo — промокоды (раздел 5г): то же, затем список (PromoOutcome.List при "" и при
 	// promo_exists, not_found). code: "" | replay | range | stale | not_paired | promo_exists |
-	// promo_gen | not_found.
-	ApplyPromo(gen int64, c Command) PromoOutcome
+	// promo_gen | not_found. Чтение (promoList) ждущим не бывает (CheckCommand: range).
+	ApplyPromo(gen int64, g ActGate, c Command) PromoOutcome
 	// ApplyDecide — решение о программе с ключом key (раздел 5д), cat — Cat*.
 	// code: "" | replay | range | stale | not_paired | not_found.
-	ApplyDecide(gen, seq int64, key, cat string) (msg, code string, lastSeq int64)
-	// ApplyRules — лимиты и запретные часы (раздел 5е): rulesSet — проверка правил окна до seq
-	// (invalid с Field/ForbidIdx и текстом окна, номер не тратится), затем gen → seq → запись LastSeq →
-	// ребёнок → сверка версий (changed со свежими Rules) → запись теми же функциями, что окно;
-	// rulesGet — gen → seq → ребёнок → Rules. code: "" | replay | no_child | stale | not_paired |
-	// invalid | changed | range.
-	ApplyRules(gen int64, c Command) RulesOutcome
+	ApplyDecide(gen int64, g ActGate, key, cat string) (msg, code string, lastSeq int64)
+	// ApplyRules — лимиты и запретные часы (раздел 5е): rulesSet без exp — проверка правил окна до
+	// seq (invalid с Field/ForbidIdx и текстом окна, номер не тратится), затем gen → g → ребёнок →
+	// сверка версий (changed со свежими Rules) → запись теми же функциями, что окно; с exp — ворота
+	// до проверки правил (invalid тоже пишется по id, П3); rulesGet — gen → g → ребёнок → Rules.
+	// code: "" | replay | no_child | stale | not_paired | invalid | changed | range.
+	ApplyRules(gen int64, g ActGate, c Command) RulesOutcome
+	// RecordAct — итог ждущего действия (g.Held()), отклонённого Link до службы после верной подписи
+	// (CheckCommand: range, stale по ts; раздел 5ж). Под блокировкой службы: gen не текущий —
+	// final false; g.ID уже записан — прежний итог (msg, outCode; "" — выполнено); иначе записать
+	// code по g.ID (в Acts) и вернуть его; журнал действий не прочитался или полон — final false
+	// (ничего не записано, Link не отвечает: сервер выдаст снова).
+	RecordAct(gen int64, g ActGate, code string) (msg, outCode string, final bool)
 	// Pending — ждущие решения для отчёта: по убыванию lastMs, не больше MaxPending, и сколько всего.
 	Pending() (rows []PendingReport, total int)
 	// Children — строки детей для отчёта; withToday — со «Статистикой за сегодня» (только отчёт
@@ -105,6 +120,9 @@ type Host interface {
 	Children(withToday bool) []ChildReport
 	// Notes — состояния последних сообщений для отчёта (не больше 10, не старше суток).
 	Notes() []NoteReport
+	// Acts — итоги ждущих действий для отчёта (протокол 1.7, раздел 6): done/failed/unknown не
+	// старше суток, новые первыми, не больше MaxActs.
+	Acts() []ActReport
 	Event(kind, detail string)
 	Logf(format string, args ...any)
 }
@@ -480,6 +498,7 @@ func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bo
 	r.final = power
 	r.credMu.Unlock()
 	rep.Power, rep.PowerMs = power, at.UnixMilli()
+	leaveAt(&rep)
 	raw, err := fitReport(rep, MaxReportBody)
 	if err != nil {
 		return false
@@ -501,6 +520,20 @@ func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bo
 		return false
 	}
 	return true
+}
+
+// leaveAt — последний отчёт (раздел 6, FB-48, R-7): ребёнок, который сидел, в момент выключения или
+// сна встал — nowAt false, sinceMs = powerMs; у остальных sinceMs прежний. Today — копия (данные
+// службы не меняются).
+func leaveAt(rep *Report) {
+	for i, c := range rep.Children {
+		if c.Today == nil || !c.Today.NowAt {
+			continue
+		}
+		t := *c.Today
+		t.NowAt, t.SinceMs = false, rep.PowerMs
+		rep.Children[i].Today = &t
+	}
 }
 
 // Resume — компьютер проснулся: пауза опроса сброшена, обычный отчёт уходит сразу (как Changed).
@@ -1192,25 +1225,29 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 	if perr == nil {
 		cmd, _, code = CheckCommand(st, s, m.From, now)
 	}
+	g := GateOf(cmd)
+	// Ждущее действие (раздел 5ж): подпись, pc и phone верны (bad_sig и not_paired не пишутся).
+	held := g.Held() && code != ErrCodeBadSig && code != ErrCodeNotPaired
+	final := true // false — итог не записан: без ответа, сервер выдаст действие снова
 	a := answer{kind: KindCmdR, typ: TypeCmdR, seq: cmd.Seq, code: code, lastSeq: st.LastSeq}
 	if code == "" {
 		switch cmd.Op {
 		case OpNoForbidden:
-			a.msg, a.code, a.lastSeq = w.h.ApplyNoForbidden(w.r.gen, cmd.Seq, cmd.Child)
+			a.msg, a.code, a.lastSeq = w.h.ApplyNoForbidden(w.r.gen, g, cmd.Child)
 		case OpEndBreak:
-			a.msg, a.code, a.lastSeq = w.h.ApplyEndBreak(w.r.gen, cmd.Seq, cmd.Child)
+			a.msg, a.code, a.lastSeq = w.h.ApplyEndBreak(w.r.gen, g, cmd.Child)
 		case OpBankAdd, OpBankClear:
-			a.msg, a.code, a.lastSeq = w.h.ApplyBank(w.r.gen, cmd.Seq, cmd.Child, cmd.Op, cmd.Delta)
+			a.msg, a.code, a.lastSeq = w.h.ApplyBank(w.r.gen, g, cmd.Child, cmd.Op, cmd.Delta)
 		case OpPromoList, OpPromoCreate, OpPromoGen, OpPromoDelete:
-			out := w.h.ApplyPromo(w.r.gen, cmd)
+			out := w.h.ApplyPromo(w.r.gen, g, cmd)
 			a.msg, a.code, a.lastSeq, a.codes, a.promo = out.Msg, out.Code, out.LastSeq, out.Codes, true
 			if out.List != nil && (out.Code == "" || out.Code == ErrCodePromoExists || out.Code == ErrCodeNotFound) {
 				a.promos = out.List
 			}
 		case OpDecide:
-			a.msg, a.code, a.lastSeq = w.h.ApplyDecide(w.r.gen, cmd.Seq, cmd.Key, cmd.Cat)
+			a.msg, a.code, a.lastSeq = w.h.ApplyDecide(w.r.gen, g, cmd.Key, cmd.Cat)
 		case OpRulesGet, OpRulesSet:
-			out := w.h.ApplyRules(w.r.gen, cmd)
+			out := w.h.ApplyRules(w.r.gen, g, cmd)
 			a.msg, a.code, a.lastSeq, a.noReport = out.Msg, out.Code, out.LastSeq, !out.WithReport
 			if out.Code == "" || out.Code == ErrCodeChanged {
 				a.rules = normalizeRules(out.Rules)
@@ -1219,10 +1256,29 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 				a.field, a.forbidIdx = out.Field, out.ForbidIdx
 			}
 		default:
-			a.msg, a.code, a.lastSeq = w.h.ApplyCommand(w.r.gen, cmd.Seq, cmd.Child, cmd.Delta)
+			a.msg, a.code, a.lastSeq = w.h.ApplyCommand(w.r.gen, g, cmd.Child, cmd.Delta)
 		}
+		if a.code == ErrCodeStaleFinal {
+			a.code = ErrCodeStale // прежний окончательный stale повтора: ответ, иначе сервер выдаёт до exp
+		} else {
+			final = !held || a.code != ErrCodeStale
+		}
+	} else if held {
+		// Отказ проверки после верной подписи (range, stale по ts) пишется по id: телефон узнает итог
+		// из acts; повтор id — прежний итог.
+		a.msg, a.code, final = w.h.RecordAct(w.r.gen, g, code)
+	}
+	if !final {
+		// Как ждущее сообщение (П1-1): временный отказ без ответа — сервер выдаст действие снова; ответ
+		// удалил бы его с сервера.
+		w.l.logRate("cmd-wait", "связь с телефоном: действие не выполнено, ждёт повтора (%s)", a.code)
+		return
 	}
 	w.reply(m, st, s, now, a)
+	if held {
+		// Итог ждущего действия (и отказ) — смена acts: отчёт сразу, один после пачки опроса (П10).
+		w.reportDue = true
+	}
 }
 
 // onNote — сообщение ребёнку (раздел 5а): проверка как у команды, затем Host.ApplyNote; ответ noter.
@@ -1371,7 +1427,7 @@ func (l *Link) buildReport(withToday bool) (Report, bool) {
 		pend = []PendingReport{}
 	}
 	return Report{V: ProtoVersion, T: TypeReport, PC: st.PCID, Phone: st.Phone.ID, TS: l.cfg.Now().UnixMilli(), Children: ch, Notes: h.Notes(),
-		Pending: pend, PendingCount: total}, true
+		Pending: pend, PendingCount: total, Held: 1, Acts: h.Acts()}, true
 }
 
 // sendReport — обычный отчёт pc/report. После последнего отчёта (FinalReport) не шлётся, а

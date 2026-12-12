@@ -475,6 +475,15 @@ func DisplayName(custom, file, path string) string {
 	return NameFromPath(path)
 }
 
+// GroupDisplayName — как называется программа с учётом группы (FR-50): участник группы — названием
+// группы group, иначе DisplayName. Не длиннее MaxNameLen.
+func GroupDisplayName(group, custom, file, path string) string {
+	if n := ClipName(group); n != "" {
+		return n
+	}
+	return DisplayName(custom, file, path)
+}
+
 // CustomName проверяет своё название, которое ввёл родитель (D-59): пробелы по краям обрезаются,
 // пустое — сброс к названию из файла (ok = true, ""); длиннее MaxCustomNameLen символов или с
 // управляющими символами — ok = false.

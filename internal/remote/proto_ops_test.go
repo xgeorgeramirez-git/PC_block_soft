@@ -234,3 +234,150 @@ func TestPendingKeyAndClipPath(t *testing.T) {
 		t.Fatalf("длинный путь: %q", got)
 	}
 }
+
+// ---------- протокол 1.7: действия ждут компьютер (раздел 5ж) ----------
+
+const heldID = "ICEiIyQlJicoKSorLC0uLw" // 16 байт base64url
+
+// heldData — data действия с ts и сырыми полями после него (exp, id в порядке протокола и любые
+// другие поля как есть).
+func (f opsFixture) heldData(seq, ts int64, fields string) []byte {
+	return []byte(`{"v":1,"t":"cmd","pc":"pc1","phone":"ph1","seq":` + itoa(seq) + `,"ts":` + itoa(ts) + `,` + fields + `}`)
+}
+
+func (f opsFixture) checkHeld(seq, ts int64, fields string) (Command, string) {
+	c, _, code := CheckCommand(f.st, f.key(f.heldData(seq, ts, fields)), "ph1", f.now)
+	return c, code
+}
+
+// Ловит: у действия с exp сверяется seq (ждавшее «+15» стало бы replay после более поздних команд);
+// exp или id неверного вида валят разбор в bad_sig (PL-85) или проходят; срок не ограничен сверху
+// (26 ч); окно ts двустороннее (ждавшее часами — stale); чтение (promoList, rulesGet) принимается
+// ждущим; разобранные Exp и ID не доходят до службы.
+func TestCheckCommandHeld(t *testing.T) {
+	f := newOpsFixture(t)
+	now := f.now.UnixMilli()
+	exp := now + 3*3600000
+	expS := itoa(exp)
+	id := `"id":"` + heldID + `"`
+	ok := []struct {
+		name   string
+		seq    int64
+		ts     int64
+		fields string
+		exp    int64
+		op     string
+		delta  int
+	}{
+		{"+15, seq меньше последнего", 5, now, `"exp":` + expS + `,` + id + `,"child":3,"delta":15`, exp, "", 15},
+		{"seq равен последнему", 16, now, `"exp":` + expS + `,` + id + `,"child":3,"delta":15`, exp, "", 15},
+		{"ts 5 ч назад", 17, now - 5*3600000, `"exp":` + itoa(now+3600000) + `,` + id + `,"child":3,"delta":-15`, now + 3600000, "", -15},
+		{"exp ровно ts+26 ч", 17, now, `"exp":` + itoa(now+26*3600000) + `,` + id + `,"child":3,"delta":15`, now + 26*3600000, "", 15},
+		{"ts +4 мин", 17, now + 4*60000, `"exp":` + expS + `,` + id + `,"child":3,"delta":15`, exp, "", 15},
+		{"снять запрет", 3, now, `"exp":` + expS + `,` + id + `,"child":3,"op":"noForbidden"`, exp, OpNoForbidden, 0},
+		{"копилка", 3, now, `"exp":` + expS + `,` + id + `,"child":3,"delta":30,"op":"bankAdd"`, exp, OpBankAdd, 30},
+		{"промокод", 3, now, `"exp":` + expS + `,` + id + `,"child":0,"op":"promoCreate","code":"SUMMER","min":30`, exp, OpPromoCreate, 0},
+	}
+	for _, c := range ok {
+		got, code := f.checkHeld(c.seq, c.ts, c.fields)
+		if code != "" {
+			t.Errorf("%s: код %q, нужно принять", c.name, code)
+			continue
+		}
+		if got.Exp != c.exp || got.ID != heldID || got.Op != c.op || got.Delta != c.delta || got.Seq != c.seq {
+			t.Errorf("%s: разобрано %+v", c.name, got)
+		}
+	}
+	bad := []struct {
+		name   string
+		ts     int64
+		fields string
+		code   string
+		id     string // разобранный id (для записи итога по id)
+	}{
+		{"exp строкой", now, `"exp":"` + expS + `",` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"exp дробное", now, `"exp":` + expS + `.5,` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"exp null", now, `"exp":null,` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"exp равен ts", now, `"exp":` + itoa(now) + `,` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"exp раньше ts", now, `"exp":` + itoa(now-1) + `,` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"exp дальше ts+26 ч", now, `"exp":` + itoa(now+26*3600000+1) + `,` + id + `,"child":3,"delta":15`, ErrCodeRange, heldID},
+		{"id нет", now, `"exp":` + expS + `,"child":3,"delta":15`, ErrCodeRange, ""},
+		{"id пустой", now, `"exp":` + expS + `,"id":"","child":3,"delta":15`, ErrCodeRange, ""},
+		{"id 65 знаков", now, `"exp":` + expS + `,"id":"` + strings.Repeat("a", 65) + `","child":3,"delta":15`, ErrCodeRange, ""},
+		{"id с +", now, `"exp":` + expS + `,"id":"ab+c","child":3,"delta":15`, ErrCodeRange, ""},
+		{"id числом", now, `"exp":` + expS + `,"id":5,"child":3,"delta":15`, ErrCodeRange, ""},
+		{"rulesGet с exp", now, `"exp":` + expS + `,` + id + `,"child":3,"op":"rulesGet"`, ErrCodeRange, heldID},
+		{"promoList с exp", now, `"exp":` + expS + `,` + id + `,"child":0,"op":"promoList"`, ErrCodeRange, heldID},
+		{"неверный вид поля", now, `"exp":` + expS + `,` + id + `,"child":3,"op":"bankAdd"`, ErrCodeRange, heldID},
+		{"неизвестный op", now, `"exp":` + expS + `,` + id + `,"child":3,"op":"pause"`, ErrCodeRange, heldID},
+		{"ts +6 мин", now + 6*60000, `"exp":` + expS + `,` + id + `,"child":3,"delta":15`, ErrCodeStale, heldID},
+	}
+	for _, c := range bad {
+		got, code := f.checkHeld(5, c.ts, c.fields)
+		if code != c.code {
+			t.Errorf("%s: код %q, нужно %q", c.name, code, c.code)
+		}
+		// Итог после верной подписи записывается по id (5ж): id разобран и при отказе.
+		if got.ID != c.id || got.ExpRaw == nil {
+			t.Errorf("%s: id %q, ExpRaw %s", c.name, got.ID, got.ExpRaw)
+		}
+		// Неверный срок не уходит в ворота службы (запись хранилась бы по нему).
+		if strings.HasPrefix(c.name, "exp") && got.Exp != 0 {
+			t.Errorf("%s: Exp %d при неверном сроке", c.name, got.Exp)
+		}
+	}
+	if f.st.LastSeq != 16 {
+		t.Fatalf("LastSeq %d", f.st.LastSeq)
+	}
+	// Без exp — правила 1.6: seq сверяется, id без exp не разбирается (действие не ждущее).
+	if got, code := f.checkHeld(5, now, id+`,"child":3,"delta":15`); code != ErrCodeReplay || got.ID != "" || got.Exp != 0 {
+		t.Fatalf("без exp со старым seq: %q %+v", code, got)
+	}
+	if got, code := f.checkHeld(17, now, id+`,"child":3,"delta":15`); code != "" || got.ID != "" {
+		t.Fatalf("без exp: %q %+v", code, got)
+	}
+	// Без exp ts по-прежнему ±5 мин.
+	if _, code := f.checkHeld(17, now-6*60000, `"child":3,"delta":15`); code != ErrCodeStale {
+		t.Fatalf("без exp, ts −6 мин: %q", code)
+	}
+	// Подпись — первой: чужой pc у ждущего — not_paired (итог не пишется), испорченная — bad_sig.
+	if _, code := f.checkHeld(5, now, `"exp":`+expS+`,`+id+`,"child":3,"delta":15`+`,"x":1`); code != "" {
+		t.Fatalf("лишнее поле: %q", code)
+	}
+	raw := []byte(strings.Replace(string(f.heldData(5, now, `"exp":`+expS+`,`+id+`,"child":3,"delta":15`)), `"pc":"pc1"`, `"pc":"pc2"`, 1))
+	if c, _, code := CheckCommand(f.st, f.key(raw), "ph1", f.now); code != ErrCodeNotPaired || c.ID != "" {
+		t.Fatalf("чужой pc: %q %+v", code, c)
+	}
+}
+
+// Ловит: чтение попало в действия (ждало бы компьютер) или действие — в чтение; новый op раздела
+// 5ж забыт.
+func TestHeldOp(t *testing.T) {
+	for _, op := range []string{"", OpExtra, OpNoForbidden, OpEndBreak, OpBankAdd, OpBankClear, OpPromoCreate, OpPromoGen, OpPromoDelete, OpDecide, OpRulesSet} {
+		if !HeldOp(op) {
+			t.Errorf("%q — действие (5ж), а HeldOp false", op)
+		}
+	}
+	for _, op := range []string{OpPromoList, OpRulesGet, "pause"} {
+		if HeldOp(op) {
+			t.Errorf("%q — не действие, а HeldOp true", op)
+		}
+	}
+}
+
+// Ловит: в ворота службы уходит пустой op (в acts телефон ждёт "extra"), seq вместо id у ждущего
+// или id у действия без exp.
+func TestGateOf(t *testing.T) {
+	held := Command{Seq: 5, Child: 3, Op: "", Exp: 1763500000000, ID: heldID, ExpRaw: json.RawMessage(`1763500000000`)}
+	if g := GateOf(held); g != (ActGate{Seq: 5, Exp: 1763500000000, ID: heldID, Op: OpExtra, Child: 3}) || !g.Held() {
+		t.Fatalf("ждущее: %+v", g)
+	}
+	promo := Command{Seq: 7, Child: 0, Op: OpPromoCreate, Exp: 1763500000000, ID: heldID, ExpRaw: json.RawMessage(`1763500000000`)}
+	if g := GateOf(promo); g.Op != OpPromoCreate || g.Child != 0 || !g.Held() {
+		t.Fatalf("промокод: %+v", g)
+	}
+	plain := Command{Seq: 9, Child: 3, Op: OpNoForbidden}
+	if g := GateOf(plain); g != (ActGate{Seq: 9, Op: OpNoForbidden, Child: 3}) || g.Held() {
+		t.Fatalf("без exp: %+v", g)
+	}
+}

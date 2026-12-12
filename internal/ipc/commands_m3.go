@@ -106,6 +106,12 @@ type ProgramDTO struct {
 	Source    string `json:"source"`   // ProgramSource*
 	WeekS     int    `json:"weekS"`    // время всех детей за 7 дней, с; у скрытой 0
 	Hidden    bool   `json:"hidden"`   // скрыта родителем (D-57): только в фильтре «Скрытые»
+	// GroupID — группа программ (FR-50): у строки группы (Path = GroupPath(id), Name — название
+	// группы, WeekS — сумма участников) и у её участников в Members; 0 — не группа.
+	GroupID int64 `json:"groupId,omitempty"`
+	// Members — участники строки группы по названию: своё название или из файла (не группы), путь,
+	// время за неделю; у остальных строк нет.
+	Members []ProgramDTO `json:"members,omitempty"`
 }
 
 // ProgramsReply — ответ ListPrograms и состояние «Программ» после решения.

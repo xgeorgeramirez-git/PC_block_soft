@@ -204,6 +204,70 @@ func (a storeAdapter) RestorePending(p service.PendingProgram) error {
 	return a.s.RestorePending(pendingToStorage(p))
 }
 
+// groupErr переносит ошибки групп хранилища в ошибки службы (FR-50).
+func groupErr(err error) error {
+	switch {
+	case err == nil:
+		return nil
+	case errors.Is(err, storage.ErrNotFound):
+		return fmt.Errorf("%w (%w)", service.ErrGroupGone, err)
+	case errors.Is(err, storage.ErrGroupBadMember):
+		return fmt.Errorf("%w (%w)", service.ErrGroupBadMember, err)
+	}
+	return err
+}
+
+func (a storeAdapter) CreateGroup(name string, paths []string, at int64) (int64, []service.Program, error) {
+	id, prev, err := a.s.CreateGroup(name, paths, at)
+	if err != nil {
+		return 0, nil, groupErr(err)
+	}
+	return id, programsOf(prev), nil
+}
+
+func (a storeAdapter) AddToGroup(groupID int64, paths []string, at int64) ([]service.Program, error) {
+	prev, err := a.s.AddToGroup(groupID, paths, at)
+	if err != nil {
+		return nil, groupErr(err)
+	}
+	return programsOf(prev), nil
+}
+
+func (a storeAdapter) Ungroup(groupID int64) (service.ProgramGroup, []service.Program, error) {
+	g, prev, err := a.s.Ungroup(groupID)
+	if err != nil {
+		return service.ProgramGroup{}, nil, groupErr(err)
+	}
+	return service.ProgramGroup(g), programsOf(prev), nil
+}
+
+func (a storeAdapter) RenameGroup(groupID int64, name string) (service.ProgramGroup, error) {
+	g, err := a.s.RenameGroup(groupID, name)
+	return service.ProgramGroup(g), groupErr(err)
+}
+
+func (a storeAdapter) RestoreGroup(g service.ProgramGroup) error {
+	return a.s.RestoreGroup(storage.ProgramGroup(g))
+}
+
+func (a storeAdapter) DeleteGroup(groupID int64) error { return groupErr(a.s.DeleteGroup(groupID)) }
+
+func (a storeAdapter) ListGroups() ([]service.ProgramGroup, error) {
+	list, err := a.s.ListGroups()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]service.ProgramGroup, 0, len(list))
+	for _, g := range list {
+		out = append(out, service.ProgramGroup(g))
+	}
+	return out, nil
+}
+
+func (a storeAdapter) JoinGroup(p service.Program, groupID int64) (bool, string, error) {
+	return a.s.JoinGroup(storage.Program(p), groupID)
+}
+
 // MergePrograms — слияние повторов магазина (RM4-11) с переносом типов.
 func (a storeAdapter) MergePrograms(ms []service.ProgramMerge) error {
 	in := make([]storage.ProgramMerge, 0, len(ms))

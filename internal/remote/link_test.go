@@ -72,6 +72,13 @@ type fakeHost struct {
 	onApply    func()
 	beforeLock func() // ApplyCommand до блокировки
 	noteCode   string // ApplyNote отвечает этим кодом (временный отказ службы)
+	// Ждущие действия (протокол 1.7, 5ж): ворота каждого Apply*, итоги по id, вызовы RecordAct.
+	gates      []ActGate
+	acts       map[string]fakeAct
+	recorded   []string // RecordAct: "id:code"
+	heldStale  bool     // Apply* ждущего отвечает stale (временный отказ: журнал не прочитался)
+	actsBroken bool     // RecordAct не записал (final false)
+	actRows    []ActReport
 	forceStale atomic.Bool
 	panicOnce  atomic.Bool
 	applyEnter atomic.Int32
@@ -79,7 +86,49 @@ type fakeHost struct {
 }
 
 func newFakeHost() *fakeHost {
-	return &fakeHost{children: []ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: 600}}}
+	return &fakeHost{children: []ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: 600}}, acts: map[string]fakeAct{}}
+}
+
+// fakeAct — записанный итог ждущего действия.
+type fakeAct struct{ msg, code string }
+
+// run — ворота фейка (как служба T3, под h.mu): без exp — takeSeq и тело; с exp — seq не трогается,
+// повтор id — прежний итог без тела, итог тела записывается по id. last — номер для ответа.
+func (h *fakeHost) run(gen int64, g ActGate, body func(tag string) (string, string)) (string, string, int64) {
+	h.gates = append(h.gates, g)
+	if !g.Held() {
+		if code, last := h.takeSeq(gen, g.Seq); code != "" {
+			return "", code, last
+		}
+		msg, code := body(fmt.Sprint(g.Seq))
+		return msg, code, g.Seq
+	}
+	if gen != h.link.Gen() || h.heldStale {
+		return "", ErrCodeStale, h.st.LastSeq
+	}
+	if r, ok := h.acts[g.ID]; ok {
+		if r.code == ErrCodeStale {
+			return r.msg, ErrCodeStaleFinal, h.st.LastSeq // как служба: прежний stale по ts — окончательный
+		}
+		return r.msg, r.code, h.st.LastSeq
+	}
+	msg, code := body(g.ID)
+	h.acts[g.ID] = fakeAct{msg, code}
+	return msg, code, h.st.LastSeq
+}
+
+func (h *fakeHost) RecordAct(gen int64, g ActGate, code string) (string, string, bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.recorded = append(h.recorded, g.ID+":"+code)
+	if h.actsBroken {
+		return "", ErrCodeStale, false
+	}
+	if r, ok := h.acts[g.ID]; ok {
+		return r.msg, r.code, true
+	}
+	h.acts[g.ID] = fakeAct{"", code}
+	return "", code, true
 }
 
 func cloneState(st State) State {
@@ -109,7 +158,7 @@ func (h *fakeHost) SaveState(gen int64, st State) error {
 	return nil
 }
 
-func (h *fakeHost) ApplyCommand(gen, seq, childID int64, delta int) (string, string, int64) {
+func (h *fakeHost) ApplyCommand(gen int64, g ActGate, childID int64, delta int) (string, string, int64) {
 	h.applyEnter.Add(1)
 	if h.beforeLock != nil {
 		h.beforeLock()
@@ -119,40 +168,30 @@ func (h *fakeHost) ApplyCommand(gen, seq, childID int64, delta int) (string, str
 	if h.onApply != nil {
 		h.onApply()
 	}
-	if gen != h.link.Gen() {
-		return "", ErrCodeStale, h.st.LastSeq
-	}
-	if seq <= h.st.LastSeq {
-		return "", ErrCodeReplay, h.st.LastSeq
-	}
-	h.st.LastSeq = seq
-	if childID != 3 {
-		return "", ErrCodeNoChild, seq
-	}
-	if delta == 0 || delta > 240 || delta < -240 {
-		return "", ErrCodeRange, seq
-	}
-	h.applied = append(h.applied, fmt.Sprintf("%d:%+d", seq, delta))
-	return fmt.Sprintf("Добавлено %d минут", delta), "", seq
+	return h.run(gen, g, func(tag string) (string, string) {
+		if childID != 3 {
+			return "", ErrCodeNoChild
+		}
+		if delta == 0 || delta > 240 || delta < -240 {
+			return "", ErrCodeRange
+		}
+		h.applied = append(h.applied, fmt.Sprintf("%s:%+d", tag, delta))
+		return fmt.Sprintf("Добавлено %d минут", delta), ""
+	})
 }
 
-func (h *fakeHost) ApplyNoForbidden(gen, seq, childID int64) (string, string, int64) {
+func (h *fakeHost) ApplyNoForbidden(gen int64, g ActGate, childID int64) (string, string, int64) {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if gen != h.link.Gen() {
-		return "", ErrCodeStale, h.st.LastSeq
-	}
-	if seq <= h.st.LastSeq {
-		return "", ErrCodeReplay, h.st.LastSeq
-	}
-	h.st.LastSeq = seq
-	if childID != 3 {
-		return "", ErrCodeNoChild, seq
-	}
-	h.applied = append(h.applied, fmt.Sprintf("%d:noForbidden", seq))
-	h.children[0].Forbid = ForbidCleared
-	return "Запрет на сегодня снят", "", seq
+	return h.run(gen, g, func(tag string) (string, string) {
+		if childID != 3 {
+			return "", ErrCodeNoChild
+		}
+		h.applied = append(h.applied, tag+":noForbidden")
+		h.children[0].Forbid = ForbidCleared
+		return "Запрет на сегодня снят", ""
+	})
 }
 
 func (h *fakeHost) ApplyNote(gen int64, n Note) (string, int64) {
@@ -205,29 +244,29 @@ func (h *fakeHost) takeSeq(gen, seq int64) (string, int64) {
 	return "", seq
 }
 
-func (h *fakeHost) ApplyBank(gen, seq, childID int64, op string, delta int) (string, string, int64) {
+func (h *fakeHost) ApplyBank(gen int64, g ActGate, childID int64, op string, delta int) (string, string, int64) {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if code, last := h.takeSeq(gen, seq); code != "" {
-		return "", code, last
-	}
-	if childID != 3 {
-		return "", ErrCodeNoChild, seq
-	}
-	h.applied = append(h.applied, fmt.Sprintf("%d:%s:%d", seq, op, delta))
-	if op == OpBankClear {
-		h.children[0].BankMin = 0
-		return "Копилка обнулена", "", seq
-	}
-	h.children[0].BankMin += delta
-	return fmt.Sprintf("Положено %d минут. В копилке %d мин", delta, h.children[0].BankMin), "", seq
+	return h.run(gen, g, func(tag string) (string, string) {
+		if childID != 3 {
+			return "", ErrCodeNoChild
+		}
+		h.applied = append(h.applied, fmt.Sprintf("%s:%s:%d", tag, op, delta))
+		if op == OpBankClear {
+			h.children[0].BankMin = 0
+			return "Копилка обнулена", ""
+		}
+		h.children[0].BankMin += delta
+		return fmt.Sprintf("Положено %d минут. В копилке %d мин", delta, h.children[0].BankMin), ""
+	})
 }
 
-func (h *fakeHost) ApplyPromo(gen int64, c Command) PromoOutcome {
+func (h *fakeHost) ApplyPromo(gen int64, g ActGate, c Command) PromoOutcome {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.gates = append(h.gates, g)
 	if code, last := h.takeSeq(gen, c.Seq); code != "" {
 		return PromoOutcome{Code: code, LastSeq: last}
 	}
@@ -246,49 +285,48 @@ func (h *fakeHost) ApplyPromo(gen int64, c Command) PromoOutcome {
 	return PromoOutcome{Msg: "ok " + c.Op, LastSeq: c.Seq, List: list}
 }
 
-func (h *fakeHost) ApplyDecide(gen, seq int64, key, cat string) (string, string, int64) {
+func (h *fakeHost) ApplyDecide(gen int64, g ActGate, key, cat string) (string, string, int64) {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if code, last := h.takeSeq(gen, seq); code != "" {
-		return "", code, last
-	}
-	h.applied = append(h.applied, fmt.Sprintf("%d:decide:%s:%s", seq, key, cat))
-	for i, p := range h.pending {
-		if p.ID == key {
-			h.pending = append(h.pending[:i], h.pending[i+1:]...)
-			return p.Name + ": игра", "", seq
+	return h.run(gen, g, func(tag string) (string, string) {
+		h.applied = append(h.applied, fmt.Sprintf("%s:decide:%s:%s", tag, key, cat))
+		for i, p := range h.pending {
+			if p.ID == key {
+				h.pending = append(h.pending[:i], h.pending[i+1:]...)
+				return p.Name + ": игра", ""
+			}
 		}
-	}
-	return "", ErrCodeNotFound, seq
+		return "", ErrCodeNotFound
+	})
 }
 
 // ApplyEndBreak — «Закончить перерыв» (D-123): как ApplyNoForbidden; перерыва нет — ok без изменений.
-func (h *fakeHost) ApplyEndBreak(gen, seq, childID int64) (string, string, int64) {
+func (h *fakeHost) ApplyEndBreak(gen int64, g ActGate, childID int64) (string, string, int64) {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if code, last := h.takeSeq(gen, seq); code != "" {
-		return "", code, last
-	}
-	if childID != 3 {
-		return "", ErrCodeNoChild, seq
-	}
-	h.applied = append(h.applied, fmt.Sprintf("%d:endBreak", seq))
-	if h.children[0].Rest != RestActive {
-		return "Перерыва сейчас нет", "", seq
-	}
-	h.children[0].Rest, h.children[0].RestUntilMs = RestNone, 0
-	return "Перерыв закончен", "", seq
+	return h.run(gen, g, func(tag string) (string, string) {
+		if childID != 3 {
+			return "", ErrCodeNoChild
+		}
+		h.applied = append(h.applied, tag+":endBreak")
+		if h.children[0].Rest != RestActive {
+			return "Перерыва сейчас нет", ""
+		}
+		h.children[0].Rest, h.children[0].RestUntilMs = RestNone, 0
+		return "Перерыв закончен", ""
+	})
 }
 
 // ApplyRules — как служба 0.8.5 (протокол 5е): проверка полей окна до seq (invalid), затем seq,
 // ребёнок, версии (changed), запись. Правила фейка: rules, версии "L1"/"F1"; Forbid nil — проверка,
 // что связь отдаёт телефону [], а не null.
-func (h *fakeHost) ApplyRules(gen int64, c Command) RulesOutcome {
+func (h *fakeHost) ApplyRules(gen int64, g ActGate, c Command) RulesOutcome {
 	h.applyEnter.Add(1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.gates = append(h.gates, g)
 	rules := func() *Rules {
 		return &Rules{Child: 3, LimitsVer: "L1", Limits: []RuleLimit{{Weekday: 1, TotalMin: 60}}, ForbidVer: "F1"}
 	}
@@ -331,6 +369,12 @@ func (h *fakeHost) Notes() []NoteReport {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return append([]NoteReport(nil), h.notes...)
+}
+
+func (h *fakeHost) Acts() []ActReport {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return append([]ActReport(nil), h.actRows...)
 }
 
 func (h *fakeHost) Children(withToday bool) []ChildReport {
@@ -1905,4 +1949,209 @@ func TestLinkNoteExpiredSendsReport(t *testing.T) {
 		data, _ := Verify(&pcKey.PublicKey, reps[len(reps)-1])
 		return bytes.Contains(data, []byte(`"id":"n-late"`))
 	})
+}
+
+// ---------- протокол 1.7: действия ждут компьютер (раздел 5ж) ----------
+
+const (
+	heldA = "AAECAwQFBgcICQoLDA0ODw"
+	heldB = "EBESExQVFhcYGRobHB0eHw"
+	heldC = "ICEiIyQlJicoKSorLC0uLw"
+	heldD = "MDEyMzQ1Njc4OTo7PD0-Pw"
+	heldE = "QEFCQ0RFRkdISUpLTE1OTw"
+)
+
+// heldCmd — data ждущего действия ph1 к pc-x: exp и id сразу после ts (порядок 5ж), затем child и
+// поля fields как есть.
+func heldCmd(seq, ts int64, exp, id string, child int64, fields string) []byte {
+	return []byte(fmt.Sprintf(`{"v":1,"t":"cmd","pc":"pc-x","phone":"ph1","seq":%d,"ts":%d,"exp":%s,"id":%s,"child":%d,%s}`, seq, ts, exp, id, child, fields))
+}
+
+// sendCmd — команда и ответ телефону (если пришёл за noReply*2).
+func (g *rig) sendCmd(phone, pcKey *ecdsa.PrivateKey, raw []byte) (CmdResult, bool) {
+	g.t.Helper()
+	s, _ := Sign(phone, raw)
+	rep, ok := g.r.sendFrom("ph1", KindCmd, s, noReply*2)
+	if !ok {
+		return CmdResult{}, false
+	}
+	var sr Signed
+	json.Unmarshal(rep.Body, &sr)
+	data, err := Verify(&pcKey.PublicKey, sr)
+	if err != nil {
+		g.t.Fatal("ответ без подписи компьютера")
+	}
+	var res CmdResult
+	if json.Unmarshal(data, &res) != nil || res.Cmd != HashData(raw) {
+		g.t.Fatalf("ответ не на эту команду: %s", data)
+	}
+	return res, true
+}
+
+// Ловит: у ждущего действия сверяется seq (ждавшее «+15» — replay после более поздних команд); в
+// службу не уходят id, exp и op (повтор не отсечь, в acts нет op); отказ проверки (range, stale по
+// ts) после верной подписи не пишется по id (телефон не узнает итог из acts); повтор id отвечает не
+// прежним итогом; временный отказ службы (журнал не прочитан) отвечается — сервер удалил бы
+// действие, и оно пропало бы; не записанный RecordAct отвечается; окончательный итог ждущего не
+// шлёт отчёт сразу (П10, PL-99).
+func TestLinkHeldCmd(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 10) })
+	g.start()
+	now := g.clock.Ms()
+	exp := fmt.Sprint(now + 3*3600000)
+	q := func(id string) string { return `"` + id + `"` }
+	waitFor(t, "первый отчёт", func() bool { return g.r.reportCount() > 0 })
+	steps := []struct {
+		name     string
+		raw      []byte
+		reply    bool
+		code     string
+		msg      string
+		applied  string // h.applied после шага
+		recorded string // h.recorded после шага
+		report   bool   // после шага уходит pc/report
+		setup    func()
+	}{
+		{"+15 ждало 2 ч, seq меньше последнего", heldCmd(5, now-2*3600000, exp, q(heldA), 3, `"delta":15`), true, "", "Добавлено 15 минут",
+			heldA + ":+15", "", true, nil},
+		{"повтор id — прежний итог, без второго эффекта", heldCmd(5, now-2*3600000, exp, q(heldA), 3, `"delta":15`), true, "", "Добавлено 15 минут",
+			heldA + ":+15", "", true, nil},
+		{"exp строкой — range по id", heldCmd(6, now, `"`+exp+`"`, q(heldB), 3, `"delta":15`), true, ErrCodeRange, "",
+			heldA + ":+15", heldB + ":range", true, nil},
+		{"повтор range — прежний итог", heldCmd(6, now, `"`+exp+`"`, q(heldB), 3, `"delta":15`), true, ErrCodeRange, "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range", true, nil},
+		{"ts через 6 мин — stale по id, ответ", heldCmd(7, now+6*60000, exp, q(heldC), 3, `"delta":15`), true, ErrCodeStale, "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", true, nil},
+		{"повтор stale по ts, часы догнали — прежний stale с ответом", heldCmd(7, now, exp, q(heldC), 3, `"delta":15`), true, ErrCodeStale, "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", true, nil},
+		{"id числом — range без записи", heldCmd(8, now, exp, `5`, 3, `"delta":15`), true, ErrCodeRange, "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale", false, nil},
+		{"RecordAct не записал — без ответа", heldCmd(9, now, `"x"`, q(heldD), 3, `"delta":15`), false, "", "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale " + heldD + ":range", false,
+			func() { g.h.actsBroken = true }},
+		{"служба: stale — без ответа", heldCmd(9, now, exp, q(heldE), 3, `"delta":15`), false, "", "",
+			heldA + ":+15", heldB + ":range " + heldB + ":range " + heldC + ":stale " + heldD + ":range", false,
+			func() { g.h.actsBroken, g.h.heldStale = false, true }},
+		{"после временного отказа — выполнено", heldCmd(9, now, exp, q(heldE), 3, `"op":"noForbidden"`), true, "", "Запрет на сегодня снят",
+			heldA + ":+15 " + heldE + ":noForbidden", heldB + ":range " + heldB + ":range " + heldC + ":stale " + heldD + ":range", true,
+			func() { g.h.heldStale = false }},
+	}
+	for _, st := range steps {
+		if st.setup != nil {
+			g.h.mu.Lock()
+			st.setup()
+			g.h.mu.Unlock()
+		}
+		before := g.r.reportCount()
+		res, ok := g.sendCmd(phone, pcKey, st.raw)
+		if ok != st.reply {
+			t.Fatalf("%s: ответ %v, нужно %v (%+v)", st.name, ok, st.reply, res)
+		}
+		if ok && (res.OK != (st.code == "") || res.Error != st.code || res.Message != st.msg) {
+			t.Fatalf("%s: %+v, нужно %q %q", st.name, res, st.code, st.msg)
+		}
+		if st.report {
+			waitFor(t, st.name+": отчёт после итога", func() bool { return g.r.reportCount() > before })
+		}
+		g.h.mu.Lock()
+		applied, recorded := strings.Join(g.h.applied, " "), strings.Join(g.h.recorded, " ")
+		g.h.mu.Unlock()
+		if applied != st.applied || recorded != st.recorded {
+			t.Fatalf("%s: применено %q, записано %q", st.name, applied, recorded)
+		}
+	}
+	st, _, _, _ := g.h.get()
+	if st.LastSeq != 10 {
+		t.Fatalf("ждущие действия тронули LastSeq: %d", st.LastSeq)
+	}
+	g.h.mu.Lock()
+	gate := g.h.gates[0]
+	g.h.mu.Unlock()
+	if gate != (ActGate{Seq: 5, Exp: now + 3*3600000, ID: heldA, Op: OpExtra, Child: 3}) {
+		t.Fatalf("ворота: %+v", gate)
+	}
+	if g.h.logsWith("ждёт повтора") == 0 {
+		t.Fatal("временный отказ не записан в журнал работы")
+	}
+}
+
+// Ловит: ждущие действия одного опроса выполняются не по порядку отправки (R-10: «+15», «−15» и
+// копилка складываются по порядку); на каждое — свой отчёт pc/report вместо одного после пачки;
+// ворота без exp (ApplyCommand и другие получают seq) — старый телефон ломается.
+func TestLinkHeldBatchOneReport(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 40) })
+	g.start()
+	waitFor(t, "первый отчёт", func() bool { return g.r.reportCount() > 0 })
+	time.Sleep(30 * time.Millisecond)
+	before := g.r.reportCount()
+	now := g.clock.Ms()
+	exp := fmt.Sprint(now + 3600000)
+	raws := [][]byte{
+		heldCmd(31, now-3600000, exp, `"`+heldA+`"`, 3, `"delta":15`),
+		heldCmd(32, now-3600000, exp, `"`+heldB+`"`, 3, `"delta":30,"op":"bankAdd"`),
+		heldCmd(33, now-3600000, exp, `"`+heldC+`"`, 3, `"op":"noForbidden"`),
+	}
+	bodies := make([]any, len(raws))
+	for i, raw := range raws {
+		s, _ := Sign(phone, raw)
+		bodies[i] = s
+	}
+	reps, oks := g.r.sendBatch("ph1", KindCmd, bodies, 2*time.Second)
+	for i, ok := range oks {
+		if !ok || reps[i].Kind != KindCmdR {
+			t.Fatalf("действие %d: нет ответа", i)
+		}
+	}
+	waitFor(t, "отчёт после пачки", func() bool { return g.r.reportCount() > before })
+	time.Sleep(60 * time.Millisecond)
+	if n := g.r.reportCount() - before; n != 1 {
+		t.Fatalf("отчётов после пачки %d, нужен один", n)
+	}
+	want := heldA + ":+15 " + heldB + ":bankAdd:30 " + heldC + ":noForbidden"
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != want {
+		t.Fatalf("порядок: %v", applied)
+	}
+	// Команда без exp — ворота с seq, без id (правила 1.6).
+	if res, _ := g.cmdReply(phone, pcKey, cmdData(41, now, 3, `"delta":15`)); !res.OK {
+		t.Fatalf("+15 без exp: %+v", res)
+	}
+	g.h.mu.Lock()
+	last := g.h.gates[len(g.h.gates)-1]
+	g.h.mu.Unlock()
+	if last != (ActGate{Seq: 41, Op: OpExtra, Child: 3}) {
+		t.Fatalf("ворота без exp: %+v", last)
+	}
+}
+
+// Ловит (раздел 6): отчёт компьютера 0.8.7 без held:1 (телефон не станет слать ждущие действия);
+// итоги Host.Acts не доходят до pc/report; итоги не едут в отчёте внутри ответа cmdr.
+func TestReportHeldAndActs(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) {
+		g.h.st, pcKey = pairedState(t, g.r, phone, 0)
+		g.h.actRows = []ActReport{{ID: heldA, Child: 3, Op: OpExtra, State: ActDone, Message: "Добавлено 15 минут", AtMs: 7}}
+	})
+	g.start()
+	var raw []byte
+	waitFor(t, "pc/report", func() bool {
+		_, _, _, reps := g.r.snapshot()
+		if len(reps) == 0 {
+			return false
+		}
+		raw, _ = Verify(&pcKey.PublicKey, reps[len(reps)-1])
+		return true
+	})
+	want := `"held":1,"acts":[{"id":"` + heldA + `","child":3,"op":"extra","state":"done","message":"Добавлено 15 минут","atMs":7}]`
+	if !bytes.Contains(raw, []byte(want)) {
+		t.Fatalf("pc/report без held и acts: %s", raw)
+	}
+	res, data := g.cmdReply(phone, pcKey, cmdData(1, g.clock.Ms(), 3, `"delta":15`))
+	if res.Report == nil || res.Report.Held != 1 || len(res.Report.Acts) != 1 {
+		t.Fatalf("отчёт в ответе: %s", data)
+	}
 }

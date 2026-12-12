@@ -360,7 +360,7 @@ func TestRemoteApplySeqFirst(t *testing.T) {
 		return nil
 	}
 	h.store.mu.Unlock()
-	if msg, code, last := host.ApplyCommand(l.Gen(), 1, id, 15); code != remote.ErrCodeStale || msg != "" || last != 0 {
+	if msg, code, last := host.ApplyCommand(l.Gen(), remote.ActGate{Seq: 1}, id, 15); code != remote.ErrCodeStale || msg != "" || last != 0 {
 		t.Fatalf("номер не записан: %q %q %d", msg, code, last)
 	}
 	if st := h.engState(id); st.ExtraMin != 0 {
@@ -371,7 +371,7 @@ func TestRemoteApplySeqFirst(t *testing.T) {
 	h.store.mu.Unlock()
 
 	// Старое поколение — stale без записи.
-	if _, code, _ := host.ApplyCommand(l.Gen()+1000, 1, id, 15); code != remote.ErrCodeStale {
+	if _, code, _ := host.ApplyCommand(l.Gen()+1000, remote.ActGate{Seq: 1}, id, 15); code != remote.ErrCodeStale {
 		t.Fatalf("чужое поколение: %q", code)
 	}
 	if err := host.SaveState(l.Gen()+1000, remote.State{}); !errors.Is(err, remote.ErrStale) {
@@ -380,13 +380,13 @@ func TestRemoteApplySeqFirst(t *testing.T) {
 	if st := h.remoteStored(); st.LastSeq != 0 || st.Phone == nil {
 		t.Fatalf("чужое поколение записало: %+v", st)
 	}
-	if msg, code, last := host.ApplyCommand(l.Gen(), 1, id, 15); code != "" || msg != "Добавлено 15 минут" || last != 1 {
+	if msg, code, last := host.ApplyCommand(l.Gen(), remote.ActGate{Seq: 1}, id, 15); code != "" || msg != "Добавлено 15 минут" || last != 1 {
 		t.Fatalf("+15: %q %q %d", msg, code, last)
 	}
 	// +241 и −241 — range, номер израсходован, доп. время не тронуто.
 	for i, d := range []int{241, -241, 0} {
 		seq := int64(2 + i)
-		if _, code, last := host.ApplyCommand(l.Gen(), seq, id, d); code != remote.ErrCodeRange || last != seq {
+		if _, code, last := host.ApplyCommand(l.Gen(), remote.ActGate{Seq: seq}, id, d); code != remote.ErrCodeRange || last != seq {
 			t.Fatalf("%+d: %q %d", d, code, last)
 		}
 	}
@@ -397,7 +397,7 @@ func TestRemoteApplySeqFirst(t *testing.T) {
 	// Связь выключена — поколение старое.
 	gen := l.Gen()
 	h.setRemote(tok, false, r.url())
-	if _, code, _ := host.ApplyCommand(gen, 10, id, 15); code != remote.ErrCodeStale {
+	if _, code, _ := host.ApplyCommand(gen, remote.ActGate{Seq: 10}, id, 15); code != remote.ErrCodeStale {
 		t.Fatalf("после выключения: %q", code)
 	}
 }
