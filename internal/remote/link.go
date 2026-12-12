@@ -498,6 +498,7 @@ func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bo
 	r.final = power
 	r.credMu.Unlock()
 	rep.Power, rep.PowerMs = power, at.UnixMilli()
+	leaveAt(&rep)
 	raw, err := fitReport(rep, MaxReportBody)
 	if err != nil {
 		return false
@@ -519,6 +520,20 @@ func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bo
 		return false
 	}
 	return true
+}
+
+// leaveAt — последний отчёт (раздел 6, FB-48, R-7): ребёнок, который сидел, в момент выключения или
+// сна встал — nowAt false, sinceMs = powerMs; у остальных sinceMs прежний. Today — копия (данные
+// службы не меняются).
+func leaveAt(rep *Report) {
+	for i, c := range rep.Children {
+		if c.Today == nil || !c.Today.NowAt {
+			continue
+		}
+		t := *c.Today
+		t.NowAt, t.SinceMs = false, rep.PowerMs
+		rep.Children[i].Today = &t
+	}
 }
 
 // Resume — компьютер проснулся: пауза опроса сброшена, обычный отчёт уходит сразу (как Changed).
