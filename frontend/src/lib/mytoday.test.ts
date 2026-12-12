@@ -528,6 +528,35 @@ describe("usageRows: таблицы «Программы» и «Сайты»", (
     expect(cells(rows)).toEqual([["app", "15 мин", "100%"]]);
   });
 
+  // Ловит (FR-50, П1, S77): строка группы «Minecraft» приходит по строке на категорию (секунды до
+  // объединения остались в «Прочем»); общий список складывает её в одну строку, вкладки — каждая своё.
+  it("группа в двух категориях - одна строка в «Программах», во вкладках - по своей", () => {
+    const r: MyTodayReply = {
+      ...week([
+        { path: "group:3", name: "Minecraft", category: "games", seconds: 3600, kind: "program" },
+        { path: "group:3", name: "Minecraft", category: "other", seconds: 2400, kind: "program" },
+        { path: "c:\\x\\app.exe", name: "app", category: "other", seconds: 600, kind: "program" },
+      ]),
+      gamesS: 3600,
+      otherS: 3000,
+      allS: 6600,
+    };
+    expect(cells(usageRows(r, "program"))).toEqual([
+      ["Minecraft", "1 ч 40 мин", "91%"],
+      ["app", "10 мин", "9%"],
+    ]);
+    const tab = (t: "all" | "games" | "other") => tabRows(r, t).map((x) => [x.name, x.time]);
+    expect(tab("all")).toEqual([
+      ["Minecraft", "1 ч 40 мин"],
+      ["app", "10 мин"],
+    ]);
+    expect(tab("games")).toEqual([["Minecraft", "1 ч 00 мин"]]);
+    expect(tab("other")).toEqual([
+      ["Minecraft", "40 мин"],
+      ["app", "10 мин"],
+    ]);
+  });
+
   // Ловит: «Остальное время» (время без программы) - строкой таблицы, а сайт - в «Программах».
   it("«Остальное время» не строка; сайт не в «Программах»; без kind с путём - программа", () => {
     const r = week([

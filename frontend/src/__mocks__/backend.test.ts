@@ -642,6 +642,145 @@ describe("программы: пустая смена категории (B-41)"
   });
 });
 
+describe("группы программ (FR-50, 8.3.4 п. 6–9)", () => {
+  const LAUNCHER = "c:\\program files\\minecraft launcher\\minecraftlauncher.exe";
+  const JAVAW = "c:\\users\\миша\\appdata\\roaming\\.minecraft\\runtime\\java-runtime-gamma\\bin\\javaw.exe";
+  const HELPER = "c:\\program files\\minecraft launcher\\mc-helper.exe";
+  const UCHI = "c:\\program files\\uchi\\uchi.exe";
+  const PENDING = "c:\\users\\миша\\downloads\\supergame.exe";
+  const list = (): ProgramDTO[] => [
+    { path: LAUNCHER, name: "Minecraft Launcher", publisher: "Mojang", category: "games", source: "catalog", weekS: 600 },
+    { path: JAVAW, name: "javaw", publisher: "Eclipse Adoptium", category: "games", source: "parent", weekS: 3600 },
+    { path: HELPER, name: "mc-helper", publisher: "", category: "other", source: "parent", weekS: 0 },
+    { path: UCHI, name: "Учи.ру", publisher: "Учи.ру", category: "study", source: "parent", weekS: 1800 },
+  ];
+  const rows = (r: { programs: ProgramDTO[] }) => r.programs.map((p) => [p.name, p.category, p.weekS, (p.members ?? []).map((m) => m.name)]);
+  const failOf = async (call: Promise<unknown>) => {
+    try {
+      await call;
+    } catch (e) {
+      return [(e as Error).message, (e as { field?: string }).field ?? ""];
+    }
+    return ["не отказ", ""];
+  };
+
+  // Ловит: мок кладёт участников отдельными строками, берёт категорию не первой отмеченной, не
+  // складывает время или «Отменить» не возвращает прежние строки.
+  it("«Объединить»: одна строка группы с категорией первой отмеченной, суммой времени и участниками; «Отменить» возвращает всё", async () => {
+    const mock = installBackend({ sessionActive: true, programs: list(), pending: [] });
+    const r = await api.groupCreate("  Minecraft ", [HELPER, LAUNCHER, JAVAW]);
+    expect(r.message).toBe("Программы объединены в «Minecraft»");
+    expect(r.undoId).not.toBe("");
+    expect(rows(r.programs)).toEqual([
+      ["Minecraft", "other", 4200, ["javaw", "mc-helper", "Minecraft Launcher"]],
+      ["Учи.ру", "study", 1800, []],
+    ]);
+    const g = r.programs.programs[0];
+    expect([g.path, g.groupId, g.members?.every((m) => m.groupId === g.groupId && m.category === "other")]).toEqual([`group:${g.groupId}`, g.groupId, true]);
+    expect(mock.state.events[0]).toMatchObject({ kind: "program_group_created", text: "Вы объединили 3 программы в «Minecraft»" });
+
+    const back = await api.groupUndo(r.undoId);
+    expect(back.message).toBe("Решение отменено");
+    expect(rows(back.programs)).toEqual([
+      ["javaw", "games", 3600, []],
+      ["mc-helper", "other", 0, []],
+      ["Minecraft Launcher", "games", 600, []],
+      ["Учи.ру", "study", 1800, []],
+    ]);
+  });
+
+  // Ловит: мок принимает то, что служба отклоняет (окно показало бы успех, которого не будет).
+  it("отказы «Объединить» — тексты службы, название — у поля name", async () => {
+    installBackend({ sessionActive: true, programs: list() });
+    expect(await failOf(api.groupCreate("  ", [LAUNCHER, JAVAW]))).toEqual(["Введите название", "name"]);
+    expect(await failOf(api.groupCreate("я".repeat(61), [LAUNCHER, JAVAW]))).toEqual(["Не длиннее 60 символов", "name"]);
+    expect(await failOf(api.groupCreate("Игра", [LAUNCHER]))).toEqual(["Отметьте две программы или больше", ""]);
+    expect(await failOf(api.groupCreate("Игра", [LAUNCHER, PENDING]))).toEqual(["Сначала решите, что это за программа", ""]);
+    await api.setProgramsHidden([UCHI], true);
+    expect(await failOf(api.groupCreate("Игра", [LAUNCHER, UCHI]))).toEqual(["Сначала покажите скрытую программу", ""]);
+    const made = await api.groupCreate("Minecraft", [LAUNCHER, JAVAW]);
+    const gp = made.programs.programs.find((p) => p.name === "Minecraft")!.path;
+    expect(await failOf(api.groupCreate("Ещё", [gp, HELPER]))).toEqual(["Чтобы добавить программы в «Minecraft», нажмите «Добавить в группу»", ""]);
+  });
+
+  // Ловит: мок не передаёт решение группы новым участникам или не узнаёт группу в смене категории,
+  // скрытии и названии (R-5: строка группы — все участники).
+  it("«Добавить в группу», категория, скрытие и название строки группы, «Разъединить»", async () => {
+    const mock = installBackend({ sessionActive: true, programs: list(), pending: [] });
+    const made = await api.groupCreate("Minecraft", [LAUNCHER, JAVAW]);
+    const g = made.programs.programs.find((p) => p.name === "Minecraft")!;
+    const id = g.groupId!;
+
+    const added = await api.groupAdd(id, [HELPER]);
+    expect(added.message).toBe("Программа добавлена в «Minecraft»");
+    expect(rows(added.programs)[0]).toEqual(["Minecraft", "games", 4200, ["javaw", "mc-helper", "Minecraft Launcher"]]);
+    const again = await api.groupAdd(id, [HELPER, g.path]);
+    expect([again.message, again.undoId]).toEqual(["Эти программы уже в «Minecraft»", ""]);
+    expect(await failOf(api.groupAdd(99, [UCHI]))).toEqual(["Такой группы уже нет. Обновите список", ""]);
+
+    const cat = await api.setProgramsCategory([g.path], "blocked");
+    expect(cat.message).toBe("Minecraft: запрещена");
+    expect(cat.programs.programs[0].members?.map((m) => m.category)).toEqual(["blocked", "blocked", "blocked"]);
+    await api.setProgramsCategory([g.path], "games");
+    const hid = await api.setProgramsHidden([g.path], true);
+    expect(hid.message).toBe("Minecraft скрыта");
+    expect(hid.programs.programs[0]).toMatchObject({ name: "Minecraft", hidden: true, weekS: 0 });
+    await api.setProgramsHidden([g.path], false);
+
+    expect(await failOf(api.renameProgram(g.path, " "))).toEqual(["Введите название", "name"]);
+    const renamed = await api.renameProgram(g.path, "Майнкрафт");
+    expect(renamed.message).toBe("Название изменено");
+    expect(renamed.programs.programs.map((p) => p.name)).toEqual(["Майнкрафт", "Учи.ру"]);
+
+    const split = await api.groupUngroup(id);
+    expect(split.message).toBe("Группа «Майнкрафт» разъединена");
+    expect(split.undoId).not.toBe("");
+    expect(rows(split.programs)).toEqual([
+      ["javaw", "games", 3600, []],
+      ["mc-helper", "games", 0, []],
+      ["Minecraft Launcher", "games", 600, []],
+      ["Учи.ру", "study", 1800, []],
+    ]);
+    expect(await failOf(api.groupUngroup(id))).toEqual(["Такой группы уже нет. Обновите список", ""]);
+    const restored = await api.groupUndo(split.undoId);
+    expect(rows(restored.programs)[0]).toEqual(["Майнкрафт", "games", 4200, ["javaw", "mc-helper", "Minecraft Launcher"]]);
+    expect(mock.state.events.map((e) => e.kind).filter((k) => k.startsWith("program_group"))).toEqual([
+      "program_group_ungrouped",
+      "program_group_added",
+      "program_group_created",
+    ]);
+  });
+
+  // Ловит: мок не принимает строки групп в «Программах» на старте (снимки e2e задают их как ответ службы).
+  it("строки групп на старте — как ответ службы", async () => {
+    installBackend({
+      sessionActive: true,
+      pending: [],
+      programs: [
+        {
+          path: "group:3", name: "Minecraft", publisher: "Mojang", category: "games", source: "parent", weekS: 0, groupId: 3,
+          members: [
+            { path: JAVAW, name: "javaw", publisher: "", category: "games", source: "parent", weekS: 3600, groupId: 3 },
+            { path: LAUNCHER, name: "Minecraft Launcher", publisher: "Mojang", category: "games", source: "catalog", weekS: 600, groupId: 3 },
+          ],
+        },
+        { path: UCHI, name: "Учи.ру", publisher: "Учи.ру", category: "study", source: "parent", weekS: 1800 },
+        { path: HELPER, name: "mc-helper", publisher: "", category: "other", source: "parent", weekS: 0 },
+      ],
+    });
+    const r = await api.listPrograms();
+    expect(rows(r)).toEqual([
+      ["mc-helper", "other", 0, []],
+      ["Minecraft", "games", 4200, ["javaw", "Minecraft Launcher"]],
+      ["Учи.ру", "study", 1800, []],
+    ]);
+    // Участник группы со старта узнаётся; следующая группа получает новый номер, а не 3.
+    expect(await failOf(api.groupCreate("Ещё", [LAUNCHER, HELPER]))).toEqual(["Чтобы добавить программы в «Minecraft», нажмите «Добавить в группу»", ""]);
+    const made = await api.groupCreate("Учёба", [UCHI, HELPER]);
+    expect(made.programs.programs.map((p) => p.groupId ?? 0)).toEqual([3, 4]);
+  });
+});
+
 describe("«Придумать коды»: состав знаков, как у службы (ТЗ 8.3.10)", () => {
   // Ловит: мок придумывает коды с похожими знаками I, O, 0, 1, а служба нет (или «Только цифры» без
   // какой-то цифры) - снимки и тесты экрана показывают не то, что увидит родитель.
