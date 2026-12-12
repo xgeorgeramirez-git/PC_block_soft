@@ -121,7 +121,8 @@ func wantAllowed(cmd, kind, tok string, test, configured bool) bool {
 	case ipc.CmdSpendBonus:
 		// «Взять из копилки»: ребёнок своего сеанса без пароля (childSelf, FR-11).
 		return kind == "child" || kind == "guard"
-	case ipc.CmdListPrograms, ipc.CmdDecideProgram, ipc.CmdSetProgramsCategory, ipc.CmdUndoProgram, ipc.CmdSetProgramsHidden, ipc.CmdRenameProgram:
+	case ipc.CmdListPrograms, ipc.CmdDecideProgram, ipc.CmdSetProgramsCategory, ipc.CmdUndoProgram, ipc.CmdSetProgramsHidden, ipc.CmdRenameProgram,
+		ipc.CmdGroupCreate, ipc.CmdGroupAdd, ipc.CmdGroupUngroup, ipc.CmdGroupUndo:
 		// «Программы» (FR-20): только родитель своим токеном; ребёнок не читает и не меняет.
 		return user && own
 	case ipc.CmdListSites, ipc.CmdAddSite, ipc.CmdRemoveSite, ipc.CmdSetAdultFilter, ipc.CmdAddSites, ipc.CmdRemoveSites, ipc.CmdRestoreSites:

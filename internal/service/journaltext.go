@@ -125,6 +125,18 @@ func eventText(kind, name string, d map[string]any) string {
 		} else {
 			body = "вы переименовали «" + programs.ClipName(detStr(d, "from")) + "» в «" + programs.ClipName(detStr(d, "to")) + "»"
 		}
+	case evGroupCreated:
+		body = fmt.Sprintf("вы объединили %d %s в «%s»", detInt(d, "count"), programsWord(detInt(d, "count")), programs.ClipName(detStr(d, "group")))
+	case evGroupAdded:
+		if detInt(d, "count") == 1 && detStr(d, "name") != "" {
+			body = "вы добавили «" + eventProgram(d) + "» в «" + programs.ClipName(detStr(d, "group")) + "»"
+		} else {
+			body = fmt.Sprintf("вы добавили %d %s в «%s»", detInt(d, "count"), programsWord(detInt(d, "count")), programs.ClipName(detStr(d, "group")))
+		}
+	case evGroupUngrouped:
+		body = "группа «" + programs.ClipName(detStr(d, "group")) + "» разъединена"
+	case evGroupJoined:
+		body = "новая версия «" + eventProgram(d) + "» добавлена в «" + programs.ClipName(detStr(d, "group")) + "»"
 	case evProgramPending:
 		body = "программа «" + eventProgram(d) + "» ждёт решения"
 	case evProgramForbiddenTry:

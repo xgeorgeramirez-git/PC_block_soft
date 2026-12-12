@@ -103,6 +103,7 @@ var AllCommands = []string{
 	CmdTrayClosing,
 	CmdTestGuard, CmdTestClock, CmdTestSession, CmdGuardState,
 	CmdListPrograms, CmdDecideProgram, CmdSetProgramsCategory, CmdUndoProgram, CmdScanPrograms, // M3 (commands_m3.go)
+	CmdGroupCreate, CmdGroupAdd, CmdGroupUngroup, CmdGroupUndo, // группы программ 0.8.7 (commands_groups.go)
 	CmdSetProgramsHidden, CmdRenameProgram, // фидбек-раунд 0.3.1 (D-57, D-59)
 	CmdTestSeedDay, // фидбек-раунд 0.3.2 (S42)
 	CmdEndBreak,    // фидбек-раунд 0.3.2 (FB-14, commands_0_3_2.go)

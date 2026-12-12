@@ -1,6 +1,7 @@
 package service
 
 import (
+	"errors"
 	"fmt"
 	"sort"
 	"strings"
@@ -108,9 +109,11 @@ func (s *Service) programsView() (ipc.ProgramsReply, bool) {
 		}
 		out.Pending = append(out.Pending, dto)
 	}
+	grouped, _ := groupRows(list, secs)
+	out.Programs = append(out.Programs, grouped...)
 	for _, p := range list {
-		if p.Category == programs.CatSystem {
-			continue
+		if p.Category == programs.CatSystem || p.GroupID != 0 {
+			continue // участники — внутри строки группы (FR-50)
 		}
 		dto := ipc.ProgramDTO{
 			Path: p.Path, Name: displayName(p), Publisher: publisherOrStub(p.Publisher),
@@ -201,6 +204,8 @@ func (s *Service) decideProgram(path, category string, src extraSource, fromSess
 			// показывает программу в выбранной категории, иначе запрещённая подменённая осталась
 			// бы скрытой и не закрывалась (ревью 0.3.1).
 			p.CustomName, p.Hidden = prev.CustomName, false
+			// Участник группы остаётся в ней (FR-50), а решение группы одно (R-5): ниже — у всех.
+			p.GroupID, p.GroupName = prev.GroupID, prev.GroupName
 		}
 		if err := s.cfg.Store.UpsertProgram(p); err != nil {
 			s.restorePendingAfterFailure(true, pend)
@@ -212,6 +217,9 @@ func (s *Service) decideProgram(path, category string, src extraSource, fromSess
 			rec.programs = []Program{prev}
 		} else {
 			rec.added = []string{path}
+		}
+		if p.GroupID != 0 {
+			rec.programs = append(rec.programs, s.groupFollows(path, category, at)...)
 		}
 		name = displayName(p)
 	case existed:
@@ -358,10 +366,14 @@ func (s *Service) hSetProgramsCategory(c *callCtx) ipc.Reply {
 	if len(req.Paths) > maxProgramsPerChange {
 		return ipc.Fail(textTooManyPrograms)
 	}
-	paths := make([]string, 0, len(req.Paths))
+	raws, ok := s.expandGroupPaths(req.Paths) // строка группы — все участники (R-5)
+	if !ok {
+		return ipc.Fail(textRetry)
+	}
+	paths := make([]string, 0, len(raws))
 	seen := map[string]bool{}
 	known := 0
-	for _, raw := range req.Paths {
+	for _, raw := range raws {
 		p := s.programKey(raw)
 		if p == "" || seen[p] {
 			continue
@@ -390,7 +402,12 @@ func (s *Service) hSetProgramsCategory(c *callCtx) ipc.Reply {
 	}
 	s.reloadPrograms()
 	d := map[string]any{"category": req.Category, "count": len(changed)}
-	if len(changed) == 1 {
+	msg := fmt.Sprintf(textProgramsChanged, len(changed))
+	if g, ok := sameGroup(changed); ok {
+		// Одна группа — одна программа для решений (FR-50): «Minecraft: игра».
+		d["name"], d["path"], d["count"] = g, ipc.GroupPath(changed[0].GroupID), 1
+		msg = g + ": " + categoryWord[req.Category]
+	} else if len(changed) == 1 {
 		d["name"], d["path"] = displayName(changed[0]), changed[0].Path
 	}
 	s.journal.Write(0, evProgramDecided, d)
@@ -398,7 +415,7 @@ func (s *Service) hSetProgramsCategory(c *callCtx) ipc.Reply {
 	s.rememberProgramsUndo(rec, c)
 	view, _ := s.programsView()
 	return ipc.OK(ipc.DecideProgramReply{
-		Message: fmt.Sprintf(textProgramsChanged, len(changed)), UndoID: rec.id, UndoUntilMs: rec.until.UnixMilli(), Programs: view,
+		Message: msg, UndoID: rec.id, UndoUntilMs: rec.until.UnixMilli(), Programs: view,
 	})
 }
 
@@ -415,11 +432,15 @@ func (s *Service) hSetProgramsHidden(c *callCtx) ipc.Reply {
 	if len(req.Paths) > maxProgramsPerChange {
 		return ipc.Fail(textTooManyPrograms)
 	}
-	paths := make([]string, 0, len(req.Paths))
+	raws, ok := s.expandGroupPaths(req.Paths) // строка группы — все участники (R-5)
+	if !ok {
+		return ipc.Fail(textRetry)
+	}
+	paths := make([]string, 0, len(raws))
 	known := []Program{}
 	seen := map[string]bool{}
 	blocked := 0
-	for _, raw := range req.Paths {
+	for _, raw := range raws {
 		p := s.programKey(raw)
 		if p == "" || seen[p] {
 			continue
@@ -458,7 +479,9 @@ func (s *Service) hSetProgramsHidden(c *callCtx) ipc.Reply {
 			kind = evProgramHidden
 		}
 		d := map[string]any{"count": len(changed)}
-		if len(changed) == 1 {
+		if g, ok := sameGroup(changed); ok {
+			d["name"], d["path"], d["count"] = g, ipc.GroupPath(changed[0].GroupID), 1
+		} else if len(changed) == 1 {
 			d["name"], d["path"] = displayName(changed[0]), changed[0].Path
 		}
 		s.journal.Write(0, kind, d)
@@ -489,6 +512,12 @@ func hideBlockedText(n int) string {
 // «Снова в списке программ: 2» (8.3.4 п.4); ничего не изменилось — «Stalker2 уже скрыта»,
 // «Эти программы уже в списке» (known — программы запроса, которые можно было изменить).
 func hiddenMessage(changed, known []Program, hidden bool) string {
+	if g, ok := sameGroup(changed); ok {
+		changed = []Program{{Name: g}} // одна группа — одна программа (FR-50): «Minecraft скрыта»
+	}
+	if g, ok := sameGroup(known); ok && len(changed) == 0 {
+		known = []Program{{Name: g}}
+	}
 	if len(changed) == 0 {
 		switch {
 		case len(known) == 1 && hidden:
@@ -522,6 +551,9 @@ func (s *Service) hRenameProgram(c *callCtx) ipc.Reply {
 	if c.msg.Into(&req) != nil {
 		return bad()
 	}
+	if id, ok := ipc.GroupOfPath(req.Path); ok {
+		return s.renameGroup(c, id, req.Name) // строка группы — название группы (FR-50)
+	}
 	name, ok := programs.CustomName(req.Name)
 	if !ok {
 		return ipc.FailField(textNameTooLong, ipc.FieldName)
@@ -537,6 +569,10 @@ func (s *Service) hRenameProgram(c *callCtx) ipc.Reply {
 	}
 	if !known || cur.Category == programs.CatSystem {
 		return ipc.Fail(textNoProgram)
+	}
+	if cur.GroupID != 0 && cur.GroupName != "" {
+		// У участника видно только название группы: «Переименовать» меняет его (8.3.4 п. 7).
+		return s.renameGroup(c, cur.GroupID, req.Name)
 	}
 	if cur.CustomName == name || (cur.CustomName == "" && name == displayName(cur)) {
 		// Ничего не изменилось (то же своё название или название из файла без своего): без
@@ -581,6 +617,12 @@ func (s *Service) hUndoProgram(c *callCtx) ipc.Reply {
 	}
 	s.progUndo = nil
 	failed := false
+	for _, g := range rec.groups { // сначала группы: участники ссылаются на них (FR-50)
+		if err := s.cfg.Store.RestoreGroup(g); err != nil {
+			s.logRate("undo", "группа %q не возвращена: %v", g.Name, err)
+			failed = true
+		}
+	}
 	for _, p := range rec.programs {
 		if err := s.cfg.Store.RestoreProgram(p); err != nil {
 			s.logRate("undo", "программа %s не возвращена: %v", p.Path, err)
@@ -599,6 +641,12 @@ func (s *Service) hUndoProgram(c *callCtx) ipc.Reply {
 			failed = true
 		}
 	}
+	for _, id := range rec.groupsAdded { // после возврата участников: «Объединить» отменено
+		if err := s.cfg.Store.DeleteGroup(id); err != nil && !errors.Is(err, ErrGroupGone) {
+			s.logRate("undo", "группа %d не удалена: %v", id, err)
+			failed = true
+		}
+	}
 	s.reloadPrograms()
 	if len(rec.pending) > 0 {
 		s.remoteChanged() // программа снова ждёт решения: телефон узнает сразу (протокол, раздел 6)
@@ -606,7 +654,7 @@ func (s *Service) hUndoProgram(c *callCtx) ipc.Reply {
 	if failed {
 		return ipc.Fail(textSaveFailed)
 	}
-	if len(rec.programs)+len(rec.added)+len(rec.pending) > 0 { // пустая операция — нечего отменять в журнале
+	if len(rec.programs)+len(rec.added)+len(rec.pending)+len(rec.groups)+len(rec.groupsAdded) > 0 { // пустая операция — нечего отменять в журнале
 		s.journal.Write(0, evProgramUndone, map[string]any{})
 	}
 	view, _ := s.programsView()

@@ -38,7 +38,7 @@ func TestRenameProgram(t *testing.T) {
 	}
 	got, _ := programDTO(rep.Programs, pathShipping)
 	want := ipc.ProgramDTO{Path: pathShipping, Name: "Сталкер 2", FileName: "Stalker2-Win64-Shipping", Publisher: "GSC Game World", Category: "games", Source: "catalog"}
-	if got != want {
+	if !reflect.DeepEqual(got, want) {
 		t.Errorf("строка = %+v, want %+v", got, want)
 	}
 	if p, _, _ := h.store.GetProgram(pathShipping); p.CustomName != "Сталкер 2" || p.Name != "Stalker2-Win64-Shipping" || p.Category != "games" || p.Source != "catalog" {

@@ -58,6 +58,9 @@ type fakeStore struct {
 
 	endModes    map[int64]string           // режим «Когда время вышло» (M3); нет записи — "lock"
 	programs    map[string]Program         // программы по пути (M3)
+	groups      map[int64]ProgramGroup     // группы программ (FR-50)
+	nextGroup   int64                      // следующий номер группы
+	failGroups  bool                       // методы групп отвечают ошибкой хранилища (FR-50)
 	nextProg    int64                      // следующий номер программы
 	pending     map[string]*PendingProgram // «Ждут решения» по пути (M3)
 	usage       map[string]int             // учёт: "id|день|категория|вид|предмет" → секунды (M3)
@@ -106,7 +109,7 @@ func newFakeStore() *fakeStore {
 		children: map[int64]*Child{}, removed: map[int64]bool{}, nextID: 1,
 		limits: map[int64][7]core.DayLimit{}, days: map[string]core.DayState{}, settings: map[string]string{},
 		schedule: map[int64][]core.Interval{}, bonus: map[int64][]BonusRecord{},
-		endModes: map[int64]string{}, programs: map[string]Program{}, nextProg: 1,
+		endModes: map[int64]string{}, programs: map[string]Program{}, nextProg: 1, groups: map[int64]ProgramGroup{}, nextGroup: 1,
 		pending: map[string]*PendingProgram{}, usage: map[string]int{},
 		sites: fakeSites(), adultOff: map[int64]bool{}, resets: map[int64]StatsReset{},
 	}
@@ -335,7 +338,18 @@ func (f *fakeStore) GetProgram(path string) (Program, bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	p, ok := f.programs[path]
-	return p, ok, nil
+	return f.withGroupName(p), ok, nil
+}
+
+// withGroupName — программа с названием группы, как читает хранилище (LEFT JOIN program_groups).
+func (f *fakeStore) withGroupName(p Program) Program {
+	p.GroupName = ""
+	if g, ok := f.groups[p.GroupID]; ok && p.GroupID != 0 {
+		p.GroupName = g.Name
+	} else {
+		p.GroupID = 0
+	}
+	return p
 }
 
 func (f *fakeStore) ListPrograms() ([]Program, error) {
@@ -346,7 +360,7 @@ func (f *fakeStore) ListPrograms() ([]Program, error) {
 	}
 	out := make([]Program, 0, len(f.programs))
 	for _, p := range f.programs {
-		out = append(out, p)
+		out = append(out, f.withGroupName(p))
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].Name != out[j].Name {
@@ -364,9 +378,9 @@ func (f *fakeStore) SetProgramsCategory(paths []string, category string, at int6
 		return nil, errFake
 	}
 	changed := []Program{}
-	for _, path := range paths {
-		p, ok := f.programs[path]
-		if !ok || (p.Category == category && p.Source == "parent") {
+	for _, path := range f.withMembers(paths) {
+		p := f.programs[path]
+		if p.Category == category && p.Source == "parent" {
 			continue
 		}
 		changed = append(changed, p)
@@ -382,9 +396,9 @@ func (f *fakeStore) SetProgramsHidden(paths []string, hidden bool) ([]Program, e
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	changed := []Program{}
-	for _, path := range paths {
-		p, ok := f.programs[path]
-		if !ok || p.Hidden == hidden || p.Category == "system" {
+	for _, path := range f.withMembers(paths) {
+		p := f.programs[path]
+		if p.Hidden == hidden || p.Category == "system" {
 			continue
 		}
 		changed = append(changed, p)
@@ -392,6 +406,229 @@ func (f *fakeStore) SetProgramsHidden(paths []string, hidden bool) ([]Program, e
 		f.programs[path] = p
 	}
 	return changed, nil
+}
+
+// withMembers — как storage.withGroupMembers: пути из списка, у участника группы — все участники
+// группы по пути; без повторов, неизвестных путей нет.
+func (f *fakeStore) withMembers(paths []string) []string {
+	out, seen := []string{}, map[string]bool{}
+	for _, path := range paths {
+		p, ok := f.programs[path]
+		if !ok {
+			continue
+		}
+		list := []string{path}
+		if _, g := f.groups[p.GroupID]; g && p.GroupID != 0 {
+			list = f.memberPaths(p.GroupID)
+		}
+		for _, m := range list {
+			if !seen[m] {
+				seen[m] = true
+				out = append(out, m)
+			}
+		}
+	}
+	return out
+}
+
+// memberPaths — пути участников группы id по порядку.
+func (f *fakeStore) memberPaths(id int64) []string {
+	out := []string{}
+	for path, p := range f.programs {
+		if p.GroupID == id {
+			out = append(out, path)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// groupCandidates — как storage.candidates: будущие участники без повторов; ErrGroupBadMember.
+func (f *fakeStore) groupCandidates(paths []string, group int64) ([]Program, error) {
+	out, seen := []Program{}, map[string]bool{}
+	for _, path := range paths {
+		if seen[path] {
+			continue
+		}
+		seen[path] = true
+		p, ok := f.programs[path]
+		_, waiting := f.pending[path]
+		switch {
+		case !ok || waiting || p.Hidden || p.Category == "system":
+			return nil, ErrGroupBadMember
+		case p.GroupID == group && group != 0:
+			continue
+		case p.GroupID != 0 && f.groups[p.GroupID].ID != 0:
+			return nil, ErrGroupBadMember
+		}
+		out = append(out, f.withGroupName(p))
+	}
+	return out, nil
+}
+
+func (f *fakeStore) joinMembers(list []Program, id int64, category string, hidden bool, at int64) {
+	for _, p := range list {
+		q := f.programs[p.Path]
+		if q.Category != category {
+			q.Category, q.Source, q.DecidedAt = category, "parent", at
+		}
+		q.GroupID, q.Hidden = id, hidden
+		f.programs[p.Path] = q
+	}
+}
+
+func fakeGroupName(name string) bool { n := len([]rune(name)); return n >= 1 && n <= 60 }
+
+func (f *fakeStore) CreateGroup(name string, paths []string, at int64) (int64, []Program, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups || !fakeGroupName(name) {
+		return 0, nil, errFake
+	}
+	list, err := f.groupCandidates(paths, 0)
+	if err != nil {
+		return 0, nil, err
+	}
+	if len(list) < 2 {
+		return 0, nil, errFake
+	}
+	id := f.nextGroup
+	f.nextGroup++
+	f.groups[id] = ProgramGroup{ID: id, Name: name, CreatedAt: at}
+	f.joinMembers(list, id, list[0].Category, list[0].Hidden, at)
+	return id, list, nil
+}
+
+func (f *fakeStore) AddToGroup(groupID int64, paths []string, at int64) ([]Program, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups {
+		return nil, errFake
+	}
+	if _, ok := f.groups[groupID]; !ok {
+		return nil, ErrGroupGone
+	}
+	list, err := f.groupCandidates(paths, groupID)
+	if err != nil {
+		return nil, err
+	}
+	if len(list) == 0 {
+		return []Program{}, nil
+	}
+	cat, hidden := list[0].Category, false
+	if m := f.memberPaths(groupID); len(m) > 0 {
+		cat, hidden = f.programs[m[0]].Category, f.programs[m[0]].Hidden
+	}
+	f.joinMembers(list, groupID, cat, hidden, at)
+	return list, nil
+}
+
+func (f *fakeStore) Ungroup(groupID int64) (ProgramGroup, []Program, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups {
+		return ProgramGroup{}, nil, errFake
+	}
+	g, ok := f.groups[groupID]
+	if !ok {
+		return ProgramGroup{}, nil, ErrGroupGone
+	}
+	prev := []Program{}
+	for _, path := range f.memberPaths(groupID) {
+		p := f.programs[path]
+		prev = append(prev, f.withGroupName(p))
+		p.GroupID = 0
+		f.programs[path] = p
+	}
+	delete(f.groups, groupID)
+	return g, prev, nil
+}
+
+func (f *fakeStore) RenameGroup(groupID int64, name string) (ProgramGroup, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups || !fakeGroupName(name) {
+		return ProgramGroup{}, errFake
+	}
+	g, ok := f.groups[groupID]
+	if !ok {
+		return ProgramGroup{}, ErrGroupGone
+	}
+	f.groups[groupID] = ProgramGroup{ID: g.ID, Name: name, CreatedAt: g.CreatedAt}
+	return g, nil
+}
+
+func (f *fakeStore) RestoreGroup(g ProgramGroup) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups || g.ID <= 0 || !fakeGroupName(g.Name) {
+		return errFake
+	}
+	f.groups[g.ID] = g
+	if g.ID >= f.nextGroup {
+		f.nextGroup = g.ID + 1
+	}
+	return nil
+}
+
+func (f *fakeStore) DeleteGroup(groupID int64) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups {
+		return errFake
+	}
+	if _, ok := f.groups[groupID]; !ok {
+		return ErrGroupGone
+	}
+	delete(f.groups, groupID)
+	for path, p := range f.programs {
+		if p.GroupID == groupID {
+			p.GroupID = 0
+			f.programs[path] = p
+		}
+	}
+	return nil
+}
+
+func (f *fakeStore) ListGroups() ([]ProgramGroup, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups {
+		return nil, errFake
+	}
+	out := []ProgramGroup{}
+	for _, g := range f.groups {
+		out = append(out, g)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		return out[i].Name < out[j].Name || (out[i].Name == out[j].Name && out[i].ID < out[j].ID)
+	})
+	return out, nil
+}
+
+func (f *fakeStore) JoinGroup(p Program, groupID int64) (bool, string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.failGroups {
+		return false, "", errFake
+	}
+	g, ok := f.groups[groupID]
+	if !ok {
+		return false, "", nil
+	}
+	m := f.memberPaths(groupID)
+	if len(m) == 0 || f.programs[m[0]].Hidden {
+		return false, g.Name, nil
+	}
+	if _, exists := f.programs[p.Path]; exists {
+		return false, g.Name, nil
+	}
+	p.Category, p.Source, p.Hidden, p.GroupID, p.GroupName = f.programs[m[0]].Category, "parent", false, groupID, ""
+	if p.Path == "" || p.Name == "" {
+		return false, "", errFake
+	}
+	f.putProgram(p)
+	return true, g.Name, nil
 }
 
 func (f *fakeStore) DeleteProgram(path string) error {

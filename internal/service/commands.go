@@ -286,6 +286,10 @@ func init() {
 		ipc.CmdUndoProgram:         {parentToken(true), (*Service).hUndoProgram},
 		ipc.CmdSetProgramsHidden:   {parentToken(true), (*Service).hSetProgramsHidden},
 		ipc.CmdRenameProgram:       {parentToken(true), (*Service).hRenameProgram},
+		ipc.CmdGroupCreate:         {parentToken(true), (*Service).hGroupCreate},
+		ipc.CmdGroupAdd:            {parentToken(true), (*Service).hGroupAdd},
+		ipc.CmdGroupUngroup:        {parentToken(true), (*Service).hGroupUngroup},
+		ipc.CmdGroupUndo:           {parentToken(true), (*Service).hUndoProgram}, // слот отмены один (PL-83)
 		ipc.CmdScanPrograms:        {and(elevated(), unconfiguredCheck()), (*Service).hScanPrograms},
 
 		// M4: сайты (FR-21) — только родитель; программы «до обновления» — только тестовый режим.

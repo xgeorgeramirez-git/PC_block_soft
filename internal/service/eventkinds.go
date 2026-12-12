@@ -38,9 +38,13 @@ const (
 const (
 	evProgramDecided         = "program_decided"
 	evProgramUndone          = "program_undone"
-	evProgramHidden          = "program_hidden"  // вы скрыли программу (D-57)
-	evProgramShown           = "program_shown"   // вы снова показали программу (D-57)
-	evProgramRenamed         = "program_renamed" // вы переименовали программу (D-59)
+	evProgramHidden          = "program_hidden"          // вы скрыли программу (D-57)
+	evProgramShown           = "program_shown"           // вы снова показали программу (D-57)
+	evProgramRenamed         = "program_renamed"         // вы переименовали программу (D-59)
+	evGroupCreated           = "program_group_created"   // вы объединили программы в группу (FR-50)
+	evGroupAdded             = "program_group_added"     // вы добавили программы в группу (FR-50)
+	evGroupUngrouped         = "program_group_ungrouped" // вы разъединили группу (FR-50)
+	evGroupJoined            = "program_group_joined"    // новая версия участника вошла в группу сама (R-6)
 	evProgramPending         = "program_pending"
 	evProgramForbiddenTry    = "program_forbidden_try"
 	evProgramAutoClosed      = "program_auto_closed" // запрещённая запустилась сама и закрыта (D-65): не нарушение
@@ -101,6 +105,7 @@ var allEventKinds = []string{
 	// Программы и сайты.
 	evProgramDecided, evProgramUndone, evProgramHidden, evProgramShown, evProgramRenamed, evProgramPending,
 	evProgramAutoClosed, evProgramClosedGames, evProgramClosedStudyOnly,
+	evGroupCreated, evGroupAdded, evGroupUngrouped, evGroupJoined,
 	evSiteClosedVideo, evSiteClosedStudyOnly, evSiteUnread, evSiteAdded, evSiteMoved, evSiteRemoved,
 	evSiteAdultFilter, evBraveRestored,
 	evStartupNew, evStartupDecided, evStartupClosed,

@@ -1707,6 +1707,439 @@
       "field": "minutes"
     }
   },
+  "GroupAdd": {
+    "request": {
+      "groupId": 3,
+      "paths": [
+        "c:\\program files\\minecraft launcher\\mc-helper.exe"
+      ]
+    },
+    "reply": {
+      "ok": true,
+      "payload": {
+        "message": "Программа добавлена в «Minecraft»",
+        "undoId": "p-8",
+        "undoUntilMs": 1760000010000,
+        "programs": {
+          "pending": [
+            {
+              "path": "c:\\users\\миша\\downloads\\supergame.exe",
+              "name": "SuperGame",
+              "publisher": "Без подписи издателя",
+              "description": "Super Game",
+              "attempts": 4,
+              "lastAttemptAt": 1759996400000,
+              "wasCategory": "games",
+              "byChild": [
+                {
+                  "childId": 1,
+                  "name": "Миша",
+                  "attempts": 3
+                },
+                {
+                  "childId": 2,
+                  "name": "Даша",
+                  "attempts": 1
+                }
+              ]
+            }
+          ],
+          "programs": [
+            {
+              "path": "c:\\program files\\bravesoftware\\brave-browser\\application\\brave.exe",
+              "name": "Brave",
+              "fileName": "",
+              "publisher": "Brave Software, Inc.",
+              "category": "other",
+              "source": "snapshot",
+              "weekS": 5400,
+              "hidden": false
+            },
+            {
+              "path": "group:3",
+              "name": "Minecraft",
+              "fileName": "",
+              "publisher": "Mojang",
+              "category": "games",
+              "source": "parent",
+              "weekS": 6000,
+              "hidden": false,
+              "groupId": 3,
+              "members": [
+                {
+                  "path": "c:\\users\\миша\\appdata\\roaming\\.minecraft\\runtime\\java-runtime-gamma\\bin\\javaw.exe",
+                  "name": "javaw",
+                  "fileName": "",
+                  "publisher": "Eclipse Adoptium",
+                  "category": "games",
+                  "source": "parent",
+                  "weekS": 3600,
+                  "hidden": false,
+                  "groupId": 3
+                },
+                {
+                  "path": "c:\\program files\\minecraft launcher\\mc-helper.exe",
+                  "name": "mc-helper",
+                  "fileName": "",
+                  "publisher": "Без подписи издателя",
+                  "category": "games",
+                  "source": "parent",
+                  "weekS": 0,
+                  "hidden": false,
+                  "groupId": 3
+                },
+                {
+                  "path": "c:\\program files\\minecraft launcher\\minecraftlauncher.exe",
+                  "name": "Minecraft Launcher",
+                  "fileName": "",
+                  "publisher": "Mojang",
+                  "category": "games",
+                  "source": "catalog",
+                  "weekS": 2400,
+                  "hidden": false,
+                  "groupId": 3
+                }
+              ]
+            }
+          ],
+          "children": [
+            {
+              "childId": 1,
+              "name": "Миша"
+            },
+            {
+              "childId": 2,
+              "name": "Даша"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "GroupCreate": {
+    "request": {
+      "name": "Minecraft",
+      "paths": [
+        "c:\\program files\\minecraft launcher\\minecraftlauncher.exe",
+        "c:\\users\\миша\\appdata\\roaming\\.minecraft\\runtime\\java-runtime-gamma\\bin\\javaw.exe"
+      ]
+    },
+    "reply": {
+      "ok": true,
+      "payload": {
+        "message": "Программы объединены в «Minecraft»",
+        "undoId": "p-7",
+        "undoUntilMs": 1760000010000,
+        "programs": {
+          "pending": [
+            {
+              "path": "c:\\users\\миша\\downloads\\supergame.exe",
+              "name": "SuperGame",
+              "publisher": "Без подписи издателя",
+              "description": "Super Game",
+              "attempts": 4,
+              "lastAttemptAt": 1759996400000,
+              "wasCategory": "games",
+              "byChild": [
+                {
+                  "childId": 1,
+                  "name": "Миша",
+                  "attempts": 3
+                },
+                {
+                  "childId": 2,
+                  "name": "Даша",
+                  "attempts": 1
+                }
+              ]
+            }
+          ],
+          "programs": [
+            {
+              "path": "c:\\program files\\bravesoftware\\brave-browser\\application\\brave.exe",
+              "name": "Brave",
+              "fileName": "",
+              "publisher": "Brave Software, Inc.",
+              "category": "other",
+              "source": "snapshot",
+              "weekS": 5400,
+              "hidden": false
+            },
+            {
+              "path": "group:3",
+              "name": "Minecraft",
+              "fileName": "",
+              "publisher": "Mojang",
+              "category": "games",
+              "source": "parent",
+              "weekS": 6000,
+              "hidden": false,
+              "groupId": 3,
+              "members": [
+                {
+                  "path": "c:\\users\\миша\\appdata\\roaming\\.minecraft\\runtime\\java-runtime-gamma\\bin\\javaw.exe",
+                  "name": "javaw",
+                  "fileName": "",
+                  "publisher": "Eclipse Adoptium",
+                  "category": "games",
+                  "source": "parent",
+                  "weekS": 3600,
+                  "hidden": false,
+                  "groupId": 3
+                },
+                {
+                  "path": "c:\\program files\\minecraft launcher\\mc-helper.exe",
+                  "name": "mc-helper",
+                  "fileName": "",
+                  "publisher": "Без подписи издателя",
+                  "category": "games",
+                  "source": "parent",
+                  "weekS": 0,
+                  "hidden": false,
+                  "groupId": 3
+                },
+                {
+                  "path": "c:\\program files\\minecraft launcher\\minecraftlauncher.exe",
+                  "name": "Minecraft Launcher",
+                  "fileName": "",
+                  "publisher": "Mojang",
+                  "category": "games",
+                  "source": "catalog",
+                  "weekS": 2400,
+                  "hidden": false,
+                  "groupId": 3
+                }
+              ]
+            }
+          ],
+          "children": [
+            {
+              "childId": 1,
+              "name": "Миша"
+            },
+            {
+              "childId": 2,
+              "name": "Даша"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "GroupCreate#name": {
+    "request": {
+      "name": " ",
+      "paths": [
+        "c:\\a.exe",
+        "c:\\b.exe"
+      ]
+    },
+    "reply": {
+      "ok": false,
+      "error": "Введите название",
+      "field": "name"
+    }
+  },
+  "GroupCreate#pending": {
+    "request": {
+      "name": "Игра",
+      "paths": [
+        "c:\\a.exe",
+        "c:\\users\\миша\\downloads\\supergame.exe"
+      ]
+    },
+    "reply": {
+      "ok": false,
+      "error": "Сначала решите, что это за программа"
+    }
+  },
+  "GroupUndo": {
+    "request": {
+      "undoId": "p-7"
+    },
+    "reply": {
+      "ok": true,
+      "payload": {
+        "message": "Решение отменено",
+        "programs": {
+          "pending": [
+            {
+              "path": "c:\\users\\миша\\downloads\\supergame.exe",
+              "name": "SuperGame",
+              "publisher": "Без подписи издателя",
+              "description": "Super Game",
+              "attempts": 4,
+              "lastAttemptAt": 1759996400000,
+              "wasCategory": "games",
+              "byChild": [
+                {
+                  "childId": 1,
+                  "name": "Миша",
+                  "attempts": 3
+                },
+                {
+                  "childId": 2,
+                  "name": "Даша",
+                  "attempts": 1
+                }
+              ]
+            }
+          ],
+          "programs": [
+            {
+              "path": "c:\\program files\\bravesoftware\\brave-browser\\application\\brave.exe",
+              "name": "Brave",
+              "fileName": "",
+              "publisher": "Brave Software, Inc.",
+              "category": "other",
+              "source": "snapshot",
+              "weekS": 5400,
+              "hidden": false
+            },
+            {
+              "path": "c:\\program files\\minecraft launcher\\minecraftlauncher.exe",
+              "name": "Minecraft Launcher",
+              "fileName": "",
+              "publisher": "Mojang",
+              "category": "games",
+              "source": "catalog",
+              "weekS": 0,
+              "hidden": false
+            },
+            {
+              "path": "c:\\program files\\epic games\\stalker2\\stalker2.exe",
+              "name": "Stalker2",
+              "fileName": "",
+              "publisher": "Epic Games",
+              "category": "games",
+              "source": "parent",
+              "weekS": 0,
+              "hidden": true
+            },
+            {
+              "path": "c:\\program files\\epic games\\stalker2\\binaries\\win64\\stalker2-win64-shipping.exe",
+              "name": "Сталкер 2",
+              "fileName": "Stalker2-Win64-Shipping",
+              "publisher": "GSC Game World",
+              "category": "games",
+              "source": "catalog",
+              "weekS": 7200,
+              "hidden": false
+            }
+          ],
+          "children": [
+            {
+              "childId": 1,
+              "name": "Миша"
+            },
+            {
+              "childId": 2,
+              "name": "Даша"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "GroupUngroup": {
+    "request": {
+      "groupId": 3
+    },
+    "reply": {
+      "ok": true,
+      "payload": {
+        "message": "Группа «Minecraft» разъединена",
+        "undoId": "p-9",
+        "undoUntilMs": 1760000010000,
+        "programs": {
+          "pending": [
+            {
+              "path": "c:\\users\\миша\\downloads\\supergame.exe",
+              "name": "SuperGame",
+              "publisher": "Без подписи издателя",
+              "description": "Super Game",
+              "attempts": 4,
+              "lastAttemptAt": 1759996400000,
+              "wasCategory": "games",
+              "byChild": [
+                {
+                  "childId": 1,
+                  "name": "Миша",
+                  "attempts": 3
+                },
+                {
+                  "childId": 2,
+                  "name": "Даша",
+                  "attempts": 1
+                }
+              ]
+            }
+          ],
+          "programs": [
+            {
+              "path": "c:\\program files\\bravesoftware\\brave-browser\\application\\brave.exe",
+              "name": "Brave",
+              "fileName": "",
+              "publisher": "Brave Software, Inc.",
+              "category": "other",
+              "source": "snapshot",
+              "weekS": 5400,
+              "hidden": false
+            },
+            {
+              "path": "c:\\program files\\minecraft launcher\\minecraftlauncher.exe",
+              "name": "Minecraft Launcher",
+              "fileName": "",
+              "publisher": "Mojang",
+              "category": "games",
+              "source": "catalog",
+              "weekS": 0,
+              "hidden": false
+            },
+            {
+              "path": "c:\\program files\\epic games\\stalker2\\stalker2.exe",
+              "name": "Stalker2",
+              "fileName": "",
+              "publisher": "Epic Games",
+              "category": "games",
+              "source": "parent",
+              "weekS": 0,
+              "hidden": true
+            },
+            {
+              "path": "c:\\program files\\epic games\\stalker2\\binaries\\win64\\stalker2-win64-shipping.exe",
+              "name": "Сталкер 2",
+              "fileName": "Stalker2-Win64-Shipping",
+              "publisher": "GSC Game World",
+              "category": "games",
+              "source": "catalog",
+              "weekS": 7200,
+              "hidden": false
+            }
+          ],
+          "children": [
+            {
+              "childId": 1,
+              "name": "Миша"
+            },
+            {
+              "childId": 2,
+              "name": "Даша"
+            }
+          ]
+        }
+      }
+    }
+  },
+  "GroupUngroup#gone": {
+    "request": {
+      "groupId": 99
+    },
+    "reply": {
+      "ok": false,
+      "error": "Такой группы уже нет. Обновите список"
+    }
+  },
   "GuardClosing": {
     "reply": {
       "ok": true,
