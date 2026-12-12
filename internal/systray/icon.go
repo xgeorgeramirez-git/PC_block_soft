@@ -28,8 +28,27 @@ type glyph struct {
 	rows []uint32
 }
 
-// face — набор знаков одного размера значка. Растр рисуется целыми пикселями, без
-// сглаживания; scale — целое увеличение (32 px это удвоенный набор 16 px).
+// mustGlyph строит знак из строк растра («X» — пиксель, «.» — пусто); строки одной длины.
+func mustGlyph(mid bool, rows ...string) glyph {
+	g := glyph{w: len(rows[0]), mid: mid}
+	for _, r := range rows {
+		if len(r) != g.w {
+			panic("systray: строки знака разной длины: " + r)
+		}
+		var bits uint32
+		for _, c := range r {
+			bits <<= 1
+			if c == 'X' {
+				bits |= 1
+			}
+		}
+		g.rows = append(g.rows, bits)
+	}
+	return g
+}
+
+// face — набор знаков одного размера. Растр рисуется целыми пикселями, без сглаживания;
+// scale — целое увеличение (32 px — удвоенный набор 9 строк).
 type face struct {
 	glyphs map[rune]glyph
 	lineH  int // высота цифр в пикселях растра
@@ -37,515 +56,91 @@ type face struct {
 	scale  int
 }
 
-// Набор 16 px: цифры 4×10, «ч» 4×8, «∞» 12×8, штрих 1 px. Три знака («24ч») занимают
-// ровно 14 px — всё место внутри обводки 1 px.
-var glyphs16 = map[rune]glyph{
-	'0': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'1': {w: 4, rows: []uint32{
-		0b0010, // ..X.
-		0b0110, // .XX.
-		0b1010, // X.X.
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b1111, // XXXX
-	}},
-	'2': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0010, // ..X.
-		0b0100, // .X..
-		0b1000, // X...
-		0b1000, // X...
-		0b1000, // X...
-		0b1111, // XXXX
-	}},
-	'3': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0110, // .XX.
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'4': {w: 4, rows: []uint32{
-		0b0001, // ...X
-		0b0011, // ..XX
-		0b0101, // .X.X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1111, // XXXX
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-	}},
-	'5': {w: 4, rows: []uint32{
-		0b1111, // XXXX
-		0b1000, // X...
-		0b1000, // X...
-		0b1000, // X...
-		0b1110, // XXX.
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'6': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b1000, // X...
-		0b1000, // X...
-		0b1110, // XXX.
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'7': {w: 4, rows: []uint32{
-		0b1111, // XXXX
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0010, // ..X.
-		0b0010, // ..X.
-		0b0100, // .X..
-		0b0100, // .X..
-		0b0100, // .X..
-		0b0100, // .X..
-		0b0100, // .X..
-	}},
-	'8': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'9': {w: 4, rows: []uint32{
-		0b0110, // .XX.
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0111, // .XXX
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-		0b1001, // X..X
-		0b0110, // .XX.
-	}},
-	'ч': {w: 4, rows: []uint32{
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b1001, // X..X
-		0b0111, // .XXX
-		0b0001, // ...X
-		0b0001, // ...X
-		0b0001, // ...X
-	}},
-	'∞': {w: 12, mid: true, rows: []uint32{
-		0b011000000110, // .XX......XX.
-		0b100100001001, // X..X....X..X
-		0b100010010001, // X...X..X...X
-		0b100001100001, // X....XX....X
-		0b100001100001, // X....XX....X
-		0b100010010001, // X...X..X...X
-		0b100100001001, // X..X....X..X
-		0b011000000110, // .XX......XX.
-	}},
+// Шрифты — жирные округлые цифры макета (Rubik 900, вариант А): штрих не тоньше 2 px.
+// «ч» — строчная, ниже цифр и без косой «4», чтобы «2ч» не читалось как «24» (Ruling T8-5).
+
+// Жирный набор 9 строк (16 px, удвоенный — 32 px): цифры 5×9, штрих 2 px; «ч» 5×6 строчная, ниже цифр; «∞» 11×6 — две петли с перемычкой.
+var glyphsB9 = map[rune]glyph{
+	'0': mustGlyph(false, ".XXX.", "XXXXX", "XX.XX", "XX.XX", "XX.XX", "XX.XX", "XX.XX", "XXXXX", ".XXX."),
+	'1': mustGlyph(false, "..XX.", ".XXX.", "XXXX.", "..XX.", "..XX.", "..XX.", "..XX.", "..XX.", "..XX."),
+	'2': mustGlyph(false, ".XXX.", "XXXXX", "XX.XX", "...XX", "..XXX", ".XXX.", "XXX..", "XXXXX", "XXXXX"),
+	'3': mustGlyph(false, ".XXX.", "XXXXX", "...XX", "..XXX", "..XXX", "...XX", "...XX", "XXXXX", ".XXX."),
+	'4': mustGlyph(false, "...XX", "..XXX", ".XXXX", "XX.XX", "XXXXX", "XXXXX", "...XX", "...XX", "...XX"),
+	'5': mustGlyph(false, "XXXXX", "XXXXX", "XX...", "XXXX.", "XXXXX", "...XX", "...XX", "XXXXX", "XXXX."),
+	'6': mustGlyph(false, ".XXX.", "XXXX.", "XX...", "XXXX.", "XXXXX", "XX.XX", "XX.XX", "XXXXX", ".XXX."),
+	'7': mustGlyph(false, "XXXXX", "XXXXX", "...XX", "..XXX", "..XX.", ".XXX.", ".XX..", ".XX..", ".XX.."),
+	'8': mustGlyph(false, ".XXX.", "XXXXX", "XX.XX", "XXXXX", ".XXX.", "XXXXX", "XX.XX", "XXXXX", ".XXX."),
+	'9': mustGlyph(false, ".XXX.", "XXXXX", "XX.XX", "XX.XX", "XXXXX", ".XXXX", "...XX", ".XXXX", ".XXX."),
+	'ч': mustGlyph(false, "XX.XX", "XX.XX", "XXXXX", ".XXXX", "...XX", "...XX"),
+	'∞': mustGlyph(true, ".XXX...XXX.", "XX.XX.XX.XX", "XX..XXX..XX", "XX..XXX..XX", "XX.XX.XX.XX", ".XXX...XXX."),
 }
 
-// Набор 24 px: цифры 6×14, «ч» 6×12, «∞» 18×12, штрих 2 px. Три знака с промежутком 1 px
-// занимают 20 px — всё место внутри обводки 2 px; промежуток закрывает тёмная обводка цифр.
-var glyphs24 = map[rune]glyph{
-	'0': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'1': {w: 6, rows: []uint32{
-		0b001100, // ..XX..
-		0b011100, // .XXX..
-		0b111100, // XXXX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b001100, // ..XX..
-		0b111111, // XXXXXX
-		0b111111, // XXXXXX
-	}},
-	'2': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000111, // ...XXX
-		0b001110, // ..XXX.
-		0b011100, // .XXX..
-		0b111000, // XXX...
-		0b110000, // XX....
-		0b110000, // XX....
-		0b110000, // XX....
-		0b111111, // XXXXXX
-		0b111111, // XXXXXX
-	}},
-	'3': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b001110, // ..XXX.
-		0b001110, // ..XXX.
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'4': {w: 6, rows: []uint32{
-		0b000011, // ....XX
-		0b000111, // ...XXX
-		0b001111, // ..XXXX
-		0b011011, // .XX.XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b111111, // XXXXXX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-	}},
-	'5': {w: 6, rows: []uint32{
-		0b111111, // XXXXXX
-		0b111111, // XXXXXX
-		0b110000, // XX....
-		0b110000, // XX....
-		0b110000, // XX....
-		0b111110, // XXXXX.
-		0b111111, // XXXXXX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'6': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b110000, // XX....
-		0b110000, // XX....
-		0b111110, // XXXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'7': {w: 6, rows: []uint32{
-		0b111111, // XXXXXX
-		0b111111, // XXXXXX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000111, // ...XXX
-		0b000110, // ...XX.
-		0b001110, // ..XXX.
-		0b001100, // ..XX..
-		0b011100, // .XXX..
-		0b011000, // .XX...
-		0b011000, // .XX...
-		0b011000, // .XX...
-		0b011000, // .XX...
-		0b011000, // .XX...
-	}},
-	'8': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b011110, // .XXXX.
-		0b011110, // .XXXX.
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'9': {w: 6, rows: []uint32{
-		0b011110, // .XXXX.
-		0b111111, // XXXXXX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011111, // .XXXXX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011110, // .XXXX.
-	}},
-	'ч': {w: 6, rows: []uint32{
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b110011, // XX..XX
-		0b111111, // XXXXXX
-		0b011111, // .XXXXX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-		0b000011, // ....XX
-	}},
-	'∞': {w: 18, mid: true, rows: []uint32{
-		0b001110000000011100, // ..XXX........XXX..
-		0b011111000000111110, // .XXXXX......XXXXX.
-		0b111011100001110111, // XXX.XXX....XXX.XXX
-		0b110001110011100011, // XX...XXX..XXX...XX
-		0b110000111111000011, // XX....XXXXXX....XX
-		0b110000011110000011, // XX.....XXXX.....XX
-		0b110000011110000011, // XX.....XXXX.....XX
-		0b110000111111000011, // XX....XXXXXX....XX
-		0b110001110011100011, // XX...XXX..XXX...XX
-		0b111011100001110111, // XXX.XXX....XXX.XXX
-		0b011111000000111110, // .XXXXX......XXXXX.
-		0b001110000000011100, // ..XXX........XXX..
-	}},
+// Жирный набор 12 строк (20 px; «99ч» на 32 px): цифры 6×12, штрих 2 px, просвет 2; «ч» 6×8; «∞» 14×8.
+var glyphsB12 = map[rune]glyph{
+	'0': mustGlyph(false, ".XXXX.", "XXXXXX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'1': mustGlyph(false, "...XX.", "..XXX.", ".XXXX.", "XX.XX.", "...XX.", "...XX.", "...XX.", "...XX.", "...XX.", "...XX.", "...XX.", "...XX."),
+	'2': mustGlyph(false, ".XXXX.", "XXXXXX", "XX..XX", "....XX", "...XXX", "..XXX.", ".XXX..", "XXX...", "XX....", "XX....", "XXXXXX", "XXXXXX"),
+	'3': mustGlyph(false, ".XXXX.", "XXXXXX", "XX..XX", "....XX", "...XXX", "..XXX.", "..XXXX", "....XX", "....XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'4': mustGlyph(false, "....XX", "...XXX", "..XXXX", ".XX.XX", "XX..XX", "XX..XX", "XXXXXX", "XXXXXX", "....XX", "....XX", "....XX", "....XX"),
+	'5': mustGlyph(false, "XXXXXX", "XXXXXX", "XX....", "XX....", "XXXXX.", "XXXXXX", "....XX", "....XX", "....XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'6': mustGlyph(false, ".XXXX.", "XXXXX.", "XX....", "XX....", "XXXXX.", "XXXXXX", "XX..XX", "XX..XX", "XX..XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'7': mustGlyph(false, "XXXXXX", "XXXXXX", "....XX", "....XX", "...XXX", "...XX.", "..XXX.", "..XX..", "..XX..", "..XX..", "..XX..", "..XX.."),
+	'8': mustGlyph(false, ".XXXX.", "XXXXXX", "XX..XX", "XX..XX", "XXXXXX", ".XXXX.", "XXXXXX", "XX..XX", "XX..XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'9': mustGlyph(false, ".XXXX.", "XXXXXX", "XX..XX", "XX..XX", "XX..XX", "XXXXXX", ".XXXXX", "....XX", "....XX", "XX..XX", "XXXXXX", ".XXXX."),
+	'ч': mustGlyph(false, "XX..XX", "XX..XX", "XX..XX", "XXXXXX", ".XXXXX", "....XX", "....XX", "....XX"),
+	'∞': mustGlyph(true, ".XXXX....XXXX.", "XXXXXX..XXXXXX", "XX..XX..XX..XX", "XX...XXXX...XX", "XX...XXXX...XX", "XX..XX..XX..XX", "XXXXXX..XXXXXX", ".XXXX....XXXX."),
 }
 
-// Набор 20 px: цифры 5×12, «ч» 5×10, «∞» 14×8, штрих 2 px. Три знака занимают 17 px из 18.
-var glyphs20 = map[rune]glyph{
-	'0': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'1': {w: 5, rows: []uint32{
-		0b00110, // ..XX.
-		0b01110, // .XXX.
-		0b11110, // XXXX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b00110, // ..XX.
-		0b11111, // XXXXX
-		0b11111, // XXXXX
-	}},
-	'2': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00111, // ..XXX
-		0b01110, // .XXX.
-		0b11100, // XXX..
-		0b11000, // XX...
-		0b11000, // XX...
-		0b11111, // XXXXX
-		0b11111, // XXXXX
-	}},
-	'3': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b01110, // .XXX.
-		0b01110, // .XXX.
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'4': {w: 5, rows: []uint32{
-		0b00011, // ...XX
-		0b00111, // ..XXX
-		0b01111, // .XXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b11111, // XXXXX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-	}},
-	'5': {w: 5, rows: []uint32{
-		0b11111, // XXXXX
-		0b11111, // XXXXX
-		0b11000, // XX...
-		0b11000, // XX...
-		0b11110, // XXXX.
-		0b11111, // XXXXX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'6': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11000, // XX...
-		0b11000, // XX...
-		0b11110, // XXXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'7': {w: 5, rows: []uint32{
-		0b11111, // XXXXX
-		0b11111, // XXXXX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00111, // ..XXX
-		0b00110, // ..XX.
-		0b01110, // .XXX.
-		0b01100, // .XX..
-		0b01100, // .XX..
-		0b01100, // .XX..
-		0b01100, // .XX..
-		0b01100, // .XX..
-	}},
-	'8': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'9': {w: 5, rows: []uint32{
-		0b01110, // .XXX.
-		0b11111, // XXXXX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01111, // .XXXX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01110, // .XXX.
-	}},
-	'ч': {w: 5, rows: []uint32{
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11011, // XX.XX
-		0b11111, // XXXXX
-		0b01111, // .XXXX
-		0b00011, // ...XX
-		0b00011, // ...XX
-		0b00011, // ...XX
-	}},
-	'∞': {w: 14, mid: true, rows: []uint32{
-		0b01111000011110, // .XXXX....XXXX.
-		0b11111100111111, // XXXXXX..XXXXXX
-		0b11001111110011, // XX..XXXXXX..XX
-		0b11000111100011, // XX...XXXX...XX
-		0b11000111100011, // XX...XXXX...XX
-		0b11001111110011, // XX..XXXXXX..XX
-		0b11111100111111, // XXXXXX..XXXXXX
-		0b01111000011110, // .XXXX....XXXX.
-	}},
+// Жирный набор 14 строк (24 px): цифры 7×14, штрих 3 px; «ч» 7×10; «∞» берётся из набора 12 строк.
+var glyphsB14 = map[rune]glyph{
+	'0': mustGlyph(false, ".XXXXX.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'1': mustGlyph(false, "..XXX..", ".XXXX..", "XXXXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX.."),
+	'2': mustGlyph(false, ".XXXXX.", "XXXXXXX", "XXX.XXX", "....XXX", "....XXX", "...XXXX", "..XXXX.", ".XXXX..", "XXXX...", "XXX....", "XXX....", "XXX....", "XXXXXXX", "XXXXXXX"),
+	'3': mustGlyph(false, ".XXXXX.", "XXXXXXX", "XXX.XXX", "....XXX", "....XXX", "..XXXX.", "..XXXX.", "....XXX", "....XXX", "....XXX", "....XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'4': mustGlyph(false, "....XXX", "...XXXX", "..XXXXX", ".XXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", "XXXXXXX", "....XXX", "....XXX", "....XXX", "....XXX", "....XXX"),
+	'5': mustGlyph(false, "XXXXXXX", "XXXXXXX", "XXX....", "XXX....", "XXX....", "XXXXXX.", "XXXXXXX", "....XXX", "....XXX", "....XXX", "....XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'6': mustGlyph(false, ".XXXXX.", "XXXXXX.", "XXX....", "XXX....", "XXX....", "XXXXXX.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'7': mustGlyph(false, "XXXXXXX", "XXXXXXX", "....XXX", "....XXX", "...XXXX", "...XXX.", "..XXXX.", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX..", "..XXX.."),
+	'8': mustGlyph(false, ".XXXXX.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", ".XXXXX.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'9': mustGlyph(false, ".XXXXX.", "XXXXXXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", ".XXXXXX", "....XXX", "....XXX", "XXX.XXX", "XXXXXXX", ".XXXXX."),
+	'ч': mustGlyph(false, "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXX.XXX", "XXXXXXX", ".XXXXXX", "....XXX", "....XXX", "....XXX"),
+}
+
+// Узкий набор 7 строк — только для трёх знаков на 16 px («10ч»…«99ч», 10 часов и больше; Ruling T8-6): цифры 3×7, «ч» 3×5.
+var glyphsN7 = map[rune]glyph{
+	'0': mustGlyph(false, "XXX", "X.X", "X.X", "X.X", "X.X", "X.X", "XXX"),
+	'1': mustGlyph(false, ".X.", "XX.", ".X.", ".X.", ".X.", ".X.", "XXX"),
+	'2': mustGlyph(false, "XXX", "..X", "..X", "XXX", "X..", "X..", "XXX"),
+	'3': mustGlyph(false, "XXX", "..X", "..X", "XXX", "..X", "..X", "XXX"),
+	'4': mustGlyph(false, "..X", ".XX", "X.X", "XXX", "..X", "..X", "..X"),
+	'5': mustGlyph(false, "XXX", "X..", "X..", "XXX", "..X", "..X", "XXX"),
+	'6': mustGlyph(false, "XXX", "X..", "X..", "XXX", "X.X", "X.X", "XXX"),
+	'7': mustGlyph(false, "XXX", "..X", "..X", ".X.", ".X.", ".X.", ".X."),
+	'8': mustGlyph(false, "XXX", "X.X", "X.X", "XXX", "X.X", "X.X", "XXX"),
+	'9': mustGlyph(false, "XXX", "X.X", "X.X", "XXX", "..X", "..X", "XXX"),
+	'ч': mustGlyph(false, "X.X", "X.X", "XXX", "..X", "..X"),
+}
+
+// chNarrow — узкая «ч» 4×6 набора 9 строк для трёх знаков на 20 и 24 px («99ч» в 16 px шириной).
+var chNarrow = mustGlyph(false, "X.XX", "X.XX", "XXXX", ".XXX", "..XX", "..XX")
+
+// with — копия набора с заменой одного знака.
+func with(gs map[rune]glyph, r rune, g glyph) map[rune]glyph {
+	out := make(map[rune]glyph, len(gs))
+	for k, v := range gs {
+		out[k] = v
+	}
+	out[r] = g
+	return out
 }
 
 var (
-	face16 = face{glyphs: glyphs16, lineH: 10, gap: 1, scale: 1}
-	face20 = face{glyphs: glyphs20, lineH: 12, gap: 1, scale: 1}
-	face24 = face{glyphs: glyphs24, lineH: 14, gap: 1, scale: 1}
-	face32 = face{glyphs: glyphs16, lineH: 10, gap: 1, scale: 2}
+	faceB9   = face{glyphs: glyphsB9, lineH: 9, gap: 1, scale: 1}
+	faceB9N  = face{glyphs: with(glyphsB9, 'ч', chNarrow), lineH: 9, gap: 1, scale: 1}
+	faceB9x2 = face{glyphs: glyphsB9, lineH: 9, gap: 1, scale: 2}
+	faceB12  = face{glyphs: glyphsB12, lineH: 12, gap: 1, scale: 1}
+	faceB14  = face{glyphs: with(glyphsB14, '∞', glyphsB12['∞']), lineH: 14, gap: 1, scale: 1}
+	faceN7   = face{glyphs: glyphsN7, lineH: 7, gap: 1, scale: 1}
 )
 
 // snapSize приводит любой запрошенный размер к ближайшему из 16, 20, 24, 32; при равном
@@ -563,16 +158,18 @@ func snapSize(px int) int {
 	}
 }
 
-func faceFor(px int) face {
+// facesFor — наборы для размера по порядку: берётся первый, в который надпись влезает
+// целиком; следующие — для трёх знаков («10ч»…«99ч»).
+func facesFor(px int) []face {
 	switch snapSize(px) {
 	case size100:
-		return face16
+		return []face{faceB9, faceN7}
 	case size125:
-		return face20
+		return []face{faceB12, faceB9N, faceN7}
 	case size150:
-		return face24
+		return []face{faceB14, faceB9N, faceN7}
 	default:
-		return face32
+		return []face{faceB9x2, faceB12, faceB9N}
 	}
 }
 
@@ -593,7 +190,7 @@ const (
 	TonePause
 	// ToneForbidden — идут запретные часы: фиолетовый с луной.
 	ToneForbidden
-	// ToneNotChild — учётка не ребёнка: тёмно-синий со щитом.
+	// ToneNotChild — учётка не ребёнка: синий со щитом.
 	ToneNotChild
 )
 
@@ -624,13 +221,15 @@ type tonePaint struct{ base, hi color.RGBA }
 
 // Палитра значка (ТЗ 8.2.1 п. 1, макет plans/design-0.8.7/tray.py). Зелёная основа #12874F, а не
 // #138A4F ТЗ: белое на #138A4F — 4,40:1, меньше 4,5 по NFR-14 (Ruling T8-1); на глаз не отличить.
+// «Не ребёнок» — #4066E0, а не #13287A макета: тёмно-синий сливался с тёмной панелью задач
+// (#1F1F1F, 1,27:1); #4066E0 — 3,29:1 к панели и 5,01:1 к белому щиту (Ruling T8-7).
 var tonePalette = map[IconTone]tonePaint{
 	ToneGreen:     {base: hexRGB(0x12874F), hi: hexRGB(0x2FB46E)},
 	ToneBlue:      {base: hexRGB(0x2552D9), hi: hexRGB(0x5B86FF)},
 	ToneRed:       {base: hexRGB(0xC81E1E), hi: hexRGB(0xF05A5A)},
 	TonePause:     {base: hexRGB(0xFFB800), hi: hexRGB(0xFFE066)},
 	ToneForbidden: {base: hexRGB(0x5B4BDB), hi: hexRGB(0x8A7DFF)},
-	ToneNotChild:  {base: hexRGB(0x13287A), hi: hexRGB(0x3A5DD6)},
+	ToneNotChild:  {base: hexRGB(0x4066E0), hi: hexRGB(0x7D9BFF)},
 	ToneNoData:    {base: hexRGB(0x59616A), hi: hexRGB(0x7D868F)},
 }
 
@@ -659,14 +258,15 @@ type iconGeom struct {
 	labelTop int     // верх строки цифр
 	gradEnd  float64 // где градиент «блик → основа» доходит до основы
 	outline  bool    // тёмная обводка цифр 1 px (на 24 и 32)
-	f        face
+	pad      int     // от обводки кнопки до белого: 1 px основы, плюс 1 px обводки цифр
+	faces    []face
 }
 
 func geomFor(px int) iconGeom {
 	px = snapSize(px)
-	g := iconGeom{px: px, s: float64(px) / 32, border: 1, f: faceFor(px)}
+	g := iconGeom{px: px, s: float64(px) / 32, border: 1, pad: 1, faces: facesFor(px)}
 	if px >= size150 {
-		g.border, g.outline = 2, true
+		g.border, g.outline, g.pad = 2, true, 2
 	}
 	g.radius = 9 * g.s
 	// На 16 и 20 px цифры без обводки: радиус макета (4,5 и 5,6) срезал бы углы надписи во всю
@@ -827,29 +427,52 @@ func (f face) labelWidth(gs []glyph) int {
 	return w
 }
 
-// drawLabel рисует белую надпись по центру кнопки, под бликом; на 24 и 32 px — с тёмной обводкой.
-func drawLabel(c *canvas, g iconGeom, label string) {
-	f := g.f
+// glyphsOf — знаки надписи, которые есть в наборе; остальные пропускаются.
+func (f face) glyphsOf(label string) []glyph {
 	var gs []glyph
 	for _, r := range label {
 		if gl, ok := f.glyphs[r]; ok {
 			gs = append(gs, gl)
 		}
 	}
-	room := g.px - 2*g.border
+	return gs
+}
+
+// pickFace — первый набор, в который надпись влезает шириной room; если ни один, — первый
+// набор с надписью, укороченной справа.
+func pickFace(faces []face, label string, room int) (face, []glyph) {
+	for _, f := range faces {
+		if gs := f.glyphsOf(label); len(gs) > 0 && f.labelWidth(gs) <= room {
+			return f, gs
+		}
+	}
+	f := faces[0]
+	gs := f.glyphsOf(label)
 	for len(gs) > 1 && f.labelWidth(gs) > room {
 		gs = gs[:len(gs)-1]
 	}
 	if len(gs) == 0 || f.labelWidth(gs) > room {
+		return f, nil
+	}
+	return f, gs
+}
+
+// drawLabel рисует белую надпись по центру места под бликом: от обводки кнопки не ближе
+// 1 px основы (на 24 и 32 px ещё и тёмная обводка цифр 1 px).
+func drawLabel(c *canvas, g iconGeom, label string) {
+	lo, hi := g.border+g.pad, g.px-1-g.border-g.pad // крайние столбцы и нижний ряд белого
+	f, gs := pickFace(g.faces, label, hi-lo+1)
+	if len(gs) == 0 {
 		return
 	}
 	mask := make([]bool, g.px*g.px)
+	lineTop := g.labelTop + (hi-g.labelTop+1-f.lineH*f.scale)/2
 	x := (g.px - f.labelWidth(gs)) / 2
 	for _, gl := range gs {
 		free := (f.lineH - len(gl.rows)) * f.scale // свободное место в строке набора
-		y := g.labelTop + free
+		y := lineTop + free
 		if gl.mid {
-			y = g.labelTop + free/2
+			y = lineTop + free/2
 		}
 		markGlyph(mask, g.px, gl, x, y, f.scale)
 		x += (gl.w + f.gap) * f.scale

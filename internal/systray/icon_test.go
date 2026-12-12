@@ -19,18 +19,21 @@ var (
 	iconSizes = []int{16, 20, 24, 32}
 	// borderPx — толщина обводки кнопки: 1 px на 16 и 20, 2 px на 24 и 32 (план T8).
 	borderPx = map[int]int{16: 1, 20: 1, 24: 2, 32: 2}
+	// padPx — от обводки кнопки до белого надписи: 1 px основы, на 24 и 32 ещё 1 px обводки цифр.
+	padPx    = map[int]int{16: 1, 20: 1, 24: 2, 32: 2}
 	allTones = []IconTone{ToneGreen, ToneBlue, ToneRed, TonePause, ToneForbidden, ToneNotChild, ToneNoData}
 	// digitTones — тоны с цифрами остатка; у остальных вместо цифр знак.
 	digitTones = []IconTone{ToneGreen, ToneBlue, ToneRed}
 	// wantBase и wantHi — основа и блик тона литералами ТЗ 8.2.1 п. 1 и макета (tray.py), а не из
-	// кода. Зелёная основа #12874F вместо #138A4F: белое на #138A4F — 4,40:1 (Ruling T8-1).
+	// кода. Зелёная основа #12874F вместо #138A4F: белое на #138A4F — 4,40:1 (Ruling T8-1);
+	// «не ребёнок» #4066E0 вместо #13287A: тот сливался с тёмной панелью задач (Ruling T8-7).
 	wantBase = map[IconTone]color.RGBA{
 		ToneGreen:     {0x12, 0x87, 0x4F, 0xFF},
 		ToneBlue:      {0x25, 0x52, 0xD9, 0xFF},
 		ToneRed:       {0xC8, 0x1E, 0x1E, 0xFF},
 		TonePause:     {0xFF, 0xB8, 0x00, 0xFF},
 		ToneForbidden: {0x5B, 0x4B, 0xDB, 0xFF},
-		ToneNotChild:  {0x13, 0x28, 0x7A, 0xFF},
+		ToneNotChild:  {0x40, 0x66, 0xE0, 0xFF},
 		ToneNoData:    {0x59, 0x61, 0x6A, 0xFF},
 	}
 	wantHi = map[IconTone]color.RGBA{
@@ -39,7 +42,7 @@ var (
 		ToneRed:       {0xF0, 0x5A, 0x5A, 0xFF},
 		TonePause:     {0xFF, 0xE0, 0x66, 0xFF},
 		ToneForbidden: {0x8A, 0x7D, 0xFF, 0xFF},
-		ToneNotChild:  {0x3A, 0x5D, 0xD6, 0xFF},
+		ToneNotChild:  {0x7D, 0x9B, 0xFF, 0xFF},
 		ToneNoData:    {0x7D, 0x86, 0x8F, 0xFF},
 	}
 	// Надписи, которые значок реально показывает (FR-7) и их крайние случаи.
@@ -217,6 +220,11 @@ func TestToneBaseContrast(t *testing.T) {
 	if c := wcagContrast(ink, wantBase[TonePause]); c < 4.5 {
 		t.Errorf("пауза: тёмный знак на %v — %.2f:1, нужно не меньше 4,5", wantBase[TonePause], c)
 	}
+	// Визуальная приёмка T8: тёмно-синий «не ребёнок» сливался с тёмной панелью задач Windows.
+	taskbar := color.RGBA{0x1F, 0x1F, 0x1F, 0xFF}
+	if c := wcagContrast(wantBase[ToneNotChild], taskbar); c < 3 {
+		t.Errorf("не ребёнок: основа %v к тёмной панели #1F1F1F — %.2f:1, нужно не меньше 3", wantBase[ToneNotChild], c)
+	}
 }
 
 // unpremul — цвет пикселя без умножения на прозрачность (для непрозрачного — он сам).
@@ -285,7 +293,7 @@ func TestRenderIconDigitContrast(t *testing.T) {
 func TestRenderIconLabelInsideButton(t *testing.T) {
 	labels := append([]string{"99", "99ч", "∞", "888"}, sampleLabels...)
 	for _, px := range iconSizes {
-		b := borderPx[px]
+		m := borderPx[px] + padPx[px] // ближе к краю белому нельзя (визуальная приёмка: «99ч» касалась обводки)
 		for _, tone := range digitTones {
 			for _, label := range labels {
 				img := RenderIcon(label, tone, px)
@@ -294,8 +302,8 @@ func TestRenderIconLabelInsideButton(t *testing.T) {
 					t.Errorf("%q %d px: надписи нет", label, px)
 					continue
 				}
-				if x0 < b || y0 < b || x1 > px-1-b || y1 > px-1-b {
-					t.Errorf("%q %v %d px: надпись x %d..%d, y %d..%d заходит на обводку %d px", label, tone, px, x0, x1, y0, y1, b)
+				if x0 < m || y0 < m || x1 > px-1-m || y1 > px-1-m {
+					t.Errorf("%q %v %d px: надпись x %d..%d, y %d..%d ближе %d px к краю", label, tone, px, x0, x1, y0, y1, m)
 				}
 				// Белое — только в непрозрачной кнопке, и между ним и прозрачным краем по обеим осям
 				// есть непрозрачный пиксель (обводка кнопки или цифр).
@@ -319,18 +327,26 @@ func TestRenderIconLabelInsideButton(t *testing.T) {
 	}
 }
 
-// Ловит: надпись мелкая (высота знака меньше половины значка, NFR-14), «ч» отдельно слишком низкая.
+// Ловит: надпись мелкая (высота меньше половины значка, NFR-14); «∞» ниже цифр по форме.
 func TestRenderIconLabelReadable(t *testing.T) {
-	labels := append([]string{"ч"}, sampleLabels...)
 	for _, px := range iconSizes {
-		for _, label := range labels {
+		for _, label := range sampleLabels {
 			img := RenderIcon(label, ToneBlue, px)
 			_, y0, _, y1, ok := inkBox(img)
 			if !ok {
 				t.Errorf("%q %d px: надписи нет", label, px)
 				continue
 			}
-			if h := y1 - y0 + 1; 2*h < px && label != "∞" {
+			h := y1 - y0 + 1
+			switch {
+			case label == "∞":
+			case len([]rune(label)) == 3:
+				// Три знака («10ч»…«99ч») — набором меньше, как в макете (шрифт 13 вместо 17,
+				// Ruling T8-6), но не ниже 3/8 значка.
+				if 8*h < 3*px {
+					t.Errorf("%q %d px: высота надписи %d меньше 3/8 значка", label, px, h)
+				}
+			case 2*h < px:
 				t.Errorf("%q %d px: высота надписи %d меньше половины значка", label, px, h)
 			}
 		}
@@ -463,7 +479,7 @@ func TestRenderIconHostileLabels(t *testing.T) {
 	onlyUnknown := []string{"x", "abc", "ё", "\x00", " ", "💥", "\xff\xfe", "?!", "-"}
 	long := []string{"12345", strings.Repeat("9", 100), "∞∞∞", "1ч1ч1ч", "99ччч"}
 	for _, px := range iconSizes {
-		b := borderPx[px]
+		b := borderPx[px] + padPx[px]
 		blank := string(RenderIcon("", ToneRed, px).Pix)
 		for _, label := range onlyUnknown {
 			if string(RenderIcon(label, ToneRed, px).Pix) != blank {
@@ -520,40 +536,174 @@ func TestRenderIconUnknownToneLooksNoData(t *testing.T) {
 	}
 }
 
-// Ловит: опечатка в растре шрифта: лишний бит правее ширины знака, не та высота строк,
-// не та ширина цифры, знак, которого нет для одного из размеров.
+// Ловит: опечатка в растре шрифта: лишний бит правее ширины знака, цифры разной ширины или
+// высоты, пустая строка; в главном наборе размера нет цифры, «ч» или «∞»; «ч» не ниже цифр.
 func TestFontTablesAreConsistent(t *testing.T) {
-	want := map[int]struct{ w, h, gap, scale int }{
-		16: {4, 10, 1, 1},
-		20: {5, 12, 1, 1},
-		24: {6, 14, 1, 1},
-		32: {4, 10, 1, 2}, // 32 px это целое удвоение набора 16 px
-	}
 	for _, px := range iconSizes {
-		f := faceFor(px)
-		w := want[px]
-		if f.lineH != w.h || f.gap != w.gap || f.scale != w.scale {
-			t.Errorf("%d px: lineH=%d gap=%d scale=%d, ожидалось %d %d %d", px, f.lineH, f.gap, f.scale, w.h, w.gap, w.scale)
+		for i, f := range facesFor(px) {
+			need := "0123456789ч"
+			if i == 0 {
+				need += "∞"
+			}
+			w0 := -1
+			for _, r := range need {
+				g, ok := f.glyphs[r]
+				if !ok {
+					t.Errorf("%d px, набор %d: нет знака %q", px, i, r)
+					continue
+				}
+				if len(g.rows) == 0 || len(g.rows) > f.lineH {
+					t.Errorf("%d px, набор %d: у знака %q строк %d, строка набора %d", px, i, r, len(g.rows), f.lineH)
+				}
+				if r >= '0' && r <= '9' {
+					if len(g.rows) != f.lineH {
+						t.Errorf("%d px, набор %d: цифра %q высотой %d, строка %d", px, i, r, len(g.rows), f.lineH)
+					}
+					if w0 < 0 {
+						w0 = g.w
+					} else if g.w != w0 {
+						t.Errorf("%d px, набор %d: цифра %q шириной %d, у «0» %d", px, i, r, g.w, w0)
+					}
+				}
+				if r == 'ч' && 3*len(g.rows) > 2*f.lineH+2 {
+					t.Errorf("%d px, набор %d: «ч» высотой %d из %d — не ниже цифр, спутается с «4»", px, i, len(g.rows), f.lineH)
+				}
+				for j, row := range g.rows {
+					if row>>uint(g.w) != 0 {
+						t.Errorf("%d px, набор %d: у знака %q в строке %d биты правее ширины %d", px, i, r, j, g.w)
+					}
+					if row == 0 {
+						t.Errorf("%d px, набор %d: у знака %q пустая строка %d", px, i, r, j)
+					}
+				}
+			}
 		}
-		for _, r := range "0123456789ч∞" {
-			g, ok := f.glyphs[r]
-			if !ok {
-				t.Errorf("%d px: в шрифте нет знака %q", px, r)
+	}
+}
+
+// holes — сколько замкнутых просветов (не белых областей, не достающих до края рамки надписи)
+// у белой надписи: у «0» один, у «∞» два.
+func holes(img *image.RGBA) int {
+	x0, y0, x1, y1, ok := inkBox(img)
+	if !ok {
+		return 0
+	}
+	w, h := x1-x0+1, y1-y0+1
+	seen := make([]bool, w*h)
+	open := func(x, y int) bool { return img.RGBAAt(x0+x, y0+y) != white }
+	var fill func(x, y int) bool
+	fill = func(x, y int) bool { // true — область дошла до края
+		if x < 0 || y < 0 || x >= w || y >= h {
+			return true
+		}
+		if seen[y*w+x] || !open(x, y) {
+			return false
+		}
+		seen[y*w+x] = true
+		edge := false
+		for _, d := range [][2]int{{1, 0}, {-1, 0}, {0, 1}, {0, -1}} {
+			if fill(x+d[0], y+d[1]) {
+				edge = true
+			}
+		}
+		return edge
+	}
+	n := 0
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if !seen[y*w+x] && open(x, y) && !fill(x, y) {
+				n++
+			}
+		}
+	}
+	return n
+}
+
+// Ловит (визуальная приёмка T8): «0» на 16 и 20 px похож на «|» (уже 5 px или без просвета),
+// «∞» читается как крест (нет двух петель), жирные цифры с тонкими линиями.
+func TestRenderIconZeroAndInfinityShapes(t *testing.T) {
+	for _, px := range iconSizes {
+		img := RenderIcon("0", ToneRed, px)
+		x0, _, x1, _, _ := inkBox(img)
+		if w := x1 - x0 + 1; w < 5 {
+			t.Errorf("«0» %d px: ширина %d, нужно не меньше 5", px, w)
+		}
+		if n := holes(img); n != 1 {
+			t.Errorf("«0» %d px: просветов %d, ждали 1\n%s", px, n, inkMask(img))
+		}
+		inf := RenderIcon("∞", ToneGreen, px)
+		if n := holes(inf); n != 2 {
+			t.Errorf("«∞» %d px: петель %d, ждали 2 (восьмёрка на боку)\n%s", px, n, inkMask(inf))
+		}
+		if n := inkColumnGroups(inf); n != 1 {
+			t.Errorf("«∞» %d px: распалось на %d части", px, n)
+		}
+	}
+	// Штрих цифр главного набора не тоньше 2 px: у каждой строки каждой цифры 16 px каждый
+	// отрезок по горизонтали не короче 2 px.
+	for _, r := range "0235689" {
+		img := RenderIcon(string(r), ToneBlue, 16)
+		_, y0, _, y1, _ := inkBox(img)
+		for y := y0; y <= y1; y++ {
+			run := 0
+			for x := 0; x <= 16; x++ {
+				if x < 16 && img.RGBAAt(x, y) == white {
+					run++
+					continue
+				}
+				if run == 1 {
+					t.Errorf("цифра %q 16 px: в ряду %d штрих 1 px\n%s", r, y, inkMask(img))
+				}
+				run = 0
+			}
+		}
+	}
+}
+
+// topOfGroup — верхний белый ряд n-й (с нуля) группы столбцов надписи.
+func topOfGroup(img *image.RGBA, n int) int {
+	group, inside, top := -1, false, img.Bounds().Dy()
+	for x := 0; x < img.Bounds().Dx(); x++ {
+		has := false
+		for y := 0; y < img.Bounds().Dy(); y++ {
+			if img.RGBAAt(x, y) == white {
+				has = true
+				if group+boolInt(!inside) == n {
+					top = min(top, y)
+				}
+			}
+		}
+		if has && !inside {
+			group++
+		}
+		inside = has
+	}
+	return top
+}
+
+func boolInt(b bool) int {
+	if b {
+		return 1
+	}
+	return 0
+}
+
+// Ловит (визуальная приёмка T8): «2ч» на 16 px читалось как «24», «99ч» как «994»: «ч» должна
+// отличаться от «4» по маске и начинаться заметно ниже цифр (строчная буква).
+func TestRenderIconHourLetterNotFour(t *testing.T) {
+	pairs := [][2]string{{"2ч", "24"}, {"10ч", "104"}, {"99ч", "994"}}
+	for _, px := range iconSizes {
+		for _, p := range pairs {
+			h, f := RenderIcon(p[0], ToneGreen, px), RenderIcon(p[1], ToneGreen, px)
+			if inkMask(h) == inkMask(f) {
+				t.Errorf("%d px: %q и %q нарисованы одинаково", px, p[0], p[1])
 				continue
 			}
-			if len(g.rows) == 0 || len(g.rows) > f.lineH {
-				t.Errorf("%d px: у знака %q строк %d, строка набора %d", px, r, len(g.rows), f.lineH)
-			}
-			if r >= '0' && r <= '9' && (len(g.rows) != f.lineH || g.w != w.w) {
-				t.Errorf("%d px: цифра %q размером %d×%d, ожидалось %d×%d", px, r, g.w, len(g.rows), w.w, f.lineH)
-			}
-			for i, row := range g.rows {
-				if row>>uint(g.w) != 0 {
-					t.Errorf("%d px: у знака %q в строке %d биты правее ширины %d", px, r, i, g.w)
-				}
-				if row == 0 {
-					t.Errorf("%d px: у знака %q пустая строка %d (лишнее место сверху или снизу)", px, r, i)
-				}
+			last := len([]rune(p[0])) - 1
+			digitTop, chTop, fourTop := topOfGroup(h, 0), topOfGroup(h, last), topOfGroup(f, last)
+			if chTop-digitTop < 2 || chTop-fourTop < 2 {
+				t.Errorf("%d px: в %q «ч» начинается в ряду %d, цифра в %d, «4» в %d — не ниже на 2 px\n%s",
+					px, p[0], chTop, digitTop, fourTop, inkMask(h))
 			}
 		}
 	}
