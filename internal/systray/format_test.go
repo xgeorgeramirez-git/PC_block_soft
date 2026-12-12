@@ -86,6 +86,37 @@ func TestTrayStatus(t *testing.T) {
 	}
 }
 
+// Ловит (ТЗ 8.2.1 п. 1, D-130): цвет значка у часов не тем правилом, что остаток в окне родителя
+// (remainTone): больше 60 мин зелёный, 16…60 синий, 15 и меньше и ноль красный; без лимита
+// зелёный; блокировка красная даже при большом остатке и без лимита.
+func TestTrayTone(t *testing.T) {
+	cases := []struct {
+		name      string
+		min       int
+		unlimited bool
+		locked    bool
+		want      IconTone
+	}{
+		{"много", 85, false, false, ToneGreen},
+		{"61 минута ещё зелёный", 61, false, false, ToneGreen},
+		{"ровно час уже синий", 60, false, false, ToneBlue},
+		{"16 минут синий", 16, false, false, ToneBlue},
+		{"15 минут красный", 15, false, false, ToneRed},
+		{"1 минута", 1, false, false, ToneRed},
+		{"ноль", 0, false, false, ToneRed},
+		{"минус", -3, false, false, ToneRed},
+		{"без лимита", 0, true, false, ToneGreen},
+		{"без лимита и мало", 10, true, false, ToneGreen},
+		{"блокировка при большом остатке", 300, false, true, ToneRed},
+		{"блокировка при безлимите", 0, true, true, ToneRed},
+	}
+	for _, tc := range cases {
+		if got := TrayTone(tc.min, tc.unlimited, tc.locked); got != tc.want {
+			t.Errorf("%s: TrayTone(%d, %v, %v) = %v, ждали %v", tc.name, tc.min, tc.unlimited, tc.locked, got, tc.want)
+		}
+	}
+}
+
 // Ловит: цвета статусов не из палитры ТЗ 8.0 п.9 (графит #2B3138, янтарный #A15C00,
 // красный #B3261E, зелёный #2C7A4B) или два статуса сливаются в один цвет (цвет носитель
 // статуса, L-14); неизвестный статус не должен давать прозрачный значок.

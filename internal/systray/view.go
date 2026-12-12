@@ -18,11 +18,19 @@ const (
 	StaleAfter = 30 * time.Second
 )
 
+// Запасные подсказки паузы и «ограничения не действуют», если служба не прислала свою (те же
+// слова, что у ipc).
+const (
+	tooltipPaused = "Пауза. Ограничения не действуют"
+	tooltipSafe   = "Ограничения сейчас не действуют"
+)
+
 // Display — что показывает значок у часов.
 type Display struct {
-	Label   string // надпись на значке; пустая у учётки не ребёнка и пока нет данных
-	Status  Status // определяет цвет значка (ТЗ 8.0 п.3)
-	Tooltip string // подсказка при наведении
+	Label   string   // надпись на значке; пустая у учётки не ребёнка и пока нет данных
+	Status  Status   // цвет полосы мини-панели (прежний вид, П7)
+	Tone    IconTone // цвет и знак значка у часов (ТЗ 8.2.1 п. 1)
+	Tooltip string   // подсказка при наведении
 }
 
 // ceilMin переводит остаток в минуты единым правилом ядра (B-5): «осталось 5 с» показывает
@@ -43,16 +51,23 @@ func isLocked(st ipc.ChildStatus) bool {
 	return st.Lock != "" && st.Lock != ipc.LockNone
 }
 
-// DisplayFor собирает вид значка из состояния ребёнка. Надпись, статус и подсказка считаются
+// DisplayFor собирает вид значка из состояния ребёнка. Надпись, цвет и подсказка считаются
 // функциями format.go по числам службы; сами строки службы (Label, Tooltip) здесь не
 // берутся, чтобы «1ч» вместо «85» при остатке от 100 минут решал только значок. К подсказке
 // при идущем времени добавляются строки «Игры:» и «Видео:», если у ребёнка есть эти лимиты.
+// Пауза, «ограничения не действуют» и запретные часы рисуются знаком без цифр (R-8);
+// Status у паузы и запретных часов прежний (StatusNormal), полоса мини-панели не меняется (П7).
 func DisplayFor(st ipc.ChildStatus) Display {
 	switch st.Status {
 	case ipc.StatusNotChild:
-		return Display{Status: StatusNotChild, Tooltip: TrayTooltip(0, 0, false, false, true)}
-	case ipc.StatusOK, ipc.StatusLow, ipc.StatusTimeUp, ipc.StatusBypass, ipc.StatusUnlimited,
-		ipc.StatusSafe, ipc.StatusAdmin:
+		return Display{Status: StatusNotChild, Tone: ToneNotChild, Tooltip: TrayTooltip(0, 0, false, false, true)}
+	case ipc.StatusPaused:
+		return Display{Status: StatusNormal, Tone: TonePause, Tooltip: orText(st.Tooltip, tooltipPaused)}
+	case ipc.StatusForbidden:
+		return Display{Status: StatusNormal, Tone: ToneForbidden, Tooltip: orText(st.Tooltip, core.ReasonForbidden)}
+	case ipc.StatusSafe, ipc.StatusAdmin:
+		return Display{Status: StatusPaused, Tone: TonePause, Tooltip: orText(st.Tooltip, tooltipSafe)}
+	case ipc.StatusOK, ipc.StatusLow, ipc.StatusTimeUp, ipc.StatusBypass, ipc.StatusUnlimited:
 	default:
 		return waitingDisplay(tooltipWaiting) // пустой или незнакомый ответ: цифр не выдумываем
 	}
@@ -61,11 +76,11 @@ func DisplayFor(st ipc.ChildStatus) Display {
 	if locked {
 		remMin = 0
 	}
-	paused := isPaused(st)
-	unlimited := st.Unlimited || paused
+	unlimited := st.Unlimited
 	d := Display{
 		Label:   TrayLabel(remMin, unlimited),
-		Status:  TrayStatus(remMin, unlimited, locked, paused),
+		Status:  TrayStatus(remMin, unlimited, locked, false),
+		Tone:    TrayTone(remMin, unlimited, locked),
 		Tooltip: TrayTooltip(remMin*60, st.LimitS, unlimited, locked, false),
 	}
 	if (st.Status == ipc.StatusOK || st.Status == ipc.StatusLow) && !locked {
@@ -77,12 +92,20 @@ func DisplayFor(st ipc.ChildStatus) Display {
 			d.Tooltip += "\nВидео: " + core.FormatDuration(ceilMin(st.VideoRemainingS)*60)
 		}
 	}
-	// Обход и «ограничения не действуют» служба объясняет точнее, чем общий текст значка:
-	// «время закончилось» при блокировке за обход было бы неправдой.
-	if (st.Status == ipc.StatusBypass || paused) && st.Tooltip != "" {
+	// Обход служба объясняет точнее, чем общий текст значка: «время закончилось» при
+	// блокировке за обход было бы неправдой.
+	if st.Status == ipc.StatusBypass && st.Tooltip != "" {
 		d.Tooltip = st.Tooltip
 	}
 	return d
+}
+
+// orText — текст службы, а если его нет — запасной.
+func orText(s, fallback string) string {
+	if s != "" {
+		return s
+	}
+	return fallback
 }
 
 // hasGames: у ребёнка отдельный лимит игр (R5) — то же правило, что у службы (ipc.hasGamesLimit).
@@ -95,9 +118,9 @@ func hasVideo(st ipc.ChildStatus) bool {
 	return !st.VideoUnlimited && (st.VideoLimitS > 0 || st.CloseVideo)
 }
 
-// waitingDisplay — значок, пока службе нечего сказать: графитовый квадрат без надписи.
+// waitingDisplay — значок, пока службе нечего сказать: серый с тремя точками, без цифр.
 func waitingDisplay(tooltip string) Display {
-	return Display{Status: StatusNormal, Tooltip: tooltip}
+	return Display{Status: StatusNormal, Tone: ToneNoData, Tooltip: tooltip}
 }
 
 // Snapshot — что значок знает о ребёнке на данный момент.
