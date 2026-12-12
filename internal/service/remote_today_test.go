@@ -127,7 +127,8 @@ func TestRemoteTodayEmpty(t *testing.T) {
 }
 
 // Ловит: «за компьютером» не меняется при отключении и блокировке сеанса; первый вход сдвигается
-// при каждом возвращении; после перезапуска службы первый вход за день теряется; новый день
+// при каждом возвращении; «За компьютером с» после возвращения или перезапуска службы — не первый
+// вход за день (FB-48, D-125); после перезапуска службы первый вход за день теряется; новый день
 // показывает вчерашний первый вход.
 func TestRemotePresence(t *testing.T) {
 	h := newHarness(t, configured(), withChild(childSID, "Миша", 120))
@@ -149,9 +150,9 @@ func TestRemotePresence(t *testing.T) {
 	}
 	h.svc.OnSession(SessionUnlock, childSession, h.real.Now())
 	h.run(3, activeSample)
-	back := t0.Add(16 * time.Second).UnixMilli()
-	if td := h.todayOf(id).Today; td.FirstMs != first || !td.NowAt || td.SinceMs != back {
-		t.Fatalf("вернулся: %+v, since want %d", td, back)
+	// Вернулся — «За компьютером с» первого входа за день (D-125), не с возвращения.
+	if td := h.todayOf(id).Today; td.FirstMs != first || !td.NowAt || td.SinceMs != first {
+		t.Fatalf("вернулся: %+v, since want %d", td, first)
 	}
 	// Отключение сеанса (смена пользователя) — тоже «не за компьютером».
 	h.svc.OnSession(SessionDisconnect, childSession, h.real.Now())
@@ -159,7 +160,7 @@ func TestRemotePresence(t *testing.T) {
 	if td := h.todayOf(id).Today; td.NowAt {
 		t.Fatalf("отключён: %+v", td)
 	}
-	// Перезапуск службы: первый вход за день сохранён, «с» — от запуска.
+	// Перезапуск службы: первый вход за день сохранён, «с» — с него же (D-125).
 	h.svc.Shutdown(h.real.Now())
 	var err error
 	if h.svc, err = New(h.cfg); err != nil {
@@ -169,7 +170,7 @@ func TestRemotePresence(t *testing.T) {
 	h.childLogsIn()
 	t1 := h.clock.Now()
 	h.run(2, activeSample)
-	if td := h.todayOf(id).Today; td.FirstMs != first || !td.NowAt || td.SinceMs != t1.Add(time.Second).UnixMilli() {
+	if td := h.todayOf(id).Today; td.FirstMs != first || !td.NowAt || td.SinceMs != first || t1.UnixMilli() <= first {
 		t.Fatalf("после перезапуска: %+v (first want %d)", td, first)
 	}
 	if v, ok, _ := h.store.GetSetting(settingPresenceFirst + fmt.Sprint(id)); !ok || v != fmt.Sprint(first) {
