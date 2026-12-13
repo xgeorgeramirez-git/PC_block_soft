@@ -4,7 +4,8 @@ import "math"
 
 // Рисунок блоков новых видов «Игрового лобби» (lobby.go) тем же способом, что плашка про программы
 // (plaquerender.go): кнопки плашки 1 мин двух тонов, плитки табло, значок раздела с белым глифом. Глифы
-// — фигуры по расстоянию до контура в поле 24×24 (kit.py G: «game», «video», «moon»).
+// — фигуры по расстоянию до контура в поле 24×24 (kit.py G: «game», «video», «moon»; для экрана блокировки
+// 0.8.8 — «chart», «home», «msg», «shield» и монета COIN).
 
 // lobbyTone — цвета объёмной кнопки (kit.py BTN): верх градиента, с 55 % высоты, нижняя полоса и они же
 // под мышью.
@@ -122,6 +123,89 @@ func lobbyGlyphSDF(tag string, u, v float64) float64 {
 	case TagNight:
 		// Месяц: круг радиуса 8,5 без круга радиуса 7,85 через те же концы дуги.
 		return math.Max(sdCircle(u, v, 12.65, 11.35, 8.5), -sdCircle(u, v, 14.95, 9.05, 7.85))
+	case GlyphChart:
+		// График: три столбика 4…8 × 10…20, 10…14 × 4…20, 16…20 × 13…20.
+		return math.Min(sdRoundF(u, v, 4, 10, 8, 20, 0), math.Min(sdRoundF(u, v, 10, 4, 14, 20, 0), sdRoundF(u, v, 16, 13, 20, 20, 0)))
+	case GlyphHome:
+		return sdPoly(u, v, glyphHome)
+	case GlyphMsg:
+		// Облачко: 2…22 × 4…18 со скруглением 2 и хвостик вниз-влево до (4, 22).
+		return math.Min(sdRoundF(u, v, 2, 4, 22, 18, 2), sdPoly(u, v, glyphMsgTail))
+	case GlyphShield:
+		return sdPoly(u, v, glyphShield)
 	}
 	return math.Inf(1)
+}
+
+// Контуры глифов kit.py G в поле 24×24: домик с дверью (путь целиком) и хвостик сообщения (заходит в
+// облачко, чтобы на стыке не было шва).
+var (
+	glyphHome = [][2]float64{{12, 3}, {2, 11.5}, {5, 11.5}, {5, 21}, {10.5, 21}, {10.5, 15}, {13.5, 15}, {13.5, 21},
+		{19, 21}, {19, 11.5}, {22, 11.5}}
+	glyphMsgTail = [][2]float64{{4, 16}, {9, 16}, {9, 18}, {4, 22}}
+	glyphShield  = shieldPolygon()
+)
+
+// shieldPolygon — щит kit.py: «M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5z», кривые — по 12 точек.
+func shieldPolygon() [][2]float64 {
+	pts := [][2]float64{{12, 2}, {4, 5}, {4, 11}}
+	bez := func(p0, p1, p2, p3 [2]float64) {
+		for i := 1; i <= 12; i++ {
+			t := float64(i) / 12
+			a, b, c, d := (1-t)*(1-t)*(1-t), 3*(1-t)*(1-t)*t, 3*(1-t)*t*t, t*t*t
+			pts = append(pts, [2]float64{a*p0[0] + b*p1[0] + c*p2[0] + d*p3[0], a*p0[1] + b*p1[1] + c*p2[1] + d*p3[1]})
+		}
+	}
+	bez([2]float64{4, 11}, [2]float64{4, 16}, [2]float64{7.4, 20.4}, [2]float64{12, 22})
+	bez([2]float64{12, 22}, [2]float64{16.6, 20.4}, [2]float64{20, 16}, [2]float64{20, 11})
+	return append(pts, [2]float64{20, 5})
+}
+
+// sdPoly — расстояние до многоугольника pts (замкнут, любой обход); меньше нуля внутри.
+func sdPoly(px, py float64, pts [][2]float64) float64 {
+	d := (px-pts[0][0])*(px-pts[0][0]) + (py-pts[0][1])*(py-pts[0][1])
+	s := 1.0
+	for i, j := 0, len(pts)-1; i < len(pts); j, i = i, i+1 {
+		ex, ey := pts[j][0]-pts[i][0], pts[j][1]-pts[i][1]
+		wx, wy := px-pts[i][0], py-pts[i][1]
+		k := math.Max(0, math.Min(1, (wx*ex+wy*ey)/(ex*ex+ey*ey)))
+		bx, by := wx-ex*k, wy-ey*k
+		d = math.Min(d, bx*bx+by*by)
+		c1, c2, c3 := py >= pts[i][1], py < pts[j][1], ex*wy > ey*wx
+		if (c1 && c2 && c3) || (!c1 && !c2 && !c3) {
+			s = -s
+		}
+	}
+	return s * math.Sqrt(d)
+}
+
+// lobbyCoin рисует монету kit.py COIN (поле 40×40) в квадрат r буфера w×h: нижний круг #C97B00 и верхний
+// #FFC53A с обводкой INK 3, кольцо #E79A00 2,5 и стрелка #A85E00 3 с круглыми концами. Координаты поля
+// считаются от центра r (разность целых и половин точна): тот же рисунок при любом сдвиге буфера.
+func lobbyCoin(buf []byte, w, h int32, r Rect) {
+	side := float64(min(r.Right-r.Left, r.Bottom-r.Top))
+	if side <= 0 {
+		return
+	}
+	sc := side / 40
+	lcx, lcy := float64(r.Left+r.Right)/2, float64(r.Top+r.Bottom)/2
+	field := func(x, y float64) (float64, float64) { return (x-lcx)/sc + 20, (y-lcy)/sc + 20 }
+	box := Rect{Left: r.Left - 1, Top: r.Top - 1, Right: r.Right + 1, Bottom: r.Bottom + 1}
+	layer := func(c uint32, sdf func(u, v float64) float64) {
+		notePaint(buf, w, h, box, c, 1, func(x, y float64) float64 {
+			u, v := field(x, y)
+			return noteCover(sdf(u, v) * sc)
+		})
+	}
+	disk := func(cy, rad float64) func(u, v float64) float64 {
+		return func(u, v float64) float64 { return sdCircle(u, v, 20, cy, rad) }
+	}
+	layer(PlaqueInkRGB, disk(21.5, 17.5))
+	layer(0xC97B00, disk(21.5, 14.5))
+	layer(PlaqueInkRGB, disk(19, 17.5))
+	layer(0xFFC53A, disk(19, 14.5))
+	layer(0xE79A00, func(u, v float64) float64 { return math.Abs(sdCircle(u, v, 20, 19, 10.5)) - 1.25 })
+	layer(0xA85E00, func(u, v float64) float64 {
+		return math.Min(plaqueSegDist(u, v, 20, 13, 20, 19.2), plaqueSegDist(u, v, 20, 19.2, 23.6, 21.4)) - 1.5
+	})
 }
