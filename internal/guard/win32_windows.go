@@ -3,6 +3,7 @@
 package guard
 
 import (
+	"math"
 	"syscall"
 	"unsafe"
 
@@ -247,6 +248,42 @@ func drawWrapped(hdc, font, color uintptr, text string, rc rect, align uintptr) 
 	procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(text))), ^uintptr(0),
 		uintptr(unsafe.Pointer(&rc)), align|dtWordBreak|dtEditControl|dtNoPrefix)
 	procSelectObject.Call(hdc, old)
+}
+
+// drawOutlined пишет s шрифтом font цветом fill с обводкой ink толщиной ring пикселей (видна снаружи,
+// как -webkit-text-stroke с paint-order) и тенью ink вниз на dy пикселей — кольцом из 12 сдвигов того же
+// сглаженного текста: сначала кольцо тени, потом кольцо обводки, сверху сам текст (путь GDI не
+// обводит сглаженно). flags — флаги DrawText; 0 — перенос по словам слева, как drawWrapped. Общий
+// для плашек «Игрового лобби» и экрана блокировки. ring 0 — без обводки (с тенью, если dy не 0).
+func drawOutlined(hdc, font uintptr, s string, rc rect, fill, ink uintptr, ring float64, dy int32, flags uintptr) {
+	draw := func(r rect, color uintptr) {
+		if flags == 0 {
+			drawWrapped(hdc, font, color, s, r, 0)
+			return
+		}
+		old, _, _ := procSelectObject.Call(hdc, font)
+		procSetTextColor.Call(hdc, color)
+		procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|dtNoPrefix)
+		procSelectObject.Call(hdc, old)
+	}
+	ringAt := func(d int32) {
+		if ring <= 0 {
+			draw(rect{rc.left, rc.top + d, rc.right, rc.bottom + d}, ink)
+			return
+		}
+		for i := 0; i < 12; i++ {
+			a := float64(i) * math.Pi / 6
+			dx, ddy := int32(math.Round(ring*math.Cos(a))), int32(math.Round(ring*math.Sin(a)))
+			draw(rect{rc.left + dx, rc.top + ddy + d, rc.right + dx, rc.bottom + ddy + d}, ink)
+		}
+	}
+	if dy != 0 {
+		ringAt(dy)
+	}
+	if ring > 0 {
+		ringAt(0)
+	}
+	draw(rc, fill)
 }
 
 // roundBox рисует прямоугольник со скруглёнными углами: заливка, рамка, радиус в пикселях.
