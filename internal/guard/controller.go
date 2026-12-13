@@ -54,7 +54,7 @@ type Controller struct {
 	playWarn  func() bool       // проиграть звук предупреждения; true — Windows принял звук
 	playMsg   func(int) bool    // проиграть встроенный звук сообщения с номером; true — Windows принял звук
 	playSys   func(string) bool // проиграть звук схемы Windows и дождаться конца (SND_SYNC, R-7); true — принят
-	warm      func(string)      // заранее разобрать кадры стикера промокода (не в потоке окон)
+	warm      func(string)      // заранее разобрать стикер ответа на промокод (не в потоке окон)
 	soundQ    chan soundItem    // очередь исполнителя звука (одна на все виды); nil — исполнитель не запущен
 	speed     int               // ускорение часов ядра, сообщённое окном; модели передаётся только в тестовом режиме
 	ui        ipc.GuardUI       // диагностика потока окон
@@ -103,6 +103,9 @@ type Controller struct {
 	plaqueSound   int
 	plaqueSticker string
 	plaqueFrame   int
+	// lockSticker — стикер, который экран блокировки или перерыва нарисовал последним: талисман или стикер
+	// перерыва (SetLockSticker; GuardState.LockSticker; только тестовый режим).
+	lockSticker string
 
 	// lenWarn/lenMsg - сколько звучит звук предупреждения и звук сообщения с номером (из шапки wav):
 	// после принятого звука исполнитель ждёт его конца (nil или 0 - не ждёт). soundTimer - ожидание
@@ -187,8 +190,9 @@ func (c *Controller) StopSounds() {
 	})
 }
 
-// SetStickerWarmer задаёт, как заранее готовить кадры стикера промокода: Run зовёт его в своей
-// горутине сразу после ответа службы, и поток окон берёт готовые кадры из кэша.
+// SetStickerWarmer задаёт, как заранее готовить стикер ответа на промокод: контроллер зовёт его в своей
+// горутине сразу после ответа службы (страж на Windows — WarmLockSprite: спрайт), и поток окон берёт
+// готовое, не разбирая стикер сам.
 func (c *Controller) SetStickerWarmer(warm func(sticker string)) {
 	c.mu.Lock()
 	c.warm = warm
@@ -448,6 +452,7 @@ func (c *Controller) PollOnce() PollResult {
 
 	now = c.now()
 	cmds := ClassifyCommands(rep.Commands)
+	c.model.SetRestSticker(rep.Status.RestSticker) // стикер перерыва — мимо core.Decision (D-134)
 	c.model.OnWarnings(now, DecisionFromStatus(rep.Status), cmds.HideLock, IncomingOf(rep.Warnings))
 	for _, minutes := range cmds.NoticeMinutes {
 		c.model.OnExtraAdded(now, minutes)
@@ -1111,6 +1116,17 @@ func (c *Controller) SetPlaqueShown(sticker string, frame int) {
 	c.plaqueSticker, c.plaqueFrame = sticker, frame
 }
 
+// SetLockSticker запоминает стикер, который экран блокировки или перерыва нарисовал сейчас ("" — без
+// стикера): GuardState.LockSticker (S79). Только в тестовом режиме; зовёт поток окон.
+func (c *Controller) SetLockSticker(sticker string) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.testMode {
+		return
+	}
+	c.lockSticker = sticker
+}
+
 // SetAnimations передаёт модели, включены ли анимации Windows (стикер промокода без движения, R26).
 func (c *Controller) SetAnimations(on bool) { c.model.SetAnimations(on) }
 
@@ -1182,6 +1198,9 @@ func (c *Controller) PushState() {
 	}
 	if c.last.Warning != nil && c.last.Warning.Sticker != "" { // окно плашки могло ещё не узнать, что она закрыта
 		st.PlateSticker, st.PlateFrame = c.plaqueSticker, c.plaqueFrame
+	}
+	if c.last.LockShown { // экран могли снять, а окно ещё не сообщило
+		st.LockSticker = c.lockSticker
 	}
 	c.mu.Unlock()
 	if p, ok := lastPanic.Load().(string); ok {

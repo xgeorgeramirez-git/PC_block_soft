@@ -870,7 +870,7 @@ test("s07 что нового", async ({ page }) => {
   await page.goto("/");
   await page.getByRole("navigation", { name: "Разделы" }).getByRole("button", { name: "Что нового" }).click();
   await expect(page.getByRole("heading", { name: "Что нового", level: 2 })).toBeVisible();
-  await expect(page.getByRole("heading", { level: 3 }).first()).toHaveText("Версия 0.8.7. Действия с телефона ждут компьютер, группы программ");
+  await expect(page.getByRole("heading", { level: 3 }).first()).toHaveText("Версия 0.8.8. Яркий экран блокировки и перерыва");
   await expect(page.locator("main.content").getByRole("button")).toHaveCount(0);
   await noHorizontalScroll(page);
   await wholePage(page);
@@ -2779,7 +2779,7 @@ for (const v of [
     await expect(sample.getByText("Пойди погуляй с собакой")).toBeVisible();
     await expect(sample.getByRole("img", { name: "Таймер 00:15:00" })).toBeVisible();
     // Картинка образца загрузилась (не пустой значок битой картинки).
-    expect(await sample.locator("img.rest-sample-cat").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    expect(await sample.locator("img.rest-sample-sticker").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     // Ошибка у поля: порог меньше отдыха.
     await page.getByLabel("Засчитать как отдых, если не играл подряд").fill("10");
     await page.getByRole("button", { name: "Сохранить" }).click();

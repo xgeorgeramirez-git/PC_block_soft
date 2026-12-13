@@ -7,6 +7,7 @@ import {
   breakSummary,
   DEFAULT_BREAK,
   DEFAULT_BREAK_MESSAGE,
+  REST_SAMPLE_STICKER,
   selfRestHint,
   selfRestLabel,
   setBreakNumber,
@@ -115,9 +116,11 @@ describe("черновик «Отдыха»", () => {
 });
 
 // Ловит: образец «Как увидит ребёнок» показывает другую картинку, чем экран перерыва стража
-// (копия в окне родителя разошлась с internal/guard/assets/rest-cat.svg).
-it("картинка образца — та же, что у стража", () => {
-  const guard = readFileSync(resolve(__dirname, "../../../internal/guard/assets/rest-cat.svg"), "utf8");
-  const sample = readFileSync(resolve(__dirname, "../assets/rest-cat.svg"), "utf8");
-  expect(sample).toBe(guard);
+// (с 0.8.8 у стража стикер из набора отдыха, первый перерыв — первый номер ipc.RestStickers).
+it("стикер образца — первый стикер перерыва у стража", () => {
+  const ipc = readFileSync(resolve(__dirname, "../../../internal/ipc/commands_0_8_8.go"), "utf8");
+  const first = /RestStickers\s*=\s*\[\.\.\.\]string\{"(\d{3})"/.exec(ipc)?.[1];
+  expect(first).toBe(REST_SAMPLE_STICKER);
+  const component = readFileSync(resolve(__dirname, "../components/RestSettings.tsx"), "utf8");
+  expect(component).toContain(`assets/stickers/${REST_SAMPLE_STICKER}.png`);
 });

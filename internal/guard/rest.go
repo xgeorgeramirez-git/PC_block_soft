@@ -23,10 +23,37 @@ const (
 )
 
 // RestView — то, чего нет у обычного экрана блокировки: таймер плитками до конца перерыва
-// («00», «14», «59»; секунды идут вживую) и сообщение родителя (перенос — WrapMessage в окне).
+// («00», «14», «59»; секунды идут вживую), сообщение родителя (перенос — WrapMessage в окне) и
+// стикер перерыва из ipc.RestStickers (очередь по кругу у службы, D-134).
 type RestView struct {
 	Tiles   [3]string // часы, минуты, секунды двумя цифрами
 	Message string
+	Sticker string // «041»; номер службы, пустой или не из набора — первый (112)
+	// Стикер движется (8.2.3 п. 12, R-3): кадры идут StickerFPS в секунду от Started (начало перерыва,
+	// ответы службы его не сдвигают) по кругу из Frames; Still — анимации Windows выключены, стикер стоит
+	// на последнем кадре (PL-89). Окно между видами считает кадр само (RestStickerFrame).
+	Started time.Time
+	Frames  int
+	Still   bool
+}
+
+// restStickerOf — стикер экрана перерыва по номеру службы: пустой (служба старше 0.8.8) или не из
+// ipc.RestStickers — первый из набора.
+func restStickerOf(n string) string {
+	for _, s := range ipc.RestStickers {
+		if s == n {
+			return s
+		}
+	}
+	return ipc.RestStickers[0]
+}
+
+// SetRestSticker запоминает номер стикера перерыва из последнего статуса службы
+// (ChildStatus.RestSticker); контроллер передаёт его рядом с решением, ядро о стикерах не знает.
+func (m *Model) SetRestSticker(n string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.restSticker = n
 }
 
 // isRest: показан экран перерыва (или решение о нём).

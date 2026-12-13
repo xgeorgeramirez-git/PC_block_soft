@@ -1,56 +1,65 @@
 package guard
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
 
 	"pcblock/internal/ipc"
-	"pcblock/internal/systray"
 )
 
 // Экран перерыва на отдых (8.2.3 п.12): решения окна вне Windows (PL-23). Ожидания — литералы.
 
-// Ловит: таймер экрана перерыва нарисован не плитками табло (свой расчёт мест) или не крупнее
-// при масштабе 150 %; цифры янтарные или красные, как у кончающегося времени (перерыв — не конец).
-func TestRestTimerTiles(t *testing.T) {
-	l := RestTiles(96)
-	if l.W != 362 || l.H != 129 || l.Tiles[0] != (systray.Rect{Left: 11, Top: 11, Right: 54, Bottom: 81}) {
-		t.Fatalf("плитки при 100 %%: %d×%d, первая %v", l.W, l.H, l.Tiles[0])
+// Ловит (FB-53, D-134, Ruling R-8): на экране перерыва стикер не из набора службы, не над заголовком или
+// стоит, хотя должен двигаться; на обычном экране он мельче макета (150 при 100 %); на низком экране стикер,
+// плитки или кнопки выходят за область; плитки выше заголовка.
+func TestRestScreenStickerLayout(t *testing.T) {
+	m := NewModel()
+	m.SetRestSticker("054")
+	m.OnWarnings(t0, restDecision(15*60), false, nil)
+	c := LockContentOf(m.View(at(time.Second)), "")
+	if c.Kind != LockKindRest || c.Sticker != "054" || !c.Moving {
+		t.Fatalf("содержимое перерыва: вид %v, стикер %q, движется %v", c.Kind, c.Sticker, c.Moving)
 	}
-	if big := RestTiles(144); big.Tiles[0].Dx() != 65 || big.Tiles[0].Dy() != 106 {
-		t.Errorf("плитка при 150 %%: %d×%d, ждали 65×106", big.Tiles[0].Dx(), big.Tiles[0].Dy())
-	}
-	v := RestTimerView(RestView{Tiles: [3]string{"00", "14", "59"}})
-	if v.Kind != systray.CountdownTime || v.Hours != "00" || v.Minutes != "14" || v.Seconds != "59" || v.Status != systray.StatusNormal {
-		t.Errorf("табло таймера %+v", v)
-	}
-}
-
-// Ловит: картинка не уменьшается на низком экране (столбец уходит за нижний край, кнопки не
-// видны), уменьшается на высоком, или остаётся крошкой вместо того, чтобы не показываться.
-func TestRestCatSize(t *testing.T) {
-	cases := []struct {
-		name           string
-		dpi            int
-		areaH, columnH int32
-		want           int32
-	}{
-		{"1080 строк, места хватает", 96, 1080, 600, 160},
-		{"150 %, места хватает", 144, 1440, 900, 240},
-		{"768 строк: картинка меньше", 96, 768, 600, 108},
-		{"768 строк: ровно 64", 96, 768, 644, 64},
-		{"768 строк с паролем: без картинки", 96, 768, 660, 0},
-		{"столбец выше экрана", 96, 600, 900, 0},
-	}
-	for _, c := range cases {
-		if got := RestCatSize(c.dpi, c.areaH, c.columnH); got != c.want {
-			t.Errorf("%s: картинка %d, ждали %d", c.name, got, c.want)
+	for _, sc := range []struct {
+		dpi  int
+		w, h int32
+		full bool // места хватает: стикер макета 150 при 100 %
+	}{{96, 1920, 1080, true}, {144, 1920, 1080, true}, {120, 1366, 768, false}, {144, 1280, 720, false}} {
+		area := Rect{0, 0, sc.w, sc.h}
+		l := FitLock(sc.dpi, area, c, widePlaqueMeasure(sc.dpi, 125))
+		name := fmt.Sprintf("%d×%d@%d", sc.w, sc.h, sc.dpi)
+		if l.Rest == nil {
+			t.Fatalf("%s: плиток нет", name)
+		}
+		if sc.full && (l.StickerPx != Scaled(150, sc.dpi) || l.StickerBeside) {
+			t.Errorf("%s: стикер %d px (рядом %v), ждали %d над заголовком", name, l.StickerPx, l.StickerBeside, Scaled(150, sc.dpi))
+		}
+		if l.StickerPx > 0 && !l.StickerBeside && l.Sticker.Bottom > l.Title.Top {
+			t.Errorf("%s: стикер %v налезает на заголовок %v", name, l.Sticker, l.Title)
+		}
+		if l.Rest.Tiles[0].Top < l.Title.Bottom {
+			t.Errorf("%s: плитки %v выше конца заголовка %v", name, l.Rest.Tiles[0], l.Title)
+		}
+		for _, r := range append([]Rect{l.Sticker, l.Title, l.Rest.Tiles[0], l.Rest.Tiles[5]}, lockButtonRects(l)...) {
+			if r != (Rect{}) && (r.Left < 0 || r.Top < 0 || r.Right > sc.w || r.Bottom > sc.h) {
+				t.Errorf("%s: %v вне области", name, r)
+			}
 		}
 	}
 }
 
-// Ловит: прозрачные места картинки и плиток на тёмном фоне экрана становятся чёрными или
+// lockButtonRects — видимые кнопки раскладки.
+func lockButtonRects(l LockLayout) []Rect {
+	out := []Rect{}
+	for _, b := range l.Buttons {
+		out = append(out, b.Rect)
+	}
+	return out
+}
+
+// Ловит: прозрачные места стикера на фоне экрана становятся чёрными или
 // светлыми (фон не подложен), непрозрачные меняют цвет, порядок байт BGRA перепутан.
 func TestOverBackground(t *testing.T) {
 	px := []byte{
@@ -69,24 +78,6 @@ func TestOverBackground(t *testing.T) {
 	}
 	if px[3] != 0 {
 		t.Error("исходные пиксели изменены")
-	}
-}
-
-// Ловит: рисунок плиток таймера не подложен фоном экрана (углы не цвета фона) или плитки
-// потерялись при переводе в BGRA.
-func TestRestTimerPixels(t *testing.T) {
-	l := RestTiles(96)
-	px := RestTimerPixels(l, 0x15, 0x18, 0x1B)
-	if len(px) != 362*129*4 {
-		t.Fatalf("размер %d", len(px))
-	}
-	if string(px[:4]) != string([]byte{0x1B, 0x18, 0x15, 255}) {
-		t.Errorf("угол %v: ждали фон экрана", px[:4])
-	}
-	tl := l.Tiles[0]
-	o := ((tl.Top+4)*l.W + (tl.Left+tl.Right)/2) * 4
-	if b, g, r := px[o], px[o+1], px[o+2]; r < 0xF0 || b < 0xF8 || g < 0xF0 {
-		t.Errorf("плитка сверху B=%d G=%d R=%d: нужна почти белая", b, g, r)
 	}
 }
 

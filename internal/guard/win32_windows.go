@@ -3,6 +3,7 @@
 package guard
 
 import (
+	"math"
 	"syscall"
 	"unsafe"
 
@@ -97,18 +98,8 @@ const (
 	clearType      = 5
 )
 
-// Цвета тёмного экрана блокировки сверх тех, что заданы в lockwindow_windows.go (ТЗ 8.0 п.9).
-var (
-	colorSurface  = rgb(0x1F, 0x23, 0x27) // поверхность: поле пароля, второстепенные кнопки, плашка
-	colorLine     = rgb(0x3A, 0x41, 0x48) // тонкая линия на тёмной поверхности
-	colorGraphite = rgb(0x2B, 0x31, 0x38) // главная кнопка (ТЗ 8.0 п.3)
-	colorWhite    = rgb(0xFF, 0xFF, 0xFF)
-	colorDimText  = rgb(0x6E, 0x76, 0x7E) // недоступная кнопка
-	colorAmber    = rgb(0xA1, 0x5C, 0x00) // «осталось мало»: полоса плашки предупреждения
-	// colorErrorText — красный для текста и рамки на тёмном фоне. Красный из палитры
-	// (#B3261E) на #15181B даёт контраст около 2:1, поэтому на тёмном берётся его светлый тон.
-	colorErrorText = rgb(0xF2, 0x8B, 0x82)
-)
+// colorWhite — белый текст (подпись кнопки окна сообщения).
+var colorWhite = rgb(0xFF, 0xFF, 0xFF)
 
 // drawItemStruct — DRAWITEMSTRUCT: описание кнопки, которую рисует родитель (WM_DRAWITEM).
 type drawItemStruct struct {
@@ -199,28 +190,6 @@ func invalidateRect(hwnd uintptr, rc rect) {
 	procInvalidateRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)), 0)
 }
 
-// fontSet — шрифты одного окна, размеры уже с учётом dpi.
-type fontSet struct {
-	title, body, small, button uintptr
-}
-
-func newFontSet(dpi int) fontSet {
-	return fontSet{
-		title:  makeFont(Scaled(40, dpi), 600),
-		body:   makeFont(Scaled(22, dpi), 400),
-		small:  makeFont(Scaled(17, dpi), 400),
-		button: makeFont(Scaled(20, dpi), 600),
-	}
-}
-
-func (f fontSet) free() {
-	for _, h := range []uintptr{f.title, f.body, f.small, f.button} {
-		if h != 0 {
-			procDeleteObject.Call(h)
-		}
-	}
-}
-
 // measureHeight возвращает высоту текста, разбитого по словам в ширину width (длинное слово — по
 // буквам, как рисует drawWrapped).
 func measureHeight(hdc, font uintptr, text string, width int32) int32 {
@@ -249,63 +218,40 @@ func drawWrapped(hdc, font, color uintptr, text string, rc rect, align uintptr) 
 	procSelectObject.Call(hdc, old)
 }
 
-// roundBox рисует прямоугольник со скруглёнными углами: заливка, рамка, радиус в пикселях.
-func roundBox(hdc uintptr, rc rect, fill, line uintptr, lineW, radius int32) {
-	brush, _, _ := procCreateSolidBr.Call(fill)
-	pen, _, _ := procCreatePen.Call(psSolid, uintptr(lineW), line)
-	oldBrush, _, _ := procSelectObject.Call(hdc, brush)
-	oldPen, _, _ := procSelectObject.Call(hdc, pen)
-	procRoundRect.Call(hdc, uintptr(rc.left), uintptr(rc.top), uintptr(rc.right), uintptr(rc.bottom),
-		uintptr(radius*2), uintptr(radius*2))
-	procSelectObject.Call(hdc, oldBrush)
-	procSelectObject.Call(hdc, oldPen)
-	procDeleteObject.Call(brush)
-	procDeleteObject.Call(pen)
-}
-
-// buttonLook — вид кнопки, которую рисует окно само.
-type buttonLook struct {
-	fill, line, text uintptr
-	lineW            int32
-}
-
-// lookOf выбирает вид кнопки: главная графитовая с белым текстом (ТЗ 8.0 п.3), остальные на
-// поверхности; нажатая светлее, недоступная серая.
-func lookOf(main, enabled, pressed bool) buttonLook {
-	switch {
-	case !enabled:
-		return buttonLook{fill: colorBg, line: colorLine, text: colorDimText, lineW: 1}
-	case main && pressed:
-		return buttonLook{fill: colorLine, line: colorSecondary, text: colorWhite, lineW: 2}
-	case main:
-		return buttonLook{fill: colorGraphite, line: colorSecondary, text: colorWhite, lineW: 2}
-	case pressed:
-		return buttonLook{fill: colorGraphite, line: colorLine, text: colorText, lineW: 1}
+// drawOutlined пишет s шрифтом font цветом fill с обводкой ink толщиной ring пикселей (видна снаружи,
+// как -webkit-text-stroke с paint-order) и тенью ink вниз на dy пикселей — кольцом из 12 сдвигов того же
+// сглаженного текста: сначала кольцо тени, потом кольцо обводки, сверху сам текст (путь GDI не
+// обводит сглаженно). flags — флаги DrawText; 0 — перенос по словам слева, как drawWrapped. Общий
+// для плашек «Игрового лобби» и экрана блокировки. ring 0 — без обводки (с тенью, если dy не 0).
+func drawOutlined(hdc, font uintptr, s string, rc rect, fill, ink uintptr, ring float64, dy int32, flags uintptr) {
+	draw := func(r rect, color uintptr) {
+		if flags == 0 {
+			drawWrapped(hdc, font, color, s, r, 0)
+			return
+		}
+		old, _, _ := procSelectObject.Call(hdc, font)
+		procSetTextColor.Call(hdc, color)
+		procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(s))), ^uintptr(0), uintptr(unsafe.Pointer(&r)), flags|dtNoPrefix)
+		procSelectObject.Call(hdc, old)
 	}
-	return buttonLook{fill: colorSurface, line: colorLine, text: colorText, lineW: 1}
-}
-
-// drawButton рисует кнопку по DRAWITEMSTRUCT: подложка цвета родителя (back), скруглённый
-// прямоугольник, подпись по центру, рамка фокуса при выборе с клавиатуры.
-func drawButton(di *drawItemStruct, label string, font uintptr, look buttonLook, radius int32, back uintptr) {
-	drawButtonRect(di.hdc, di.rcItem, label, font, look, radius, back, di.itemState&odsFocus != 0)
-}
-
-// drawButtonRect рисует кнопку в прямоугольнике rc контекста hdc: тот же вид, что у кнопок экрана
-// блокировки; им же рисует свои кнопки плашка (у неё кнопки — области окна, не дочерние окна).
-func drawButtonRect(hdc uintptr, rc rect, label string, font uintptr, look buttonLook, radius int32, back uintptr, focus bool) {
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), back)
-	roundBox(hdc, rect{rc.left + 1, rc.top + 1, rc.right - 1, rc.bottom - 1}, look.fill, look.line, look.lineW, radius)
-	old, _, _ := procSelectObject.Call(hdc, font)
-	procSetBkMode.Call(hdc, transparent)
-	procSetTextColor.Call(hdc, look.text)
-	procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(label))), ^uintptr(0),
-		uintptr(unsafe.Pointer(&rc)), dtCenter|dtVCenter|dtSingleLine|dtNoPrefix)
-	procSelectObject.Call(hdc, old)
-	if focus {
-		f := rect{rc.left + 5, rc.top + 5, rc.right - 5, rc.bottom - 5}
-		procDrawFocusRect.Call(hdc, uintptr(unsafe.Pointer(&f)))
+	ringAt := func(d int32) {
+		if ring <= 0 {
+			draw(rect{rc.left, rc.top + d, rc.right, rc.bottom + d}, ink)
+			return
+		}
+		for i := 0; i < 12; i++ {
+			a := float64(i) * math.Pi / 6
+			dx, ddy := int32(math.Round(ring*math.Cos(a))), int32(math.Round(ring*math.Sin(a)))
+			draw(rect{rc.left + dx, rc.top + ddy + d, rc.right + dx, rc.bottom + ddy + d}, ink)
+		}
 	}
+	if dy != 0 {
+		ringAt(dy)
+	}
+	if ring > 0 {
+		ringAt(0)
+	}
+	draw(rc, fill)
 }
 
 // createChild создаёт дочернее окно стандартного класса.

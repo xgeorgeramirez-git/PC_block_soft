@@ -268,6 +268,9 @@ type ChildStatus struct {
 	RestUntilMs int64  `json:"restUntilMs"` // UTC мс; 0 — перерыва нет
 	RestLeftS   int    `json:"restLeftS"`   // секунды до конца перерыва по часам службы (таймер стража)
 	RestMessage string `json:"restMessage"` // сообщение на экране перерыва (FR-37); «» — перерыва нет
+	// RestSticker — стикер экрана перерыва из RestStickers («041»): очередь по кругу у службы
+	// (D-134); «» — перерыва нет.
+	RestSticker string `json:"restSticker,omitempty"`
 
 	// Запретные часы сегодня (8.3.2, B-79): одна истина службы (forbidSpan) для карточки окна,
 	// окна ребёнка и отчёта телефону. Строки ForbidState* — те же, что remote.Forbid*.
@@ -996,6 +999,9 @@ type GuardStateReply struct {
 	// родителя; у других экранов пусто. Таймер уменьшается вживую (приёмка S43, PL-16).
 	RestTimer   string `json:"restTimer"`
 	RestMessage string `json:"restMessage"`
+	// LockSticker — стикер, который экран блокировки или перерыва сейчас рисует («048», «041»;
+	// пусто — экрана нет). Заполняет страж (S79).
+	LockSticker string `json:"lockSticker,omitempty"`
 	// Exits — выходы, о которых страж просил службу в тестовом режиме (Exit*), по порядку.
 	// В тестовом режиме служба их не выполняет, а записывает: раннер CI нельзя выключить или
 	// отключить. Заполняет служба при чтении; то, что прислал страж, отбрасывается.

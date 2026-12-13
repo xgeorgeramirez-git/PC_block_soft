@@ -60,6 +60,7 @@ const (
 	wmDestroy    = 0x0002
 	wmClose      = 0x0010
 	wmPaint      = 0x000F
+	wmEraseBkgnd = 0x0014
 	wmSetFont    = 0x0030
 	wmKeyDown    = 0x0100
 	wmSysCommand = 0x0112
@@ -96,13 +97,6 @@ const (
 )
 
 func rgb(r, g, b uint32) uintptr { return uintptr(r | g<<8 | b<<16) }
-
-// Цвета тёмного экрана блокировки (ТЗ 8.0 п.9).
-var (
-	colorBg        = rgb(0x15, 0x18, 0x1B)
-	colorText      = rgb(0xEE, 0xF1, 0xF4)
-	colorSecondary = rgb(0xA3, 0xAB, 0xB3)
-)
 
 type rect struct{ left, top, right, bottom int32 }
 
@@ -153,15 +147,15 @@ type kbdllHookStruct struct {
 type LockWindow struct {
 	hwnd     uintptr
 	hInst    uintptr
-	bgBrush  uintptr
-	font     uintptr
+	bgBrush  uintptr // #15318C — край фона экрана (R-5): кисть класса и заливка, пока содержимого нет
 	hook     uintptr
 	view     LockView
 	hookDone bool
 
 	// onMsg получает сообщения, которые окно само не разбирает (кнопки, рисование кнопок,
 	// цвета поля пароля, смена разрешения): lockscreen_windows.go. Закрытие, Esc и Alt+F4
-	// окно отклоняет раньше и сюда не передаёт. onPaint рисует содержимое вместо заглушки.
+	// окно отклоняет раньше и сюда не передаёт. onPaint рисует невалидный прямоугольник rc целиком
+	// (фон окно заранее не заливает: под рисунком полосами экран не мигает).
 	onMsg   func(msg uint32, wParam, lParam uintptr) (uintptr, bool)
 	onPaint func(hdc uintptr, rc *rect)
 }
@@ -191,7 +185,7 @@ func NewLockWindow(v LockView) (*LockWindow, error) {
 
 	hInst, _, _ := procGetModuleHandle.Call(0)
 	cursor, _, _ := procLoadCursor.Call(0, uintptr(idcArrow))
-	brush, _, _ := procCreateSolidBr.Call(colorBg)
+	brush, _, _ := procCreateSolidBr.Call(lockOuterRef)
 
 	w := &LockWindow{hInst: hInst, bgBrush: brush, view: v}
 	active = w
@@ -218,7 +212,6 @@ func NewLockWindow(v LockView) (*LockWindow, error) {
 		return nil, fmt.Errorf("CreateWindowEx: %w", err)
 	}
 	w.hwnd = hwnd
-	w.font = createFont()
 
 	procShowWindow.Call(hwnd, swShow)
 	procUpdateWindow.Call(hwnd)
@@ -248,16 +241,6 @@ func registerClass(hInst, cursor, brush uintptr) error {
 	}
 	classReg = true
 	return nil
-}
-
-func createFont() uintptr {
-	face, _ := windows.UTF16PtrFromString("Segoe UI")
-	// Высота -40 (логические пиксели), остальное по умолчанию.
-	f, _, _ := procCreateFont.Call(
-		^uintptr(0)-39, 0, 0, 0, 400, 0, 0, 0, 1, 0, 0, 0, 0,
-		uintptr(unsafe.Pointer(face)),
-	)
-	return f
 }
 
 // InstallKeyboardGuard ставит низкоуровневый перехват клавиатуры, глушащий
@@ -364,9 +347,6 @@ func (w *LockWindow) Close() {
 		procUnhookWindowsHook.Call(w.hook)
 		w.hook = 0
 	}
-	if w.font != 0 {
-		procDeleteObject.Call(w.font)
-	}
 	if w.bgBrush != 0 {
 		procDeleteObject.Call(w.bgBrush)
 	}
@@ -395,6 +375,8 @@ func wndProc(hwnd, msg, wParam, lParam uintptr) uintptr {
 	case wmPaint:
 		paint(hwnd)
 		return 0
+	case wmEraseBkgnd:
+		return 1 // фон рисует WM_PAINT (полосами или заливкой): стирание заранее даёт мигание
 	case wmDestroy:
 		procPostQuitMessage.Call(0)
 		return 0
@@ -414,39 +396,12 @@ func paint(hwnd uintptr) {
 	}
 	var ps paintStruct
 	hdc, _, _ := procBeginPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-	var rc rect
-	procGetClientRect.Call(hwnd, uintptr(unsafe.Pointer(&rc)))
-	procFillRect.Call(hdc, uintptr(unsafe.Pointer(&rc)), active.bgBrush)
-	procSetBkMode.Call(hdc, transparent)
 	if active.onPaint != nil {
-		active.onPaint(hdc, &rc)
-		procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-		return
+		active.onPaint(hdc, &ps.rcPaint)
+	} else {
+		procFillRect.Call(hdc, uintptr(unsafe.Pointer(&ps.rcPaint)), active.bgBrush)
 	}
-	old, _, _ := procSelectObject.Call(hdc, active.font)
-
-	drawCentered(hdc, &rc, active.view.Reason, colorText, 0.30)
-	if active.view.Detail != "" {
-		drawCentered(hdc, &rc, active.view.Detail, colorSecondary, 0.38)
-	}
-	drawCentered(hdc, &rc, active.view.Until, colorSecondary, 0.44)
-	drawCentered(hdc, &rc, active.view.Used, colorSecondary, 0.50)
-
-	procSelectObject.Call(hdc, old)
 	procEndPaint.Call(hwnd, uintptr(unsafe.Pointer(&ps)))
-}
-
-func drawCentered(hdc uintptr, full *rect, s string, color uintptr, frac float64) {
-	if s == "" {
-		return
-	}
-	procSetTextColor.Call(hdc, color)
-	h := full.bottom - full.top
-	y := full.top + int32(float64(h)*frac)
-	band := rect{full.left, y, full.right, y + 64}
-	p, _ := windows.UTF16PtrFromString(s)
-	procDrawText.Call(hdc, uintptr(unsafe.Pointer(p)), ^uintptr(0),
-		uintptr(unsafe.Pointer(&band)), dtCenter|dtSingleLine)
 }
 
 // lowLevelKeyboardProc — колбэк WH_KEYBOARD_LL. lParam объявлен unsafe.Pointer

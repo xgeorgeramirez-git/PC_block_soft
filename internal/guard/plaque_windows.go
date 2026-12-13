@@ -329,31 +329,9 @@ func (p *plaqueWindow) hot() LobbyHot {
 // половина, как -webkit-text-stroke с paint-order) и тенью drop вниз — кольцом сдвигов того же
 // сглаженного текста; flags — выравнивание DrawText (0 — с переносом по словам, слева).
 func (p *plaqueWindow) outlined(s string, r Rect, px int, fill uint32, stroke, drop float64, flags uintptr) {
-	hdc := p.memDC
-	f := p.font(px, 900)
 	ring := math.Max(1, stroke/2*float64(p.dpi)/96)
 	dy := int32(math.Round(drop * float64(p.dpi) / 96))
-	ink := noteColorRef(PlaqueInkRGB)
-	draw := func(rc rect, color uintptr) {
-		if flags == 0 {
-			drawWrapped(hdc, f, color, s, rc, 0)
-			return
-		}
-		old, _, _ := procSelectObject.Call(hdc, f)
-		procSetTextColor.Call(hdc, color)
-		procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(s))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)), flags|dtNoPrefix)
-		procSelectObject.Call(hdc, old)
-	}
-	for _, d := range []int32{dy, 0} {
-		for i := 0; i < 12; i++ {
-			a := float64(i) * math.Pi / 6
-			dx, ddy := int32(math.Round(ring*math.Cos(a))), int32(math.Round(ring*math.Sin(a)))
-			rc := toRect(r)
-			rc.left, rc.right, rc.top, rc.bottom = rc.left+dx, rc.right+dx, rc.top+ddy+d, rc.bottom+ddy+d
-			draw(rc, ink)
-		}
-	}
-	draw(toRect(r), noteColorRef(fill))
+	drawOutlined(p.memDC, p.font(px, 900), s, toRect(r), noteColorRef(fill), noteColorRef(PlaqueInkRGB), ring, dy, flags)
 }
 
 // centered пишет s одной строкой по центру r шрифтом px жирности weight цветом c.

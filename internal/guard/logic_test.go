@@ -63,6 +63,15 @@ func locked(d core.Decision) *Model {
 	return m
 }
 
+// panelExits — кнопки под открытой панелью экрана блокировки (R-9): три выхода в порядке экрана.
+func panelExits() []ButtonView {
+	return []ButtonView{
+		{Button: ButtonShutdown, Label: "Выключить компьютер", Enabled: true},
+		{Button: ButtonLogoff, Label: "Выйти из учётной записи", Enabled: true},
+		{Button: ButtonSwitchUser, Label: "Смена пользователя", Enabled: true},
+	}
+}
+
 // withPasswordPanel открывает панель пароля на экране блокировки.
 func withPasswordPanel(t *testing.T, d core.Decision) *Model {
 	t.Helper()
@@ -265,8 +274,9 @@ func TestPasswordPanelOpens(t *testing.T) {
 	if !v.PasswordEnabled || v.PasswordError != "" || v.PasswordCountdown != "" {
 		t.Fatalf("поле: Enabled=%v Error=%q Countdown=%q", v.PasswordEnabled, v.PasswordError, v.PasswordCountdown)
 	}
-	if len(v.Buttons) != 0 || !v.LockShown {
-		t.Fatalf("при панели пароля кнопок экрана нет, экран остаётся: Buttons=%+v LockShown=%v", v.Buttons, v.LockShown)
+	// R-9: под открытой панелью остаются только три выхода (ТЗ 8.2.3 п. 3 «доступны всегда»).
+	if !reflect.DeepEqual(v.Buttons, panelExits()) || !v.LockShown {
+		t.Fatalf("при панели пароля под ней только выходы, экран остаётся: Buttons=%+v LockShown=%v", v.Buttons, v.LockShown)
 	}
 }
 
@@ -547,7 +557,7 @@ func TestCorrectPasswordOpensChoices(t *testing.T) {
 			if !reflect.DeepEqual(v.Choices, c.want) {
 				t.Fatalf("кнопки %+v, ждали %+v", v.Choices, c.want)
 			}
-			if v.PasswordEnabled || v.PasswordError != "" || len(v.Buttons) != 0 || !v.LockShown {
+			if v.PasswordEnabled || v.PasswordError != "" || !reflect.DeepEqual(v.Buttons, panelExits()) || !v.LockShown {
 				t.Fatalf("после пароля поле закрыто, экран остаётся: %+v", v)
 			}
 		})
@@ -685,7 +695,8 @@ func TestLogoffNeedsConfirmation(t *testing.T) {
 
 func TestButtonMatrix(t *testing.T) {
 	// Ловит: кнопка срабатывает на чужой панели (например «Выйти» из окна пароля,
-	// «+30» с главного экрана, «Продолжить» из подтверждения выхода).
+	// «+30» с главного экрана, «Продолжить» из подтверждения выхода). «Смена пользователя» — выход,
+	// он работает и из-под панели (R-9).
 	all := []Button{ButtonNone, ButtonParentPassword, ButtonLogoff, ButtonSubmitPassword, ButtonCancel, ButtonAdd15,
 		ButtonAdd30, ButtonAdd60, ButtonOpenSettings, ButtonClearBlock, ButtonConfirmLogoff, ButtonWarningClose,
 		ButtonShutdown, ButtonConfirmShutdown, ButtonSwitchUser}
@@ -699,23 +710,25 @@ func TestButtonMatrix(t *testing.T) {
 		{"главный экран при обходе", func(t *testing.T) *Model { return locked(bypassDecision()) },
 			map[Button]Action{ButtonSwitchUser: {Kind: ActSwitchUser}}},
 		{"панель пароля", func(t *testing.T) *Model { return withPasswordPanel(t, timeUpDecision()) },
-			map[Button]Action{ButtonSubmitPassword: {Kind: ActCheckPassword, Password: "pw-123456"}}},
+			map[Button]Action{ButtonSubmitPassword: {Kind: ActCheckPassword, Password: "pw-123456"}, ButtonSwitchUser: {Kind: ActSwitchUser}}},
 		{"выбор при времени", func(t *testing.T) *Model { return withChoices(t, timeUpDecision()) },
 			map[Button]Action{
 				ButtonAdd15: {Kind: ActAddExtra, Minutes: 15}, ButtonAdd30: {Kind: ActAddExtra, Minutes: 30},
-				ButtonAdd60: {Kind: ActAddExtra, Minutes: 60}, ButtonOpenSettings: {Kind: ActOpenSettings}}},
+				ButtonAdd60: {Kind: ActAddExtra, Minutes: 60}, ButtonOpenSettings: {Kind: ActOpenSettings},
+				ButtonSwitchUser: {Kind: ActSwitchUser}}},
 		{"выбор при обходе", func(t *testing.T) *Model { return withChoices(t, bypassDecision()) },
-			map[Button]Action{ButtonClearBlock: {Kind: ActClearBlock}, ButtonOpenSettings: {Kind: ActOpenSettings}}},
+			map[Button]Action{ButtonClearBlock: {Kind: ActClearBlock}, ButtonOpenSettings: {Kind: ActOpenSettings},
+				ButtonSwitchUser: {Kind: ActSwitchUser}}},
 		{"подтверждение выхода", func(t *testing.T) *Model {
 			m := locked(timeUpDecision())
 			m.Press(t0, ButtonLogoff, "")
 			return m
-		}, map[Button]Action{ButtonConfirmLogoff: {Kind: ActLogoff}}},
+		}, map[Button]Action{ButtonConfirmLogoff: {Kind: ActLogoff}, ButtonSwitchUser: {Kind: ActSwitchUser}}},
 		{"подтверждение выключения", func(t *testing.T) *Model {
 			m := locked(timeUpDecision())
 			m.Press(t0, ButtonShutdown, "")
 			return m
-		}, map[Button]Action{ButtonConfirmShutdown: {Kind: ActShutdown}}},
+		}, map[Button]Action{ButtonConfirmShutdown: {Kind: ActShutdown}, ButtonSwitchUser: {Kind: ActSwitchUser}}},
 	}
 	for _, s := range states {
 		for _, b := range all {
@@ -1505,7 +1518,7 @@ func TestShutdownNeedsConfirmation(t *testing.T) {
 			{Button: ButtonConfirmShutdown, Label: "Выключить", Enabled: true},
 		}
 		if v.Panel != PanelConfirmShutdown || v.PanelText != "Несохранённые документы закроются. Выключить компьютер?" ||
-			!reflect.DeepEqual(v.Choices, want) || len(v.Buttons) != 0 {
+			!reflect.DeepEqual(v.Choices, want) || !reflect.DeepEqual(v.Buttons, panelExits()) {
 			t.Fatalf("%s: подтверждение: Panel=%v Text=%q Choices=%+v Buttons=%+v", name, v.Panel, v.PanelText, v.Choices, v.Buttons)
 		}
 		if a := m.Press(t0, ButtonConfirmLogoff, ""); a.Kind != ActNone {

@@ -13,12 +13,17 @@ on:
   workflow_dispatch:
     inputs:
       scenario:
-        description: "Что прогнать после сборки: пусто = обычная сборка, smoke = ранний смоук службы (tools/accept/smoke.ps1), accept = приёмка S1...S23, S25...S27, S33...S70, S72...S78, LE1, LE2, FB1, FB5, TMP1, PROBE (tools/accept/run-all.ps1), probe = проба Brave (TestBraveProbe, M4 T0)"
+        description: "Что прогнать после сборки: пусто = обычная сборка, smoke = ранний смоук службы (tools/accept/smoke.ps1), accept = приёмка S1...S23, S25...S27, S33...S70, S72...S79, LE1, LE2, FB1, FB5, TMP1, PROBE (tools/accept/run-all.ps1), probe = проба Brave (TestBraveProbe, M4 T0)"
         required: false
         default: ""
         type: string
       only:
         description: "С scenario=accept: какие сценарии прогнать, через запятую (например S1,S4); пусто = все"
+        required: false
+        default: ""
+        type: string
+      lock_frames:
+        description: "1 = снять кадры экрана блокировки при 100/125/150 % (TestLockFrames, около 25 МБ) и выложить в ветку screenshots; пусто = не снимать"
         required: false
         default: ""
         type: string
@@ -184,6 +189,9 @@ jobs:
       - name: Тесты Go на Windows
         env:
           PCB_ADULT_FULL: "1"
+          # Кадры экрана блокировки при 100/125/150 % (TestLockFrames, FB-53) — только по запросу (вход
+          # lock_frames=1, около 25 МБ на прогон): папка win-screens уходит в ветку screenshots.
+          PCB_LOCK_FRAMES: ${{ inputs.lock_frames == '1' && format('{0}/win-screens', github.workspace) || '' }}
         run: |
           exec > >(tee -a "$RUNNER_TEMP/ci.log") 2>&1
           go test -count=1 -tags desktop,production $(go list ./... | grep -v -E '^pcblock$')
@@ -467,7 +475,7 @@ jobs:
           retention-days: 7
 
       - name: Снимок окна — в ветку screenshots
-        if: always() && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+        if: always() && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || inputs.lock_frames == '1')
         continue-on-error: true
         env:
           GH_TOKEN: ${{ github.token }}

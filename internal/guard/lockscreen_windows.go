@@ -4,12 +4,25 @@ package guard
 
 import (
 	"fmt"
+	"math"
 	"strings"
+	"sync"
 	"time"
 	"unsafe"
 
-	"pcblock/internal/systray"
+	"golang.org/x/sys/windows"
 )
+
+// Экран блокировки и экран перерыва в стиле «Игрового лобби» (FB-53, D-133, D-134; ТЗ 8.0 п. 1, 8.2.3).
+// Что показать, решает Model.View; что нарисовать — LockContentOf, где — FitLock, пиксели фона, панелей и
+// кнопок — RenderLockInto и RenderLockButton (всё чистый Go с тестами на Linux). Здесь только Windows:
+// WM_PAINT рисует невалидный прямоугольник полосами по 128 строк во временный DIB (полноэкранный буфер не
+// держится, NFR-5), поверх — тексты шрифтом системы с обводкой (drawOutlined), и выводит полосу BitBlt;
+// кнопки — дочерние BUTTON с BS_OWNERDRAW (Tab, Enter, BN_CLICKED, диктор, TestGuard click — как раньше,
+// R-2), каждая рисуется в свой DIB размера окна кнопки; поле пароля и промокода — системный EDIT в белой
+// рамке (R-7). Стикеры — палитровые спрайты (NoteSprite, П6): талисман — один неподвижный первый кадр
+// (R-3), стикер перерыва и ответа на промокод движутся — кадр кладётся на заплатку фона под стикером
+// (LockPatch, LockStickerOver) и выводится одним блоком только в прямоугольник стикера.
 
 // Идентификаторы дочерних окон экрана блокировки: кнопка получает idButtonBase плюс номер
 // Button, поле пароля idEdit.
@@ -18,74 +31,377 @@ const (
 	idEdit       = 2000
 
 	wmAppPress = wmApp + 10 // нажатие кнопки обрабатывается не внутри её же сообщения
+
+	lockStripRows = 128 // строк в полосе WM_PAINT: временный DIB не больше ширина × 128 × 4 байт (NFR-5)
+	lockEditPadPx = 14  // поле ввода внутри белой рамки: отступ текста слева и справа при 96 dpi
 )
 
-// lockText — строка текста экрана блокировки с готовым положением.
-type lockText struct {
-	text  string
-	rc    rect
-	font  uintptr
-	color uintptr
+// Цвета системных частей экрана (COLORREF): фон окна вне рисунка, поле ввода (R-7).
+var (
+	lockOuterRef    = noteColorRef(LockBgOuterRGB)
+	lockFieldRef    = noteColorRef(LockFieldRGB)
+	lockFieldInkRef = noteColorRef(PlaqueInkRGB)
+	lockFieldDimRef = noteColorRef(0x8A96B8)
+)
+
+var procGetTextFace = gdi32.NewProc("GetTextFaceW")
+
+// Шрифт стража — системный Segoe UI Variable (ТЗ 8.0 п. 2): крупный текст — оптический размер Display,
+// мелкий — Text. В системе без него (Windows 10, Windows Server раннера) — Segoe UI.
+var (
+	lockFacesOnce             sync.Once
+	lockFaceBig, lockFaceText string
+)
+
+// lockFace — гарнитура текста размера px (при 96 dpi).
+func lockFace(px int) string {
+	lockFacesOnce.Do(func() {
+		lockFaceBig, lockFaceText = pickFace("Segoe UI Variable Display"), pickFace("Segoe UI Variable Text")
+	})
+	if px >= 20 {
+		return lockFaceBig
+	}
+	return lockFaceText
 }
 
-// lockUI рисует Model.View() в окне экрана блокировки: тексты причины, кнопки, панель пароля
-// (поле ES_PASSWORD, ошибка под ним, отсчёт паузы). Логики здесь нет: что показать, решает
-// Model, а нажатия кнопок уходят обратно через onPress. Работает только в потоке окна.
+// pickFace — face, если такой шрифт есть в системе (GDI подставил именно его), иначе Segoe UI.
+func pickFace(face string) string {
+	f := makeFontFace(20, 400, face)
+	if f == 0 {
+		return "Segoe UI"
+	}
+	defer procDeleteObject.Call(f)
+	hdc, _, _ := procGetDC.Call(0)
+	defer procReleaseDC.Call(0, hdc)
+	old, _, _ := procSelectObject.Call(hdc, f)
+	defer procSelectObject.Call(hdc, old)
+	var buf [64]uint16
+	n, _, _ := procGetTextFace.Call(hdc, uintptr(len(buf)), uintptr(unsafe.Pointer(&buf[0])))
+	if n == 0 || !strings.EqualFold(windows.UTF16ToString(buf[:]), face) {
+		return "Segoe UI"
+	}
+	return face
+}
+
+// lockFontKey — шрифт экрана: размер при 96 dpi, жирность, цифры таймера (Bahnschrift).
+type lockFontKey struct {
+	px, weight int
+	digits     bool
+}
+
+// lockText — текст экрана, готовый для GDI: место в координатах окна (по высоте — по центру своего
+// прямоугольника), шрифт, флаги DrawText, обводка и тень в пикселях экрана.
+type lockText struct {
+	t      LockText
+	rc     rect
+	font   uintptr
+	flags  uintptr
+	ring   float64
+	dy     int32
+	margin int32 // насколько обводка и тень выходят за rc
+}
+
+// lockMoving — движущийся стикер экрана (перерыв или ответ на промокод): спрайт, место, заплатка фона под
+// ним и текущий кадр на заплатке (его WM_PAINT кладёт в полосу, шаг кадров — прямо в окно).
+type lockMoving struct {
+	n      string
+	promo  bool // ответ на промокод (кадр — StickerFrame), иначе перерыв (RestStickerFrame)
+	rc     Rect
+	side   int32
+	sprite *NoteSprite
+	patch  []byte
+	out    []byte
+	cur    int
+}
+
+// lockPainter рисует экран блокировки без окна: раскладка тем шрифтом, которым пишет, полосы и кнопки в
+// буферы DIB. Им пользуются окно (lockUI) и тест кадров (TestLockFrames) — путь рисования один.
+type lockPainter struct {
+	dpi     int
+	fonts   map[lockFontKey]uintptr
+	content LockContent
+	lay     LockLayout
+	texts   []lockText
+	still   []byte // неподвижный кадр талисмана стороной lay.StickerPx; nil — талисмана нет или он не готов
+	mv      lockMoving
+}
+
+func newLockPainter(dpi int) lockPainter {
+	return lockPainter{dpi: dpi, fonts: map[lockFontKey]uintptr{}, mv: lockMoving{cur: -1}}
+}
+
+// font — шрифт Segoe UI Variable размера px (при 96 dpi) и жирности weight; создаётся один раз.
+func (p *lockPainter) font(px, weight int) uintptr {
+	return p.fontOf(lockFontKey{px: px, weight: weight})
+}
+
+func (p *lockPainter) fontOf(k lockFontKey) uintptr {
+	if f, ok := p.fonts[k]; ok {
+		return f
+	}
+	var f uintptr
+	if k.digits {
+		f = makeFontFace(Scaled(k.px, p.dpi), min(k.weight, 700), "Bahnschrift") // цифры таймера (8.0 п. 2)
+	} else {
+		f = makeFontFace(Scaled(k.px, p.dpi), k.weight, lockFace(k.px))
+	}
+	p.fonts[k] = f
+	return f
+}
+
+// free освобождает шрифты.
+func (p *lockPainter) free() {
+	for k, f := range p.fonts {
+		procDeleteObject.Call(f)
+		delete(p.fonts, k)
+	}
+}
+
+// fit раскладывает вид v с сообщением notice в области area тем шрифтом, которым экран пишет.
+func (p *lockPainter) fit(hdc uintptr, area Rect, v View, notice string) LockLayout {
+	p.content = LockContentOf(v, notice)
+	measure := func(px, weight int, w int32, s string) (int32, int32) {
+		return measureSize(hdc, p.font(px, weight), s, w)
+	}
+	return FitLock(p.dpi, area, p.content, measure)
+}
+
+// prepareTexts готовит тексты раскладки p.lay для GDI: шрифт, флаги, обводка, место по центру своего
+// прямоугольника по высоте (цифры и двоеточия плиток стоят по центру плитки).
+func (p *lockPainter) prepareTexts(hdc uintptr) {
+	p.texts = p.texts[:0]
+	for _, t := range LockTexts(p.lay, p.content) {
+		lt := lockText{t: t, font: p.fontOf(lockFontKey{px: t.Px, weight: t.Weight, digits: t.Digits})}
+		lt.flags = dtCenter | dtWordBreak | dtEditControl
+		if t.Align == LockAlignLeft {
+			lt.flags = 0 // drawOutlined: перенос по словам слева
+		}
+		lt.ring, lt.dy = p.outline(t)
+		lt.rc = toRect(t.Rect)
+		w := lt.rc.right - lt.rc.left
+		if _, h := measureSize(hdc, lt.font, t.Text, w); h > 0 && h < lt.rc.bottom-lt.rc.top {
+			lt.rc.top += (lt.rc.bottom - lt.rc.top - h) / 2
+			lt.rc.bottom = lt.rc.top + h
+		}
+		lt.margin = int32(math.Ceil(lt.ring)) + max(lt.dy, -lt.dy) + Scaled(4, p.dpi)
+		p.texts = append(p.texts, lt)
+	}
+}
+
+// outline — обводка и тень текста t в пикселях экрана.
+func (p *lockPainter) outline(t LockText) (float64, int32) {
+	ring := 0.0
+	if t.Stroke > 0 {
+		ring = math.Max(1, t.Stroke/2*float64(p.dpi)/96)
+	}
+	return ring, int32(math.Round(t.Drop * float64(p.dpi) / 96))
+}
+
+// stillFrame — кадр талисмана для RenderLockInto: только у неподвижного стикера нужной стороны.
+func (p *lockPainter) stillFrame() []byte {
+	side := p.lay.StickerPx
+	if p.content.Moving || side <= 0 || len(p.still) != int(side)*int(side)*4 {
+		return nil
+	}
+	return p.still
+}
+
+// renderStrip рисует в DIB mem (пиксели bits, w×h, левый верхний угол — точка (ox, oy) окна) фон, панели,
+// талисман, кадр движущегося стикера и тексты.
+func (p *lockPainter) renderStrip(mem uintptr, bits []byte, ox, oy, w, h int32) {
+	RenderLockInto(bits, w, h, ox, oy, p.lay, p.content, p.stillFrame())
+	if p.mv.out != nil {
+		LockPut(bits, w, h, ox, oy, p.mv.rc, p.mv.out)
+	}
+	procSetBkMode.Call(mem, transparent)
+	for _, t := range p.texts {
+		rc, m := t.rc, t.margin
+		if rc.right+m <= ox || rc.left-m >= ox+w || rc.bottom+m <= oy || rc.top-m >= oy+h {
+			continue
+		}
+		at := rect{rc.left - ox, rc.top - oy, rc.right - ox, rc.bottom - oy}
+		drawOutlined(mem, t.font, t.t.Text, at, noteColorRef(t.t.RGB), noteColorRef(t.t.StrokeRGB), t.ring, t.dy, t.flags)
+	}
+	procGdiFlush.Call() // текст лёг в пиксели до того, как их прочтут (BitBlt, тест кадров)
+}
+
+// renderButton рисует кнопку i в DIB mem окна кнопки win (LockButtonWindow): фон экрана под ней, тело
+// тона, рамку (с фокусом — белую), монету и подпись с обводкой (kit.py btn).
+func (p *lockPainter) renderButton(mem uintptr, bits []byte, i int, win Rect, st LockBtnState) {
+	bs := p.content.Buttons()
+	if i < 0 || i >= len(bs) || i >= len(p.lay.Buttons) {
+		return
+	}
+	font := p.font(p.lay.Buttons[i].Px, 900)
+	labelW := measureWidth(mem, font, bs[i].View.Label)
+	RenderLockButton(bits, win, p.lay, p.content, i, labelW, st)
+	t := LockButtonText(p.lay, p.content, i, labelW, st)
+	ring, dy := p.outline(t)
+	at := rect{t.Rect.Left - win.Left, t.Rect.Top - win.Top, t.Rect.Right - win.Left, t.Rect.Bottom - win.Top}
+	procSetBkMode.Call(mem, transparent)
+	drawOutlined(mem, font, t.Text, at, noteColorRef(t.RGB), noteColorRef(t.StrokeRGB), ring, dy, dtCenter|dtVCenter|dtSingleLine)
+	procGdiFlush.Call()
+}
+
+// movingFrame — кадр движущегося стикера на момент now по виду v.
+func (p *lockPainter) movingFrame(v View, now time.Time) int {
+	if p.mv.promo {
+		return StickerFrame(v.Promo, now)
+	}
+	return RestStickerFrame(v.Rest, now)
+}
+
+// compose кладёт кадр k движущегося стикера на заплатку фона; false — спрайта или заплатки нет.
+func (p *lockPainter) compose(k int) bool {
+	mv := &p.mv
+	if mv.sprite == nil || mv.side <= 0 || mv.patch == nil {
+		return false
+	}
+	n := int(mv.side) * int(mv.side) * 4
+	if len(mv.out) != n {
+		mv.out = make([]byte, n)
+	}
+	if !LockStickerOver(mv.out, mv.patch, mv.side, mv.sprite.FrameBGRA(k, int(mv.side))) {
+		mv.out = nil
+		return false
+	}
+	mv.cur = k
+	return true
+}
+
+// movingWant — какой стикер движется на экране: ответ на промокод над панелью, иначе стикер перерыва.
+func (p *lockPainter) movingWant(v View) (n string, promo bool, rc Rect, side int32) {
+	l, c := p.lay, p.content
+	switch {
+	case v.Promo != nil && l.PromoStickerPx > 0:
+		return v.Promo.Sticker, true, l.PromoSticker, l.PromoStickerPx
+	case c.Moving && c.Sticker != "" && l.StickerPx > 0:
+		return c.Sticker, false, l.Sticker, l.StickerPx
+	}
+	return "", false, Rect{}, 0
+}
+
+// setMoving ставит движущийся стикер n в прямоугольник rc: новая заплатка, если сменились номер, сторона
+// или место (сдвиг Spread — новая заплатка, PL-88); спрайт того же номера остаётся.
+func (p *lockPainter) setMoving(v View, n string, promo bool, rc Rect, side int32, now time.Time) {
+	mv := &p.mv
+	if n == "" {
+		*mv = lockMoving{cur: -1}
+		return
+	}
+	if mv.sprite != nil && mv.sprite.Sticker != n {
+		mv.sprite = nil
+	}
+	if mv.n != n || mv.rc != rc || mv.side != side || mv.patch == nil {
+		mv.n, mv.promo, mv.rc, mv.side, mv.cur, mv.out = n, promo, rc, side, -1, nil
+		mv.patch = LockPatch(p.lay, p.content, rc)
+	}
+	if mv.sprite != nil && mv.out == nil {
+		p.compose(p.movingFrame(v, now))
+	}
+}
+
+// drawnSticker — стикер, который экран сейчас рисует: талисман с готовым кадром или стикер перерыва со
+// спрайтом (GuardState.LockSticker); ответ на промокод сюда не входит (у него GuardState.PromoSticker).
+func (p *lockPainter) drawnSticker() string {
+	c := p.content
+	switch {
+	case c.Moving && p.mv.n == c.Sticker && !p.mv.promo && p.mv.out != nil:
+		return c.Sticker
+	case !c.Moving && p.stillFrame() != nil:
+		return c.Sticker
+	}
+	return ""
+}
+
+// lockDIB — временный DIB 32 бита (строки сверху вниз) в своём DC: полоса WM_PAINT или окно кнопки.
+type lockDIB struct {
+	mem, dib, old uintptr
+	bits          []byte
+}
+
+// newLockDIB создаёт DIB w×h; false — не вышло (память GDI кончилась).
+func newLockDIB(w, h int32) (lockDIB, bool) {
+	if w <= 0 || h <= 0 {
+		return lockDIB{}, false
+	}
+	screen, _, _ := procGetDC.Call(0)
+	defer procReleaseDC.Call(0, screen)
+	mem, _, _ := procCreateCompatibleDC.Call(screen)
+	if mem == 0 {
+		return lockDIB{}, false
+	}
+	bi := dibHeader{width: w, height: -h, planes: 1, bitCount: 32}
+	bi.size = uint32(unsafe.Sizeof(bi))
+	var ptr uintptr
+	dib, _, _ := procCreateDIBSection.Call(mem, uintptr(unsafe.Pointer(&bi)), dibRGB, uintptr(unsafe.Pointer(&ptr)), 0, 0)
+	if dib == 0 || ptr == 0 {
+		procDeleteDC.Call(mem)
+		return lockDIB{}, false
+	}
+	old, _, _ := procSelectObject.Call(mem, dib)
+	return lockDIB{mem: mem, dib: dib, old: old, bits: unsafe.Slice(ptrTo[byte](ptr), int(w)*int(h)*4)}, true
+}
+
+// free освобождает DIB и его DC.
+func (d lockDIB) free() {
+	if d.mem != 0 {
+		procSelectObject.Call(d.mem, d.old)
+		procDeleteObject.Call(d.dib)
+		procDeleteDC.Call(d.mem)
+	}
+}
+
+// lockUI показывает Model.View() в окне экрана блокировки. Логики здесь нет: что показать, решает Model,
+// нажатия кнопок уходят обратно через onPress. Работает только в потоке окна.
 type lockUI struct {
-	w            *LockWindow
-	dpi          int
-	fonts        fontSet
-	surfaceBrush uintptr
+	lockPainter
+	w *LockWindow
 
 	view     View
 	notice   string
 	sig      string
 	btnSig   string
 	clearSeq int
+	base     LockLayout // раскладка без сдвига под плашку сообщения
 
-	texts    []lockText
-	frame    rect
-	hasFrame bool
-	frameErr bool
-	edit     uintptr
-	maskChar uintptr // символ точек поля пароля (EM_GETPASSWORDCHAR при создании)
-	masked   bool    // поле сейчас прячет текст точками
-	maskSet  bool    // режим поля уже задан
-	buttons  map[Button]uintptr
-	views    map[Button]ButtonView
+	edit       uintptr
+	maskChar   uintptr // символ точек поля пароля (EM_GETPASSWORDCHAR при создании)
+	masked     bool    // поле сейчас прячет текст точками
+	maskSet    bool    // режим поля уже задан
+	whiteBrush uintptr // фон поля ввода (R-7)
+	buttons    map[Button]uintptr
+	labels     map[Button]string
+	index      map[Button]int // номер кнопки в LockContent.Buttons (место в раскладке)
 
-	rest    restPaint    // экран перерыва: картинка и плитки таймера
-	sticker stickerPaint // ответ на промокод: кадры стикера (R26)
+	// Стикеры: талисман разбирается в своей горутине ради одного первого кадра, спрайт потом отпускается;
+	// движущийся стикер держит спрайт, пока он на экране. failed — разбор не удался (не повторять).
+	stillN       string
+	stillSide    int32
+	stillInbox   noteSpriteInbox
+	stillPending string
+	mvInbox      noteSpriteInbox
+	mvPending    string
+	failed       map[string]bool
+	drawn        string // о каком стикере сообщено (onSticker)
 
-	// noteLock — заголовок и верх столбца поля и кнопок в координатах экрана, как стоят без плашки
-	// «Сообщение от родителя»: она их не закрывает (FR-41, NFR-10). noteUp, noteDown — экран раздвинут
-	// под длинное сообщение (FitNote): заголовок вверх, столбец поля и кнопок вниз.
+	// noteLock — заголовок и верх середины экрана в координатах экрана, как стоят без плашки «Сообщение от
+	// родителя»: она их не закрывает (FR-41, NFR-10). noteUp, noteDown — экран раздвинут под длинное
+	// сообщение (FitNote): шапка вверх, середина вниз, выходы на месте (LockLayout.Spread).
 	noteLock         NoteLock
 	noteUp, noteDown int32
 
-	onPress func(Button)
-	onEdit  func(string)
-}
-
-// restPaint — готовые пиксели экрана перерыва (8.2.3 п.12): картинка и плитки таймера уже на
-// фоне экрана (OverBackground), цифры рисует шрифт системы поверх плиток каждую секунду.
-type restPaint struct {
-	showCat, showTiles bool
-	catRc, tilesRc     rect
-	catSize            int32
-	catPx              []byte
-	tiles              systray.CardLayout
-	tilesPx            []byte
-	fonts              map[[2]int]uintptr // шрифт цифр и подписей по размеру и жирности
+	onPress   func(Button)
+	onEdit    func(string)
+	onSticker func(string) // стикер, который экран нарисовал (Controller.SetLockSticker, GuardState)
 }
 
 func newLockUI(w *LockWindow, onPress func(Button), onEdit func(string)) *lockUI {
 	u := &lockUI{
-		w: w, dpi: systemDPI(), onPress: onPress, onEdit: onEdit,
-		buttons: map[Button]uintptr{}, views: map[Button]ButtonView{},
+		lockPainter: newLockPainter(systemDPI()), w: w, onPress: onPress, onEdit: onEdit,
+		buttons: map[Button]uintptr{}, labels: map[Button]string{}, index: map[Button]int{}, failed: map[string]bool{},
 	}
-	u.fonts = newFontSet(u.dpi)
-	u.surfaceBrush, _, _ = procCreateSolidBr.Call(colorSurface)
+	u.whiteBrush, _, _ = procCreateSolidBr.Call(lockFieldRef)
 	w.onMsg = u.handle
 	w.onPaint = u.paint
 	return u
@@ -96,8 +412,8 @@ func metric(index uintptr) int32 {
 	return int32(uint32(r))
 }
 
-// area возвращает основной монитор в координатах окна: текст и кнопки стоят по его центру,
-// а не по центру всего виртуального экрана, где середина может попасть на стык мониторов.
+// area возвращает основной монитор в координатах окна: содержимое стоит по его центру, а не по центру
+// всего виртуального экрана, где середина может попасть на стык мониторов (R-5).
 func (u *lockUI) area() rect {
 	left, top := -metric(smXVirtScreen), -metric(smYVirtScreen)
 	return rect{left, top, left + metric(0), top + metric(1)}
@@ -105,15 +421,19 @@ func (u *lockUI) area() rect {
 
 func toRect(r Rect) rect { return rect{r.Left, r.Top, r.Right, r.Bottom} }
 
-// apply показывает вид v и короткое сообщение notice под заголовком. Вызывается часто:
-// если вид тот же, ничего не перерисовывается; у экрана перерыва новая секунда таймера
-// перерисовывает только плитки (LayoutKey, TimerChanged).
+// apply показывает вид v и короткое сообщение notice под заголовком. Вызывается часто: если вид тот же,
+// ничего не перестраивается; у экрана перерыва новая секунда таймера перерисовывает только плитки
+// (LayoutKey, TimerChanged).
 func (u *lockUI) apply(v View, notice string) {
 	key := LayoutKey(v, notice)
 	if key == u.sig {
-		if TimerChanged(u.view, v) {
+		if TimerChanged(u.view, v) && u.content.Rest != nil && u.lay.Rest != nil {
 			u.view.Rest = v.Rest
-			invalidateRect(u.w.hwnd, u.rest.tilesRc)
+			u.content.Rest.Tiles = v.Rest.Tiles
+			hdc, _, _ := procGetDC.Call(u.w.hwnd)
+			u.prepareTexts(hdc)
+			procReleaseDC.Call(u.w.hwnd, hdc)
+			invalidateRect(u.w.hwnd, u.tilesRect())
 		}
 		// Кадр стикера между видами выводит animate (шаг кадров), вид его не перерисовывает.
 		return
@@ -123,28 +443,18 @@ func (u *lockUI) apply(v View, notice string) {
 	u.layout()
 }
 
-type entryKind int
-
-const (
-	entText entryKind = iota
-	entEdit
-	entButton
-	entCat     // картинка экрана перерыва
-	entTiles   // плитки таймера экрана перерыва
-	entSticker // стикер ответа на промокод (R26)
-)
-
-// entry — блок столбца экрана до раскладки.
-type entry struct {
-	kind  entryKind
-	item  FlowItem
-	text  string
-	font  uintptr
-	color uintptr
-	btn   ButtonView
+// tilesRect — плитки таймера перерыва с обводкой цифр: только их перерисовывает новая секунда.
+func (u *lockUI) tilesRect() rect {
+	rs := u.lay.Rest
+	r := rs.Tiles[0]
+	for _, t := range rs.Tiles[1:] {
+		r = Rect{min(r.Left, t.Left), min(r.Top, t.Top), max(r.Right, t.Right), max(r.Bottom, t.Bottom)}
+	}
+	m := Scaled(8, u.dpi)
+	return rect{r.Left - m, r.Top - m, r.Right + m, r.Bottom + m}
 }
 
-// layout раскладывает вид в один столбец по центру, создаёт и двигает кнопки и поле пароля.
+// layout раскладывает вид по основному монитору, создаёт и двигает кнопки и поле.
 func (u *lockUI) layout() {
 	hwnd := u.w.hwnd
 	if hwnd == 0 {
@@ -152,243 +462,23 @@ func (u *lockUI) layout() {
 	}
 	hdc, _, _ := procGetDC.Call(hwnd)
 	defer procReleaseDC.Call(hwnd, hdc)
-
-	v := u.view
-	area := u.area()
-	s := func(px int) int32 { return Scaled(px, u.dpi) }
-	textW := min(s(900), area.right-area.left-2*s(32))
-
-	var es []entry
-	addText := func(text string, font, color uintptr, gap int32) {
-		if text == "" {
-			return
-		}
-		h := measureHeight(hdc, font, text, textW)
-		es = append(es, entry{kind: entText, item: FlowItem{W: textW, H: h, Gap: gap}, text: text, font: font, color: color})
-	}
-	untilGap := s(16)
-	addText(v.Lock.Reason, u.fonts.title, colorText, 0)
-	if v.Rest != nil {
-		// Экран перерыва (8.2.3 п.12): под заголовком крупный таймер плитками табло остатка.
-		tl := RestTiles(u.dpi)
-		es = append(es, entry{kind: entTiles, item: FlowItem{W: int32(tl.W), H: int32(tl.H), Gap: s(restTilesGap)}})
-		untilGap = s(restUntilGap)
-	}
-	addText(v.Lock.Detail, u.fonts.body, colorSecondary, s(12))
-	addText(v.Lock.Until, u.fonts.body, colorSecondary, untilGap)
-	if v.Rest != nil {
-		// Сообщение родителя — не больше двух строк, длинное слово переносится по буквам.
-		fits := func(line string) bool { return measureWidth(hdc, u.fonts.body, line) <= textW }
-		for i, line := range WrapMessage(v.Rest.Message, restMessageLines, fits) {
-			gap := s(restMsgLineGp)
-			if i == 0 {
-				gap = s(restMsgGap)
-			}
-			addText(line, u.fonts.body, colorText, gap)
-		}
-	}
-	addText(v.Lock.Used, u.fonts.body, colorSecondary, s(6))
-	addText(v.Lock.Hint, u.fonts.body, colorSecondary, s(16))
-	addText(v.PanelText, u.fonts.body, colorText, s(32))
-	// Ответ на промокод (R26, 8.2.3 п.3): стикер и под ним надпись. Удача — вместо панели поля, выше
-	// пояснения о запретных часах; неудача — над подписью поля, код в поле остаётся.
-	sticker := -1
-	addPromo := func() {
-		if v.Promo == nil {
-			return
-		}
-		sticker = len(es)
-		es = append(es, entry{kind: entSticker})
-		addText(v.Promo.Text, u.fonts.button, colorText, s(StickerTextGapPx))
-	}
-	if v.Promo != nil && v.Promo.OK {
-		addPromo()
-	}
-	addText(u.notice, u.fonts.small, colorErrorText, s(16))
-
-	if v.Panel == PanelPassword || v.Panel == PanelPromo {
-		labelGap := s(32)
-		if v.Promo != nil && !v.Promo.OK {
-			addPromo()
-			labelGap = s(24)
-		}
-		// Подпись над полем: без неё непонятно, что вводить (B-12, H6): «Пароль родителя»
-		// (видны только точки) или «Промокод» (текст виден, FR-35).
-		addText(v.FieldLabel, u.fonts.small, colorSecondary, labelGap)
-		es = append(es, entry{kind: entEdit, item: FlowItem{W: s(380), H: s(52), Gap: s(8)}})
-		addText(v.PasswordError, u.fonts.small, colorErrorText, s(10))
-	}
-	list := v.Buttons
-	if len(v.Choices) > 0 {
-		list = v.Choices
-	}
-	for i, b := range list {
-		gap := s(14)
-		switch {
-		case i == 0:
-			gap = s(32)
-		case isExitButton(b.Button) && !isExitButton(list[i-1].Button):
-			// Кнопки выхода (выход из учётки, выключение, смена пользователя) отделяем от
-			// кнопок доступа к времени, чтобы случайно не нажать выход (B-10).
-			gap = s(28)
-		}
-		es = append(es, entry{kind: entButton, item: FlowItem{W: s(380), H: s(54), Gap: gap}, btn: b})
-		// Пояснение недоступной кнопки — сразу под ней, а не в конце списка (L-17, B-10):
-		// «Из копилки можно взять с 07:00» должно стоять у «Взять из копилки».
-		if !b.Enabled && b.Hint != "" && !strings.Contains(v.PasswordError, b.Hint) {
-			addText(b.Hint, u.fonts.small, colorSecondary, s(6))
-		}
-	}
-
-	items := make([]FlowItem, len(es))
-	for i, e := range es {
-		items[i] = e.item
-	}
-	areaRc := Rect{area.left, area.top, area.right, area.bottom}
-	colW := s(380) // ширина поля и кнопок
-	side := false  // стикер и надпись слева от поля или первой кнопки (PromoSide)
-	if sticker >= 0 {
-		// Стикер 200 px при 100 %; на низком экране меньше (не меньше 96 px при 100 %), а если и
-		// так не помещается в столбец — слева от поля или кнопок (1366×768 при 125 %).
-		size := PromoStickerSize(u.dpi, area.bottom-area.top, FlowHeight(items))
-		switch {
-		case size > 0 && u.sticker.prepare(hdc, u.w.hwnd, v.Promo.Sticker, size):
-			es[sticker].item = FlowItem{W: size, H: size, Gap: s(StickerGapPx)}
-		case size == 0 && PromoSideWidth(u.dpi, areaRc, colW) >= s(96) && sticker+1 < len(es):
-			side = true
-			es[sticker+1].item = FlowItem{} // надпись встанет сбоку под стикером
-		case sticker+1 < len(es):
-			es[sticker+1].item.Gap = s(StickerGapPx) // без стикера надпись стоит на его месте
-		}
-		items[sticker] = es[sticker].item
-		if sticker+1 < len(es) {
-			items[sticker+1] = es[sticker+1].item
-		}
-	}
-	if v.Rest != nil {
-		// Картинка над заголовком; на низком экране меньше или без неё (RestCatSize).
-		if cat := RestCatSize(u.dpi, area.bottom-area.top, FlowHeight(items)); cat > 0 && len(es) > 0 {
-			es[0].item.Gap = s(restCatGapPx)
-			es = append([]entry{{kind: entCat, item: FlowItem{W: cat, H: cat}}}, es...)
-			items = append([]FlowItem{es[0].item}, items...)
-			items[1] = es[1].item
-		}
-	}
-	top := FlowTop(Rect{area.left, area.top, area.right, area.bottom}, FlowHeight(items), s(24))
-	rects := Flow(Rect{area.left, area.top, area.right, area.bottom}, top, items)
+	a := u.area()
+	u.base = u.fit(hdc, Rect{Left: a.left, Top: a.top, Right: a.right, Bottom: a.bottom}, u.view, u.notice)
 	// Место плашки сообщения — по раскладке без сдвига (иначе сдвиг менял бы сам себя); потом экран
 	// раздвигается под неё, не дальше, чем позволяет эта раскладка.
-	u.noteLock = lockNoteGeom(es, rects, v.Lock.Reason, v.FieldLabel, area, s(noteLockEdgePx))
-	spreadLock(rects, lockSplit(es, v.FieldLabel), min(u.noteUp, u.noteLock.MaxUp), min(u.noteDown, u.noteLock.MaxDown))
-
-	u.texts, u.hasFrame = u.texts[:0], false
-	u.rest.showCat, u.rest.showTiles = false, false
-	u.sticker.show = false
-	if v.Promo == nil {
-		u.sticker.free() // ответа нет: полоса кадров (до 35 МБ при 150 %) не держится; при снятии экрана — hideSticker
-		ClearStickerCache()
-	}
-	want := map[Button]rect{}
-	var order []Button
-	anchorTop := int32(-1) // верх поля (неудача) или первой кнопки (удача): сюда встаёт ответ сбоку
-	for i, e := range es {
-		rc := toRect(rects[i])
-		if side && anchorTop < 0 && (e.kind == entEdit || e.kind == entButton) {
-			anchorTop = rc.top
-		}
-		switch e.kind {
-		case entText:
-			if side && i == sticker+1 {
-				continue // надпись ответа — сбоку (ниже)
-			}
-			u.texts = append(u.texts, lockText{text: e.text, rc: rc, font: e.font, color: e.color})
-		case entEdit:
-			u.frame, u.hasFrame = rc, true
-		case entCat:
-			u.rest.showCat, u.rest.catRc = u.prepareCat(rc.right-rc.left), rc
-		case entTiles:
-			u.prepareTiles()
-			u.rest.showTiles, u.rest.tilesRc = true, rc
-		case entSticker:
-			u.sticker.show, u.sticker.rc = e.item.H > 0, rc
-		case entButton:
-			want[e.btn.Button] = rc
-			order = append(order, e.btn.Button)
-			u.views[e.btn.Button] = e.btn
-		}
-	}
-	if side && anchorTop >= 0 {
-		w := PromoSideWidth(u.dpi, areaRc, colW)
-		textH := measureHeight(hdc, u.fonts.button, v.Promo.Text, w)
-		size, st, tx := PromoSide(u.dpi, areaRc, colW, anchorTop, textH)
-		if size > 0 && u.sticker.prepare(hdc, u.w.hwnd, v.Promo.Sticker, size) {
-			u.sticker.show, u.sticker.rc = true, toRect(st)
-		} else {
-			tx = Rect{tx.Left, anchorTop, tx.Right, anchorTop + textH}
-		}
-		u.texts = append(u.texts, lockText{text: v.Promo.Text, rc: toRect(tx), font: u.fonts.button, color: colorText})
-	}
-	u.frameErr = v.PasswordError != "" && v.PasswordEnabled
-
-	u.layoutEdit()
-	u.layoutButtons(want, order)
-
-	invalidate(hwnd)
+	u.noteLock = u.base.NoteLock(Scaled(noteLockEdgePx, u.dpi), metric(smXVirtScreen), metric(smYVirtScreen))
+	u.place(hdc)
 }
 
-// lockSplit — номер первого блока столбца поля и кнопок: подпись поля label, если она прямо над полем,
-// иначе поле или первая кнопка; len(es) — их нет.
-func lockSplit(es []entry, label string) int {
-	for i, e := range es {
-		if e.kind == entEdit || e.kind == entButton {
-			if e.kind == entEdit && i > 0 && es[i-1].kind == entText && es[i-1].text == label {
-				return i - 1
-			}
-			return i
-		}
-	}
-	return len(es)
-}
-
-// spreadLock раздвигает раскладку под плашку сообщения: блоки до split (заголовок и пояснения) вверх на
-// up, с split (поле и кнопки) вниз на down.
-func spreadLock(rects []Rect, split int, up, down int32) {
-	for i := range rects {
-		d := -max(0, up)
-		if i >= split {
-			d = max(0, down)
-		}
-		rects[i].Top += d
-		rects[i].Bottom += d
-	}
-}
-
-// lockNoteGeom — заголовок (первый текст с причиной reason), верх столбца поля и кнопок (lockSplit) и
-// насколько экран можно раздвинуть, не подходя к краю области area ближе edge, — в координатах экрана:
-// окно экрана стоит в начале виртуального экрана, его координаты сдвинуты на (SM_XVIRTUALSCREEN,
-// SM_YVIRTUALSCREEN).
-func lockNoteGeom(es []entry, rects []Rect, reason, label string, area rect, edge int32) NoteLock {
-	dx, dy := metric(smXVirtScreen), metric(smYVirtScreen)
-	var g NoteLock
-	if len(rects) == 0 {
-		return g
-	}
-	for i, e := range es {
-		if e.kind == entText && e.text == reason {
-			r := rects[i]
-			g.Title = Rect{Left: r.Left + dx, Top: r.Top + dy, Right: r.Right + dx, Bottom: r.Bottom + dy}
-			break
-		}
-	}
-	last := rects[len(rects)-1].Bottom
-	g.MaxUp = max(0, rects[0].Top-(area.top+edge))
-	if split := lockSplit(es, label); split < len(es) {
-		g.ControlsTop = rects[split].Top + dy
-		g.MaxDown = max(0, area.bottom-edge-last)
-	} else {
-		g.ControlsTop = last + dy // без кнопок (так не бывает): низ столбца
-	}
-	return g
+// place ставит раскладку со сдвигом под плашку сообщения: тексты, стикеры, поле, кнопки; экран целиком
+// к перерисовке.
+func (u *lockUI) place(hdc uintptr) {
+	u.lay = u.base.Spread(min(u.noteUp, u.noteLock.MaxUp), min(u.noteDown, u.noteLock.MaxDown))
+	u.prepareTexts(hdc)
+	u.syncStickers()
+	u.layoutEdit(hdc)
+	u.layoutButtons()
+	invalidate(u.w.hwnd)
 }
 
 // setNoteShift раздвигает экран под плашку сообщения (NoteFit.ShiftUp, ShiftDown); 0, 0 — как без неё.
@@ -398,15 +488,120 @@ func (u *lockUI) setNoteShift(up, down int32) {
 		return
 	}
 	u.noteUp, u.noteDown = up, down
-	u.layout()
+	if u.w.hwnd == 0 {
+		return
+	}
+	hdc, _, _ := procGetDC.Call(u.w.hwnd)
+	defer procReleaseDC.Call(u.w.hwnd, hdc)
+	u.place(hdc)
 }
 
-// layoutButtons создаёт кнопки, если набор изменился (порядок обхода Tab совпадает с порядком
-// на экране), иначе только двигает и включает или отключает.
-func (u *lockUI) layoutButtons(want map[Button]rect, order []Button) {
-	ids := make([]string, len(order))
-	for i, b := range order {
-		ids[i] = fmt.Sprint(int(b))
+// syncStickers готовит стикеры раскладки: кадр талисмана (R-3) и движущийся стикер (перерыв, ответ на
+// промокод). Спрайты разбираются в своей горутине; готовность — сообщением wmAppStickerReady окну.
+func (u *lockUI) syncStickers() {
+	c, side := u.content, u.lay.StickerPx
+	want := ""
+	if !c.Moving && c.Sticker != "" && side > 0 {
+		want = c.Sticker
+	}
+	if want == "" || u.stillN != want || u.stillSide != side {
+		u.still, u.stillN, u.stillSide = nil, "", 0
+	}
+	if want != "" && u.still == nil {
+		u.load(want, &u.stillInbox, &u.stillPending)
+	}
+	n, promo, rc, mside := u.movingWant(u.view)
+	u.setMoving(u.view, n, promo, rc, mside, time.Now())
+	if n != "" && promo {
+		// Ответ на промокод разобран заранее (SetStickerWarmer): забрать; уже есть свой — тёплый отпускается.
+		if s := takeWarmSprite(n); s != nil && u.mv.sprite == nil {
+			u.mv.sprite = s
+			u.compose(u.movingFrame(u.view, time.Now()))
+		}
+	}
+	if n != "" && u.mv.sprite == nil {
+		u.load(n, &u.mvInbox, &u.mvPending)
+	}
+	if n == "" || !promo {
+		ClearStickerCache() // ответа на промокод нет: тёплый спрайт и кэш кадров не держатся
+	}
+	u.report()
+}
+
+// load разбирает спрайт стикера n в своей горутине (поток окон с перехватом клавиш не ждёт).
+func (u *lockUI) load(n string, inbox *noteSpriteInbox, pending *string) {
+	if u.failed[n] || *pending == n {
+		return
+	}
+	*pending = n
+	hwnd := u.w.hwnd
+	go safely(func() {
+		s, err := LoadNoteSprite(n)
+		if err != nil {
+			s = nil
+		}
+		inbox.put(n, s)
+		procPostMessage.Call(hwnd, wmAppStickerReady, 0, 0)
+	})
+}
+
+// spriteReady забирает разобранные спрайты: талисман — первый кадр (спрайт отпускается), движущийся —
+// кадр на заплатку; чужие выбрасываются, неудачные не повторяются (экран без стикера).
+func (u *lockUI) spriteReady() {
+	c, side := u.content, u.lay.StickerPx
+	want := ""
+	if !c.Moving && c.Sticker != "" && side > 0 && u.still == nil {
+		want = c.Sticker
+	}
+	sprite, found, pending := u.stillInbox.take(want, u.stillPending)
+	u.stillPending = pending
+	if found {
+		if sprite == nil {
+			u.failed[want] = true
+		} else {
+			u.still = append([]byte(nil), sprite.FrameBGRA(0, int(side))...)
+			u.stillN, u.stillSide = want, side
+			invalidateRect(u.w.hwnd, toRect(u.lay.Sticker))
+		}
+	}
+	mwant := ""
+	if u.mv.n != "" && u.mv.sprite == nil {
+		mwant = u.mv.n
+	}
+	sprite, found, pending = u.mvInbox.take(mwant, u.mvPending)
+	u.mvPending = pending
+	if found {
+		if sprite == nil {
+			u.failed[mwant] = true
+		} else {
+			u.mv.sprite = sprite
+			if u.compose(u.movingFrame(u.view, time.Now())) {
+				invalidateRect(u.w.hwnd, toRect(u.mv.rc))
+			}
+		}
+	}
+	u.report()
+}
+
+// report сообщает, какой стикер экран рисует, если это сменилось.
+func (u *lockUI) report() {
+	n := u.drawnSticker()
+	if n == u.drawn {
+		return
+	}
+	u.drawn = n
+	if u.onSticker != nil {
+		u.onSticker(n)
+	}
+}
+
+// layoutButtons создаёт кнопки, если набор изменился (порядок обхода Tab совпадает с порядком на экране:
+// столбец, ряд, панель, выходы), иначе только двигает, переименовывает и включает или отключает.
+func (u *lockUI) layoutButtons() {
+	bs := u.content.Buttons()
+	ids := make([]string, len(bs))
+	for i, b := range bs {
+		ids[i] = fmt.Sprint(int(b.View.Button))
 	}
 	sig := strings.Join(ids, ",")
 	changed := sig != u.btnSig
@@ -415,62 +610,66 @@ func (u *lockUI) layoutButtons(want map[Button]rect, order []Button) {
 			procDestroyWindow.Call(h)
 			delete(u.buttons, b)
 		}
-		for b := range u.views {
-			if _, keep := want[b]; !keep {
-				delete(u.views, b)
-			}
-		}
-		for _, b := range order {
-			h := createChild(u.w.hwnd, u.w.hInst, "BUTTON", u.views[b].Label, wsTabStop|bsOwnerDraw, idButtonBase+int(b), want[b])
-			u.buttons[b] = h
-		}
+		clear(u.labels)
+		clear(u.index)
 		u.btnSig = sig
 	}
-	for _, b := range order {
-		h := u.buttons[b]
-		if h == 0 {
-			continue
+	for i, b := range bs {
+		if i >= len(u.lay.Buttons) {
+			break
 		}
-		if !changed {
-			moveWindow(h, want[b])
+		id := b.View.Button
+		win := toRect(LockButtonWindow(u.dpi, u.lay.Buttons[i].Rect))
+		u.index[id] = i
+		h := u.buttons[id]
+		if h == 0 {
+			h = createChild(u.w.hwnd, u.w.hInst, "BUTTON", b.View.Label, wsTabStop|bsOwnerDraw, idButtonBase+int(id), win)
+			u.buttons[id], u.labels[id] = h, b.View.Label
+		} else {
+			moveWindow(h, win)
+			if u.labels[id] != b.View.Label {
+				setWindowText(h, b.View.Label) // имя для диктора — подпись кнопки
+				u.labels[id] = b.View.Label
+			}
 		}
 		enable := uintptr(0)
-		if u.views[b].Enabled {
+		if b.View.Enabled {
 			enable = 1
 		}
 		procEnableWindow.Call(h, enable)
-		invalidate(h)
+		procInvalidateRect.Call(h, 0, 0)
 	}
 	if changed {
-		u.focusFirst(order)
+		u.focusFirst()
 	}
 }
 
-// focusFirst отдаёт фокус полю пароля, если оно доступно, иначе главной кнопке.
-func (u *lockUI) focusFirst(order []Button) {
+// focusFirst отдаёт фокус полю, если оно доступно, иначе главной кнопке.
+func (u *lockUI) focusFirst() {
 	if (u.view.Panel == PanelPassword || u.view.Panel == PanelPromo) && u.view.PasswordEnabled && u.edit != 0 {
 		procSetFocus.Call(u.edit)
 		return
 	}
-	for _, b := range order {
-		if u.views[b].Main && u.views[b].Enabled {
-			procSetFocus.Call(u.buttons[b])
-			return
-		}
+	if b := u.mainButton(); b != ButtonNone && u.buttons[b] != 0 {
+		procSetFocus.Call(u.buttons[b])
 	}
 }
 
-// layoutEdit показывает поле пароля внутри рамки или прячет его; очищает по команде модели.
-func (u *lockUI) layoutEdit() {
+// layoutEdit ставит поле пароля и промокода по центру белой рамки (R-7) или прячет его; очищает по
+// команде модели.
+func (u *lockUI) layoutEdit(hdc uintptr) {
 	v := u.view
+	font := u.font(u.lay.FieldPx, 700)
 	if u.edit == 0 {
 		u.edit = createChild(u.w.hwnd, u.w.hInst, "EDIT", "", wsTabStop|esPassword|esAutoHScroll, idEdit, rect{0, 0, 10, 10})
-		setFont(u.edit, u.fonts.body)
 		procSendMessage.Call(u.edit, emSetLimitTxt, 256, 0)
 		// Символ точек поля пароля запоминаем: на панели промокода поле показывает текст
 		// (EM_SETPASSWORDCHAR 0), на панели пароля точки возвращаются.
 		u.maskChar, _, _ = procSendMessage.Call(u.edit, emGetPasswordChar, 0, 0)
 		procShowWindow.Call(u.edit, swHide)
+	}
+	if font != 0 {
+		setFont(u.edit, font)
 	}
 	u.setMasked(!v.FieldPlain)
 	if v.PasswordClearSeq != u.clearSeq {
@@ -483,20 +682,23 @@ func (u *lockUI) layoutEdit() {
 			procSetFocus.Call(u.edit)
 		}
 	}
-	if !u.hasFrame {
+	f := u.lay.Field
+	if f == (Rect{}) {
 		procShowWindow.Call(u.edit, swHide)
 		return
 	}
-	pad := Scaled(16, u.dpi)
-	h := Scaled(26, u.dpi)
-	mid := (u.frame.top + u.frame.bottom) / 2
-	moveWindow(u.edit, rect{u.frame.left + pad, mid - h/2, u.frame.right - pad, mid - h/2 + h})
+	pad := u.lay.Border + Scaled(lockEditPadPx, u.dpi)
+	h := measureHeight(hdc, font, "Ag", 1000) + Scaled(2, u.dpi)
+	h = min(h, f.Bottom-f.Top-2*u.lay.Border)
+	mid := (f.Top + f.Bottom) / 2
+	moveWindow(u.edit, rect{f.Left + pad, mid - h/2, f.Right - pad, mid - h/2 + h})
 	enable := uintptr(0)
 	if v.PasswordEnabled {
 		enable = 1
 	}
 	procEnableWindow.Call(u.edit, enable)
 	procShowWindow.Call(u.edit, swShow)
+	procInvalidateRect.Call(u.edit, 0, 1)
 }
 
 // setMasked прячет набранное точками (пароль) или показывает текст (промокод). Меняет поле только
@@ -517,104 +719,53 @@ func (u *lockUI) setMasked(masked bool) {
 	u.masked, u.maskSet = masked, true
 }
 
-// bgBytes — цвет фона экрана байтами r, g, b (COLORREF хранит 0x00BBGGRR).
-func bgBytes() (r, g, b byte) { return byte(colorBg), byte(colorBg >> 8), byte(colorBg >> 16) }
-
-// prepareCat готовит пиксели картинки стороной size на фоне экрана; false — картинки нет.
-func (u *lockUI) prepareCat(size int32) bool {
-	if u.rest.catSize != size || u.rest.catPx == nil {
-		px, err := RestCatBGRA(int(size))
-		if err != nil || len(px) != int(size*size*4) {
-			return false
-		}
-		r, g, b := bgBytes()
-		u.rest.catPx, u.rest.catSize = OverBackground(px, r, g, b), size
-	}
-	return true
-}
-
-// prepareTiles готовит пиксели плиток таймера один раз: dpi окна не меняется.
-func (u *lockUI) prepareTiles() {
-	if u.rest.tilesPx != nil {
-		return
-	}
-	r, g, b := bgBytes()
-	u.rest.tiles = RestTiles(u.dpi)
-	u.rest.tilesPx = RestTimerPixels(u.rest.tiles, r, g, b)
-}
-
-// paintRest рисует картинку и плитки с цифрами экрана перерыва.
-func (u *lockUI) paintRest(hdc uintptr) {
-	if u.rest.showCat {
-		blitBGRA(hdc, u.rest.catRc.left, u.rest.catRc.top, u.rest.catSize, u.rest.catSize, u.rest.catPx)
-	}
-	if !u.rest.showTiles || u.view.Rest == nil {
-		return
-	}
-	l, at := u.rest.tiles, u.rest.tilesRc
-	blitBGRA(hdc, at.left, at.top, int32(l.W), int32(l.H), u.rest.tilesPx)
-	for _, r := range systray.TileTexts(l, RestTimerView(*u.view.Rest)) {
-		rc := rect{at.left + int32(r.Rect.Left), at.top + int32(r.Rect.Top), at.left + int32(r.Rect.Right), at.top + int32(r.Rect.Bottom)}
-		old, _, _ := procSelectObject.Call(hdc, u.restFont(r.Px, r.Bold))
-		procSetTextColor.Call(hdc, rgb(uint32(r.Color.R), uint32(r.Color.G), uint32(r.Color.B)))
-		procDrawText.Call(hdc, uintptr(unsafe.Pointer(utf16(r.Text))), ^uintptr(0), uintptr(unsafe.Pointer(&rc)),
-			dtCenter|dtSingleLine|dtVCenter|dtNoPrefix)
-		procSelectObject.Call(hdc, old)
-	}
-}
-
-// restFont — шрифт цифр и подписей плиток (как у табло значка: Bahnschrift).
-func (u *lockUI) restFont(px int, bold bool) uintptr {
-	weight := 400
-	if bold {
-		weight = 700
-	}
-	k := [2]int{px, weight}
-	if f, ok := u.rest.fonts[k]; ok {
-		return f
-	}
-	if u.rest.fonts == nil {
-		u.rest.fonts = map[[2]int]uintptr{}
-	}
-	f := makeFontFace(int32(px), weight, "Bahnschrift")
-	u.rest.fonts[k] = f
-	return f
-}
-
-// paint рисует тексты и рамку поля пароля; фон уже залит окном.
+// paint рисует невалидный прямоугольник rc полосами по lockStripRows строк: полоса — во временный DIB
+// (фон, панели, стикеры, тексты), BitBlt в окно, DIB освобождается. Кнопки и поле рисуют себя сами
+// (WS_CLIPCHILDREN).
 func (u *lockUI) paint(hdc uintptr, rc *rect) {
-	u.paintRest(hdc)
-	if u.view.Promo != nil {
-		u.sticker.paint(hdc, StickerFrame(u.view.Promo, time.Now()))
-	}
-	for _, t := range u.texts {
-		drawWrapped(hdc, t.font, t.color, t.text, t.rc, dtCenter)
-	}
-	if u.hasFrame {
-		line, lw := colorLine, int32(1)
-		if u.frameErr {
-			line, lw = colorErrorText, 2
+	r := *rc
+	w := r.right - r.left
+	for top := r.top; top < r.bottom && w > 0; top += lockStripRows {
+		h := min(lockStripRows, r.bottom-top)
+		d, ok := newLockDIB(w, h)
+		if !ok {
+			band := rect{r.left, top, r.right, top + h}
+			procFillRect.Call(hdc, uintptr(unsafe.Pointer(&band)), u.w.bgBrush)
+			continue
 		}
-		roundBox(hdc, u.frame, colorSurface, line, lw, Scaled(6, u.dpi))
+		u.renderStrip(d.mem, d.bits, r.left, top, w, h)
+		procBitBlt.Call(hdc, uintptr(r.left), uintptr(top), uintptr(w), uintptr(h), d.mem, 0, 0, srcCopy)
+		d.free()
 	}
 }
 
-// animate выводит кадр стикера на момент now прямо в окно, если номер кадра сменился: один BitBlt
-// прямоугольника стикера, остальной экран не перерисовывается.
-func (u *lockUI) animate(now time.Time) {
-	p := u.view.Promo
-	if p == nil || !u.sticker.show || u.sticker.mem == 0 || u.w.hwnd == 0 {
+// paintButton рисует кнопку i в контекст hdc её окна win: DIB размера окна, BitBlt, DIB освобождается.
+func (u *lockUI) paintButton(hdc uintptr, i int, win Rect, st LockBtnState) {
+	w, h := win.Right-win.Left, win.Bottom-win.Top
+	d, ok := newLockDIB(w, h)
+	if !ok {
 		return
 	}
-	f := StickerFrame(p, now)
-	if f == u.sticker.cur {
+	defer d.free()
+	u.renderButton(d.mem, d.bits, i, win, st)
+	procBitBlt.Call(hdc, 0, 0, uintptr(w), uintptr(h), d.mem, 0, 0, srcCopy)
+}
+
+// animate выводит кадр движущегося стикера на момент now прямо в окно, если номер кадра сменился: один
+// блок прямоугольника стикера, остальной экран не перерисовывается.
+func (u *lockUI) animate(now time.Time) {
+	if u.mv.sprite == nil || u.mv.patch == nil || u.w.hwnd == 0 {
+		return
+	}
+	k := u.movingFrame(u.view, now)
+	if k == u.mv.cur || !u.compose(k) {
 		return
 	}
 	hdc, _, _ := procGetDC.Call(u.w.hwnd)
 	if hdc == 0 {
 		return
 	}
-	u.sticker.paint(hdc, f)
+	blitBGRA(hdc, u.mv.rc.Left, u.mv.rc.Top, u.mv.side, u.mv.side, u.mv.out)
 	procReleaseDC.Call(u.w.hwnd, hdc)
 }
 
@@ -641,38 +792,31 @@ func (u *lockUI) handle(msg uint32, wParam, lParam uintptr) (uintptr, bool) {
 		}
 		return 0, true
 	case wmAppStickerReady:
-		// Полоса кадров стикера собрана: перестроить экран (раскладка заберёт её).
-		u.sticker.ready(wParam != 0)
-		if u.view.Promo != nil {
-			u.sig = ""
-			u.layout()
-		} else {
-			// Ответа уже нет (панель закрыта, пока шла сборка): собранное не держится.
-			u.sticker.free()
-			ClearStickerCache()
-		}
+		u.spriteReady()
 		return 0, true
 	case wmDrawItem:
 		di := ptrTo[drawItemStruct](lParam)
 		b := Button(int(di.ctlID) - idButtonBase)
-		bv, ok := u.views[b]
-		if !ok {
+		i, ok := u.index[b]
+		if !ok || i >= len(u.lay.Buttons) || i >= len(u.content.Buttons()) {
 			return 0, false
 		}
-		look := lookOf(bv.Main, bv.Enabled, di.itemState&odsSelected != 0)
-		drawButton(di, bv.Label, u.fonts.button, look, Scaled(6, u.dpi), colorBg)
+		// Рамка фокуса — всегда при ODS_FOCUS, даже с ODS_NOFOCUSRECT (П2, П14): белая рамка кнопки.
+		st := LockBtnState{Pressed: di.itemState&odsSelected != 0, Focused: di.itemState&odsFocus != 0,
+			Disabled: di.itemState&odsDisabled != 0 || !u.content.Buttons()[i].View.Enabled}
+		u.paintButton(di.hdc, i, LockButtonWindow(u.dpi, u.lay.Buttons[i].Rect), st)
 		return 1, true
 	case wmCtlColorEdit, wmCtlColorStatic:
 		if lParam != u.edit || u.edit == 0 {
 			return 0, false
 		}
-		color := colorText
+		color := lockFieldInkRef
 		if !u.view.PasswordEnabled {
-			color = colorDimText
+			color = lockFieldDimRef
 		}
 		procSetTextColor.Call(wParam, color)
-		procSetBkColor.Call(wParam, colorSurface)
-		return u.surfaceBrush, true
+		procSetBkColor.Call(wParam, lockFieldRef)
+		return u.whiteBrush, true
 	case wmDisplayChange:
 		u.w.FitVirtualScreen()
 		return 0, true
@@ -716,38 +860,35 @@ func (u *lockUI) focusedButton() Button {
 	return ButtonNone
 }
 
-// mainButton возвращает доступную главную кнопку вида (её нажимает Enter).
+// mainButton возвращает доступную главную кнопку вида (её нажимает Enter): на панели — кнопку панели, под
+// ней выходы (R-9) главными не бывают.
 func (u *lockUI) mainButton() Button {
-	list := u.view.Buttons
-	if len(u.view.Choices) > 0 {
-		list = u.view.Choices
-	}
-	for _, b := range list {
-		if b.Main && b.Enabled {
-			return b.Button
+	for _, list := range [][]ButtonView{u.view.Choices, u.view.Buttons} {
+		for _, b := range list {
+			if b.Main && b.Enabled {
+				return b.Button
+			}
 		}
 	}
 	return ButtonNone
 }
 
-// hideSticker: экран снят — полоса кадров стикера (до 35 МБ GDI) и кэш разобранных кадров не
-// держатся. Следующий показ экрана перестроится заново (подпись вида сброшена).
+// hideSticker: экран снят — спрайты, кадры и заплатки стикеров не держатся (NFR-5), кэш кадров промокода
+// очищается. Следующий показ экрана перестроится заново (подпись вида сброшена).
 func (u *lockUI) hideSticker() {
-	u.sticker.free()
+	u.still, u.stillN, u.stillSide = nil, "", 0
+	u.mv = lockMoving{cur: -1}
 	ClearStickerCache()
 	u.sig = ""
+	u.report()
 }
 
-// close освобождает шрифты и кисть.
+// close освобождает шрифты, кисть и стикеры.
 func (u *lockUI) close() {
-	u.fonts.free()
-	u.sticker.free()
-	for k, f := range u.rest.fonts {
-		procDeleteObject.Call(f)
-		delete(u.rest.fonts, k)
-	}
-	if u.surfaceBrush != 0 {
-		procDeleteObject.Call(u.surfaceBrush)
-		u.surfaceBrush = 0
+	u.free()
+	u.still, u.mv = nil, lockMoving{cur: -1}
+	if u.whiteBrush != 0 {
+		procDeleteObject.Call(u.whiteBrush)
+		u.whiteBrush = 0
 	}
 }

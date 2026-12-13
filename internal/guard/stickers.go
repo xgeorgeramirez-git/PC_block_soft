@@ -298,6 +298,42 @@ func ClearStickerCache() {
 	stickerCacheMu.Lock()
 	stickerCache = nil
 	stickerCacheMu.Unlock()
+	warmSpriteMu.Lock()
+	warmSprite = nil
+	warmSpriteMu.Unlock()
+}
+
+// Спрайт стикера ответа на промокод, разобранный заранее (SetStickerWarmer), пока окно экрана блокировки его
+// не забрало: окно рисует ответ кадрами палитрового спрайта (как стикер перерыва, П6), а разбор спрайта
+// не должен идти в потоке окон или дважды. Место одно: ответ на экране один.
+var (
+	warmSpriteMu sync.Mutex
+	warmSprite   *NoteSprite
+)
+
+// WarmLockSprite разбирает спрайт стикера n и кладёт его на место тёплого (прошлый отпускается); разбор не
+// удался — место пусто. Из любой горутины.
+func WarmLockSprite(n string) {
+	s, err := LoadNoteSprite(n)
+	if err != nil {
+		s = nil
+	}
+	warmSpriteMu.Lock()
+	warmSprite = s
+	warmSpriteMu.Unlock()
+}
+
+// takeWarmSprite забирает тёплый спрайт стикера n; под другим номером — nil. Место освобождается в любом
+// случае: чужой спрайт уже не понадобится.
+func takeWarmSprite(n string) *NoteSprite {
+	warmSpriteMu.Lock()
+	defer warmSpriteMu.Unlock()
+	s := warmSprite
+	warmSprite = nil
+	if s == nil || s.Sticker != n {
+		return nil
+	}
+	return s
 }
 
 // decodeStickerImage разбирает встроенный спрайт стикера n и сверяет его размер с frames.json:
@@ -510,7 +546,7 @@ func (s *NoteSprite) Retained() int {
 }
 
 // scaleBGRA уменьшает квадрат src со стороной side от (x0, 0) до size×size усреднением по
-// площади: BGRA с предумноженной прозрачностью (как RestCatBGRA).
+// площади: BGRA с предумноженной прозрачностью.
 func scaleBGRA(src *image.NRGBA, x0, side, size int) []byte {
 	out := make([]byte, size*size*4)
 	for y := 0; y < size; y++ {

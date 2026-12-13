@@ -172,6 +172,8 @@ type childState struct {
 	startupFullAt time.Time
 	// presence — «за компьютером» и первый вход за день для телефона (FR-43, presence.go).
 	presence presence
+	// restSticker — номер стикера экрана перерыва по кругу (D-134, reststicker.go).
+	restSticker restStickerState
 }
 
 // Service — служба PCBlock без привязки к Windows: логика на портах (doc.go).
@@ -800,6 +802,9 @@ func (s *Service) statusOf(cs *childState) ipc.ChildStatus {
 		st.ForbidFrom, st.ForbidTo = core.FormatClock(fi.from.In(s.cfg.Loc)), core.FormatClock(fi.to.In(s.cfg.Loc))
 	}
 	st.EndMode = cs.rules.EndMode.String() // правило ребёнка (R8); решение ядра его не несёт
+	if st.Lock == ipc.LockRest {
+		st.RestSticker = s.restSticker(cs, st.RestUntilMs) // очередь по кругу (D-134)
+	}
 	return st
 }
 
