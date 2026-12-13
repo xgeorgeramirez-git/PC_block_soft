@@ -168,7 +168,7 @@ func StickerRoundEnded(p *PromoStickerView, now time.Time) bool {
 type ButtonView struct {
 	Button  Button
 	Label   string
-	Main    bool   // главная кнопка: графитовая; Enter нажимает её (ТЗ 8.0 п.8)
+	Main    bool   // главная: Enter нажимает её (ТЗ 8.0 п.8); вид — по кнопке (lockview.go)
 	Enabled bool   // недоступная кнопка рисуется серой и всегда с Hint
 	Hint    string // почему кнопка недоступна и когда станет доступна (ТЗ 8.0 п.5, L-17)
 }
@@ -244,12 +244,17 @@ func IncomingOf(ws []ipc.GuardWarning) []Incoming {
 // View — что показать сейчас. Окно стража только рисует его и сообщает нажатия.
 // Срезы никогда не nil (в JSON не уходит null).
 type View struct {
-	LockShown bool         // экран блокировки показан
-	Lock      LockView     // тексты экрана
-	Buttons   []ButtonView // кнопки экрана; пусто, пока открыта панель
+	LockShown bool          // экран блокировки показан
+	LockKind  core.LockKind // вид экрана: время вышло, запретные часы, обход, перерыв (вид экрана, lockview.go)
+	Lock      LockView      // тексты экрана
+	// Buttons — кнопки экрана; пока открыта панель — только три выхода (R-9, ТЗ 8.2.3 п. 3: выходы доступны
+	// всегда). Tab: поле, кнопки панели (Choices), потом выходы.
+	Buttons []ButtonView
 
 	Panel     Panel
 	PanelText string // вопрос подтверждения выхода или выключения; в остальных панелях пусто
+	// PanelTitle — заголовок панели: «Что сделать?» у выбора после пароля; в остальных панелях пусто.
+	PanelTitle string
 	// Choices — кнопки открытой панели сверху вниз (для PanelNone пусто): на панели пароля
 	// «Продолжить» и «Отмена», после пароля выбор действия, в подтверждении «Выйти» или «Выключить» и «Отмена».
 	Choices []ButtonView
@@ -346,6 +351,7 @@ const (
 	textPauseEnded       = "Пауза закончилась"
 	textPausedUntil      = "Ограничения не действуют до "
 	textLeftPrefix       = "Осталось "
+	textChoicesTitle     = "Что сделать?" // заголовок панели выбора после пароля (макет 0.8.8)
 )
 
 // isExitButton — кнопка выхода экрана блокировки (не даёт доступа ко времени): выход из
@@ -1109,6 +1115,9 @@ func (m *Model) Press(now time.Time, b Button, password string) Action {
 	if !m.screenShown(now) {
 		return m.pressPlate(now, b)
 	}
+	if m.panel != PanelNone && isExitButton(b) {
+		return m.pressExitUnderPanel(now, b)
+	}
 	switch m.panel {
 	case PanelPassword:
 		return m.pressPassword(now, b, password)
@@ -1123,6 +1132,20 @@ func (m *Model) Press(now time.Time, b Button, password string) Action {
 	default:
 		return m.pressScreen(now, b)
 	}
+}
+
+// pressExitUnderPanel: выход нажат из-под открытой панели (R-9) — как с экрана: панель закрывается (поле
+// очищается, набранный пароль не остаётся), выход и выключение открывают свою панель подтверждения вместо
+// текущей, смена пользователя — сразу.
+func (m *Model) pressExitUnderPanel(now time.Time, b Button) Action {
+	if m.panel == PanelPromo {
+		m.closePromo()
+	} else {
+		m.panel = PanelNone
+		m.pwdErr = ""
+		m.clearSeq++
+	}
+	return m.pressScreen(now, b)
 }
 
 // pressPromo: панель промокода. «Применить» отправляет код службе (без пароля родителя,
@@ -1360,7 +1383,7 @@ func (m *Model) View(now time.Time) View {
 			reason = core.ReasonBypass
 		}
 	}
-	v.LockShown, v.SuppressKeys = true, true
+	v.LockShown, v.SuppressKeys, v.LockKind = true, true, d.Lock
 	v.Lock = LockView{Reason: reason, Detail: d.Detail, Until: d.Until, Used: d.Used}
 	switch d.Lock {
 	case core.LockRest:
@@ -1401,6 +1424,7 @@ func (m *Model) View(now time.Time) View {
 			{Button: ButtonCancel, Label: textCancel, Enabled: true},
 		}
 	case PanelParentChoices:
+		v.PanelTitle = textChoicesTitle
 		v.Choices = m.choicesView()
 	case PanelConfirmLogoff:
 		// Главная (графитовая, по Enter) — безопасная «Отмена»: необратимый выход не должен
@@ -1418,6 +1442,9 @@ func (m *Model) View(now time.Time) View {
 			{Button: ButtonConfirmShutdown, Label: textConfirmShutdown, Enabled: true},
 		}
 	}
+	if panel != PanelNone {
+		v.Buttons = exitButtons() // R-9: выходы остаются под любой панелью
+	}
 	return v
 }
 
@@ -1426,11 +1453,7 @@ func (m *Model) View(now time.Time) View {
 // «Взять из копилки (N мин)» (недоступна в запретный интервал с пояснением, FR-11),
 // «Пароль родителя» и выходы. Выходы доступны всегда (доступа ко времени не дают).
 func (m *Model) lockButtons(d core.Decision) []ButtonView {
-	exits := []ButtonView{
-		{Button: ButtonShutdown, Label: textShutdown, Enabled: true},
-		{Button: ButtonLogoff, Label: textLogoff, Enabled: true},
-		{Button: ButtonSwitchUser, Label: textSwitchUser, Enabled: true},
-	}
+	exits := exitButtons()
 	if d.Lock == core.LockBypass || isRest(d) {
 		// При обходе и на экране перерыва (8.2.3 п.12): «Пароль родителя» и выходы.
 		return append([]ButtonView{
@@ -1453,15 +1476,22 @@ func (m *Model) lockButtons(d core.Decision) []ButtonView {
 	return append(out, exits...)
 }
 
-// holdButtons — кнопки во время показа удачи промокода: время уже добавлено, поэтому только
-// «Пароль родителя» (аварийный выход, NFR-10) и выходы.
-func holdButtons() []ButtonView {
+// exitButtons — выходы экрана блокировки в порядке экрана: выключение, выход, смена пользователя. Доступны
+// всегда, и под открытой панелью (R-9).
+func exitButtons() []ButtonView {
 	return []ButtonView{
-		{Button: ButtonParentPassword, Label: textParentPassword, Main: true, Enabled: true},
 		{Button: ButtonShutdown, Label: textShutdown, Enabled: true},
 		{Button: ButtonLogoff, Label: textLogoff, Enabled: true},
 		{Button: ButtonSwitchUser, Label: textSwitchUser, Enabled: true},
 	}
+}
+
+// holdButtons — кнопки во время показа удачи промокода: время уже добавлено, поэтому только
+// «Пароль родителя» (аварийный выход, NFR-10) и выходы.
+func holdButtons() []ButtonView {
+	return append([]ButtonView{
+		{Button: ButtonParentPassword, Label: textParentPassword, Main: true, Enabled: true},
+	}, exitButtons()...)
 }
 
 func (m *Model) passwordView(now time.Time, v *View) {
