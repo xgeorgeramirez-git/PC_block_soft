@@ -526,48 +526,55 @@ func TestBlockedPlateKeepsFocusAndPresses(t *testing.T) {
 	}
 }
 
-// Ловит: экран перерыва (8.2.3 п.12) без картинки и плиток на обычном экране, картинка не над
-// заголовком или налезает на него, плитки не под заголовком; сообщение родителя длиннее двух
-// строк или длинное слово вылезает за ширину текста; новая секунда таймера перестраивает окно
-// (кнопки создаются заново, фокус прыгает); на экране «Попросить ещё».
-func TestRestScreenDrawsCatTilesAndMessage(t *testing.T) {
+// Ловит (FB-53, D-134, Ruling R-8): экран перерыва без стикера набора или не с тем номером, что дала служба
+// (GuardState.LockSticker называет не то, что нарисовано); заголовок не «ПОРА ОТДОХНУТЬ»; плитки таймера
+// выше заголовка; сообщение родителя длиннее двух строк или строка шире своего места по мерке Windows;
+// новая секунда таймера перестраивает окно (кнопки создаются заново, фокус прыгает) или не доходит до
+// плиток; на экране «Попросить ещё».
+func TestRestScreenDrawsStickerTilesAndMessage(t *testing.T) {
 	r := newLockRig(t)
+	var drawn []string
+	r.ui.onSticker = func(n string) { drawn = append(drawn, n) }
 	now := time.Now()
 	long := "Разомнись" + strings.Repeat("ааааааааааааааааааааааааааааааа", 6) + " попей воды, посмотри в окно и потом снова садись играть, если захочешь"
+	r.model.SetRestSticker("041")
 	r.model.OnDecision(now, core.Decision{Lock: core.LockRest, Reason: core.ReasonRest, Until: "Можно снова в 16:20",
 		RestLeftS: 15 * 60, RestMessage: long}, false, nil)
 	v := r.show()
-	if v.Rest == nil || !r.ui.rest.showTiles {
-		t.Fatalf("плиток таймера нет: %+v", r.ui.rest)
+	c, l := r.ui.content, r.ui.lay
+	if v.Rest == nil || c.Kind != LockKindRest || c.Sticker != "041" || !c.Moving || l.Rest == nil {
+		t.Fatalf("экран перерыва: вид %+v, стикер %q, движется %v, плитки %v", v.Rest, c.Sticker, c.Moving, l.Rest != nil)
 	}
-	area := r.ui.area()
-	title := r.ui.texts[0]
-	if title.text != core.ReasonRest {
-		t.Fatalf("первый текст %q, ждали заголовок", title.text)
+	if texts := LockTexts(l, c); len(texts) == 0 || texts[0].Text != "ПОРА ОТДОХНУТЬ" {
+		t.Fatalf("первый текст экрана перерыва: %+v", texts)
 	}
-	if area.bottom-area.top >= 900 && !r.ui.rest.showCat {
-		t.Error("на экране выше 900 точек картинки нет")
+	if l.Rest.Tiles[0].Top < l.Title.Bottom {
+		t.Errorf("плитки %v выше конца заголовка %v", l.Rest.Tiles[0], l.Title)
 	}
-	if r.ui.rest.showCat && r.ui.rest.catRc.bottom > title.rc.top {
-		t.Errorf("картинка %v налезает на заголовок %v", r.ui.rest.catRc, title.rc)
-	}
-	if r.ui.rest.tilesRc.top < title.rc.bottom {
-		t.Errorf("плитки %v выше конца заголовка %v", r.ui.rest.tilesRc, title.rc)
+	if l.StickerPx > 0 {
+		for end := time.Now().Add(5 * time.Second); r.ui.drawn != "041" && time.Now().Before(end); {
+			pump(20 * time.Millisecond)
+		}
+		if r.ui.drawn != "041" || len(drawn) == 0 || drawn[len(drawn)-1] != "041" {
+			t.Fatalf("стикер перерыва не нарисован: на экране %q, сообщено %v", r.ui.drawn, drawn)
+		}
+		if l.Sticker.Bottom > l.Title.Top {
+			t.Errorf("стикер %v налезает на заголовок %v", l.Sticker, l.Title)
+		}
+	} else if r.ui.drawn != "" {
+		t.Fatalf("стикера в раскладке нет, а сообщено %q", r.ui.drawn)
 	}
 	hdc, _, _ := procGetDC.Call(r.w.hwnd)
 	defer procReleaseDC.Call(r.w.hwnd, hdc)
-	lines := 0
-	for _, tx := range r.ui.texts {
-		if tx.rc.top < r.ui.rest.tilesRc.bottom || tx.text == "Можно снова в 16:20" || tx.font != r.ui.fonts.body {
-			continue
-		}
-		lines++
-		if w := measureWidth(hdc, tx.font, tx.text); w > tx.rc.right-tx.rc.left {
-			t.Errorf("строка сообщения %q шире места: %d > %d", tx.text, w, tx.rc.right-tx.rc.left)
-		}
+	lines := l.Rest.MsgText
+	if len(lines) < 1 || len(lines) > 2 || len(l.Rest.MsgLines) != len(lines) {
+		t.Fatalf("строк сообщения %d (мест %d), ждали 1–2", len(lines), len(l.Rest.MsgLines))
 	}
-	if lines < 1 || lines > 2 {
-		t.Errorf("строк сообщения %d, ждали 1–2", lines)
+	for i, line := range lines {
+		rc := l.Rest.MsgLines[i]
+		if w := measureWidth(hdc, r.ui.font(l.MsgPx, 700), line); w > rc.Right-rc.Left {
+			t.Errorf("строка сообщения %q шире места: %d > %d", line, w, rc.Right-rc.Left)
+		}
 	}
 	if r.ui.buttonHandle(ButtonAskMore) != 0 || r.ui.buttonHandle(ButtonParentPassword) == 0 {
 		t.Error("на экране перерыва «Попросить ещё» есть или нет «Пароль родителя»")
