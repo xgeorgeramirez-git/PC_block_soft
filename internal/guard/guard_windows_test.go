@@ -551,6 +551,10 @@ func TestRestScreenDrawsStickerTilesAndMessage(t *testing.T) {
 	if l.Rest.Tiles[0].Top < l.Title.Bottom {
 		t.Errorf("плитки %v выше конца заголовка %v", l.Rest.Tiles[0], l.Title)
 	}
+	// Экран 900 px и выше стикер перерыва не прячет (прежде здесь требовалась картинка котика).
+	if a := l.Area; a.Bottom-a.Top >= 900 && l.StickerPx == 0 {
+		t.Fatalf("на экране %d px стикера перерыва нет в раскладке", a.Bottom-a.Top)
+	}
 	if l.StickerPx > 0 {
 		for end := time.Now().Add(5 * time.Second); r.ui.drawn != "041" && time.Now().Before(end); {
 			pump(20 * time.Millisecond)

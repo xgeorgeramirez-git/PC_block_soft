@@ -63,7 +63,6 @@ func locked(d core.Decision) *Model {
 	return m
 }
 
-// withPasswordPanel открывает панель пароля на экране блокировки.
 // panelExits — кнопки под открытой панелью экрана блокировки (R-9): три выхода в порядке экрана.
 func panelExits() []ButtonView {
 	return []ButtonView{
@@ -73,6 +72,7 @@ func panelExits() []ButtonView {
 	}
 }
 
+// withPasswordPanel открывает панель пароля на экране блокировки.
 func withPasswordPanel(t *testing.T, d core.Decision) *Model {
 	t.Helper()
 	m := locked(d)
