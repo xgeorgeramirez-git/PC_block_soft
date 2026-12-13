@@ -2779,7 +2779,7 @@ for (const v of [
     await expect(sample.getByText("Пойди погуляй с собакой")).toBeVisible();
     await expect(sample.getByRole("img", { name: "Таймер 00:15:00" })).toBeVisible();
     // Картинка образца загрузилась (не пустой значок битой картинки).
-    expect(await sample.locator("img.rest-sample-cat").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+    expect(await sample.locator("img.rest-sample-sticker").evaluate((el) => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     // Ошибка у поля: порог меньше отдыха.
     await page.getByLabel("Засчитать как отдых, если не играл подряд").fill("10");
     await page.getByRole("button", { name: "Сохранить" }).click();
