@@ -304,6 +304,26 @@ func LockStickerOver(dst, patch []byte, side int32, frame []byte) bool {
 	return true
 }
 
+// LockPut кладёт непрозрачные пиксели px (BGRA r.W×r.H, прямоугольник r окна) в буфер dst ширины dw и высоты
+// dh с левым верхним углом в точке (ox, oy) окна — та часть r, что попадает в буфер (кадр стикера в полосу
+// WM_PAINT). px не той длины — буфер не трогается.
+func LockPut(dst []byte, dw, dh, ox, oy int32, r Rect, px []byte) {
+	w, h := r.Right-r.Left, r.Bottom-r.Top
+	if w <= 0 || h <= 0 || len(px) != int(w)*int(h)*4 || len(dst) != int(dw)*int(dh)*4 {
+		return
+	}
+	x0, x1 := max(r.Left, ox), min(r.Right, ox+dw)
+	y0, y1 := max(r.Top, oy), min(r.Bottom, oy+dh)
+	if x0 >= x1 {
+		return
+	}
+	for y := y0; y < y1; y++ {
+		s := ((y-r.Top)*w + (x0 - r.Left)) * 4
+		d := ((y-oy)*dw + (x0 - ox)) * 4
+		copy(dst[d:d+(x1-x0)*4], px[s:s+(x1-x0)*4])
+	}
+}
+
 // LockBtnState — состояние кнопки для owner-draw: нажата (ODS_SELECTED), фокус (ODS_FOCUS), недоступна
 // (ODS_DISABLED).
 type LockBtnState struct{ Pressed, Focused, Disabled bool }

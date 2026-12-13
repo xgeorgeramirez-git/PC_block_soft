@@ -2,6 +2,7 @@ package guard
 
 import (
 	"fmt"
+	"time"
 
 	"pcblock/internal/systray"
 )
@@ -103,8 +104,9 @@ func LayoutKey(v View, notice string) string {
 	shown := v
 	shown.Warning, shown.Rest, shown.Promo = nil, nil, nil
 	key := fmt.Sprintf("%+v|%s", shown, notice)
-	if v.Rest != nil {
-		key += "|rest:" + v.Rest.Message
+	if r := v.Rest; r != nil {
+		// Кадр стикера перерыва в подпись не входит (его выводит шаг кадров), сам стикер — входит (П5).
+		key += fmt.Sprintf("|rest:%s|%s|%d|%d|%v", r.Message, r.Sticker, r.Started.UnixMilli(), r.Frames, r.Still)
 	}
 	if p := v.Promo; p != nil {
 		// Кадр стикера в подпись не входит: его перерисовывает только прямоугольник стикера.
@@ -122,6 +124,20 @@ func TimerChanged(old, now View) bool {
 // окну нужен шаг кадров. Анимации Windows выключены или кадр один — шаг не нужен.
 func StickerAnimating(v View) bool {
 	return v.Promo != nil && !v.Promo.Still && v.Promo.Frames > 1
+}
+
+// RestAnimating: стикер перерыва на экране и движется — окну нужен шаг кадров (8.2.3 п. 12, R-3).
+// Анимации Windows выключены или кадр один — шаг не нужен (PL-89).
+func RestAnimating(v View) bool {
+	return v.Rest != nil && !v.Rest.Still && v.Rest.Frames > 1
+}
+
+// RestStickerFrame — кадр стикера перерыва r в момент now (по кругу от начала перерыва).
+func RestStickerFrame(r *RestView, now time.Time) int {
+	if r == nil {
+		return 0
+	}
+	return stickerFrameAt(r.Started, now, r.Frames, r.Still)
 }
 
 // timerText — таймер перерыва словами для отчёта стража: «00:14:59».

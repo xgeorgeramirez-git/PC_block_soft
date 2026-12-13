@@ -487,6 +487,7 @@ type Model struct {
 
 	lastRest     time.Time // начало перерыва по последней плашке «ПОРА ОТДОХНУТЬ» (повтор — та же плашка)
 	restDeadline time.Time // конец перерыва по настоящим часам для таймера экрана перерыва
+	restStarted  time.Time // начало показа перерыва: от него идут кадры стикера (RestView.Started)
 	restWait     *restWait // плашка отдыха ждёт, пока закроется более важная (Ruling FB14-9)
 	restSticker  string    // номер стикера перерыва из статуса службы (SetRestSticker, D-134)
 
@@ -685,9 +686,13 @@ func (m *Model) OnWarnings(now time.Time, d core.Decision, hideForParent bool, n
 			"text":    fmt.Sprintf("Страж был без связи со службой %d с", secs),
 		}})
 	}
+	wasRest := m.hasDec && isRest(m.dec)
 	m.hasDec, m.lastOK, m.dec, m.hidden = true, now, d, hideForParent
 	if isRest(d) {
 		m.restDeadline = now.Add(time.Duration(d.RestLeftS) * time.Second / time.Duration(m.speed))
+		if !wasRest {
+			m.restStarted = now // новый перерыв — свой круг стикера; ответы посреди перерыва его не сдвигают
+		}
 	}
 
 	shown := d.Lock != core.LockNone && !hideForParent
@@ -1389,7 +1394,9 @@ func (m *Model) View(now time.Time) View {
 	case core.LockRest:
 		// Экран перерыва: время не кончилось, «Сегодня…» и «Попроси родителя…» не нужны (8.2.3 п.12).
 		v.Lock.Used = ""
-		v.Rest = &RestView{Tiles: restTiles(m.restSecs(now)), Message: d.RestMessage, Sticker: restStickerOf(m.restSticker)}
+		sticker := restStickerOf(m.restSticker)
+		v.Rest = &RestView{Tiles: restTiles(m.restSecs(now)), Message: d.RestMessage, Sticker: sticker,
+			Started: m.restStarted, Frames: stickerFrames(sticker), Still: m.still}
 	case core.LockBypass:
 	default:
 		v.Lock.Hint = textChildAskParent

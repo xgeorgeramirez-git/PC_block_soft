@@ -624,3 +624,34 @@ func TestNoteSpriteInboxKeepsEachResult(t *testing.T) {
 		t.Fatalf("окно скрыто: спрайт %v, есть %v, ждёт %q", s, ok, pending)
 	}
 }
+
+// Ловит (NFR-5, П6): спрайт стикера промокода, разобранный заранее (SetStickerWarmer), не отдаётся окну
+// экрана блокировки (окно разбирает его второй раз, на экране пауза), отдаётся дважды или под чужим
+// номером; чужой запрос не отпускает его (8 МБ лежат до снятия экрана); держится после ClearStickerCache.
+func TestWarmLockSprite(t *testing.T) {
+	ClearStickerCache()
+	t.Cleanup(ClearStickerCache)
+	WarmLockSprite("048")
+	if s := takeWarmSprite("048"); s == nil || s.Sticker != "048" || s.Frames != stickerFrames("048") {
+		t.Fatalf("тёплый спрайт 048: %+v", s)
+	}
+	if s := takeWarmSprite("048"); s != nil {
+		t.Fatal("тёплый спрайт отдан дважды")
+	}
+	WarmLockSprite("048")
+	if s := takeWarmSprite("104"); s != nil {
+		t.Fatalf("под номером 104 отдан спрайт %s", s.Sticker)
+	}
+	if s := takeWarmSprite("048"); s != nil {
+		t.Fatal("чужой запрос не отпустил тёплый спрайт")
+	}
+	WarmLockSprite("048")
+	ClearStickerCache()
+	if s := takeWarmSprite("048"); s != nil {
+		t.Fatal("тёплый спрайт держится после ClearStickerCache")
+	}
+	WarmLockSprite("нет такого") // разбор не удался: без паники, отдавать нечего
+	if s := takeWarmSprite("нет такого"); s != nil {
+		t.Fatal("отдан спрайт несуществующего стикера")
+	}
+}

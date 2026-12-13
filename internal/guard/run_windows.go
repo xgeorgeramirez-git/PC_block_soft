@@ -58,7 +58,7 @@ type app struct {
 	boardFail time.Time   // когда не удалось создать окно табло; повтор не чаще boardRetry
 	note      *noteWindow // плашка «Сообщение от родителя» (FR-41), поверх экрана блокировки
 	hookTried bool
-	anim      *stickerAnim // шаг кадров стикера промокода; nil — стикер не движется
+	anim      *stickerAnim // шаг кадров стикера промокода или перерыва; nil — стикер не движется
 	roundFor  time.Time    // начало показа удачи, для которого конец круга уже сверен с моделью
 }
 
@@ -175,8 +175,7 @@ func Run(opts launch.Options) error {
 	a.ctl.SetTabActor(winTabs{})
 	a.ctl.SetClockSpeed(a.speed)
 	a.ctl.SetAnimations(clientAreaAnimation())
-	dpi := systemDPI()
-	a.ctl.SetStickerWarmer(func(n string) { _, _ = StickerFramesBGRA(n, int(StickerPx(dpi))) })
+	a.ctl.SetStickerWarmer(WarmLockSprite) // спрайт ответа на промокод — не в потоке окон (П6)
 
 	stop := make(chan struct{})
 	var wg sync.WaitGroup
@@ -337,6 +336,7 @@ func (a *app) applyLock(v View) {
 		}
 		a.lock = w
 		a.ui = newLockUI(w, a.press, a.onEdit)
+		a.ui.onSticker = a.ctl.SetLockSticker // тестовый режим: какой стикер нарисован (GuardState, S79)
 		forceForeground(w.hwnd)
 	} else if !a.lock.Visible() {
 		a.lock.Show()
@@ -354,10 +354,11 @@ func (a *app) applyLock(v View) {
 	}
 }
 
-// applyAnim держит шаг кадров стикера промокода, пока стикер на экране и движется, и останавливает
-// его, когда ответа нет (панель закрыта, экран снят): лишних пробуждений потока окон нет.
+// applyAnim держит шаг кадров стикера промокода или перерыва, пока стикер на экране и движется, и
+// останавливает его, когда ответа нет (панель закрыта, экран снят) или анимации Windows выключены (PL-89):
+// лишних пробуждений потока окон нет.
 func (a *app) applyAnim(v View) {
-	want := v.LockShown && StickerAnimating(v)
+	want := v.LockShown && (StickerAnimating(v) || RestAnimating(v))
 	if want == (a.anim != nil) {
 		return
 	}

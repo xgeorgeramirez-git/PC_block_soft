@@ -708,3 +708,33 @@ func TestLockFillMatchesNote(t *testing.T) {
 		}
 	}
 }
+
+// Ловит (Review Focus 7): кадр стикера, вклеенный в полосу WM_PAINT, сдвинут (координаты окна не
+// переведены в координаты полосы), выходит за полосу (паника или чужие строки) или вклеен из буфера не
+// той длины.
+func TestLockPut(t *testing.T) {
+	dst := make([]byte, 4*3*4) // полоса 4×3 с левым верхним углом (10, 20) окна
+	px := make([]byte, 3*2*4)  // 3×2 в (9, 19)–(12, 21): видны (10, 20) и (11, 20)
+	for i := range px {
+		px[i] = byte(i + 1)
+	}
+	LockPut(dst, 4, 3, 10, 20, Rect{9, 19, 12, 21}, px)
+	for y := int32(0); y < 3; y++ {
+		for x := int32(0); x < 4; x++ {
+			got := dst[(y*4+x)*4]
+			want := byte(0)
+			if y == 0 && x < 2 { // строка 1 кадра, столбцы 1 и 2
+				want = px[((1*3)+(x+1))*4]
+			}
+			if got != want {
+				t.Errorf("(%d, %d): %d, ждали %d", x, y, got, want)
+			}
+		}
+	}
+	before := append([]byte(nil), dst...)
+	LockPut(dst, 4, 3, 10, 20, Rect{10, 20, 12, 22}, px[:4]) // буфер не той длины
+	LockPut(dst, 4, 3, 10, 20, Rect{50, 50, 53, 52}, px)     // мимо полосы
+	if string(dst) != string(before) {
+		t.Fatal("буфер не той длины или мимо полосы изменил полосу")
+	}
+}
