@@ -7,6 +7,9 @@ import type { BreakCounts, BreakRules } from "../types";
 /** Стандартное сообщение на экране перерыва (служба хранит его как «»). */
 export const DEFAULT_BREAK_MESSAGE = "Разомнись, попей воды, посмотри в окно";
 
+/** Стикер образца «Как увидит ребёнок» — первый стикер перерыва у стража (ipc.RestStickers, ТЗ 8.2.3 п. 12). */
+export const REST_SAMPLE_STICKER = "112";
+
 /** Сообщение на экране перерыва: не длиннее (символов). */
 export const BREAK_MESSAGE_MAX = 120;
 

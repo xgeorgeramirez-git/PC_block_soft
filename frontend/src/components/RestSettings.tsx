@@ -1,5 +1,5 @@
 import { useId } from "react";
-import catUrl from "../assets/rest-cat.svg";
+import stickerUrl from "../../../assets/stickers/112.png?url";
 import {
   BREAK_MESSAGE_MAX,
   breakField,
@@ -106,8 +106,8 @@ export default function RestSettings({ value, saved, onChange, errors }: Props) 
             Как увидит ребёнок
           </figcaption>
           <div className="rest-sample-screen">
-            <img className="rest-sample-cat" src={catUrl} alt="" width={64} height={64} />
-            <p className="rest-sample-title">Перерыв на отдых</p>
+            <img className="rest-sample-sticker" src={stickerUrl} alt="" width={72} height={72} draggable={false} />
+            <p className="rest-sample-title">ПОРА ОТДОХНУТЬ</p>
             <div className="rest-sample-tiles" role="img" aria-label={`Таймер ${timer}`}>
               {timer.split(":").map((pair, i) => (
                 <span key={i} className="rest-sample-pair" aria-hidden="true">
