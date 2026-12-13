@@ -17,40 +17,57 @@ const longNotice = "Не получилось связаться с програ
 func lockLayoutCases(t *testing.T) map[string]LockContent {
 	t.Helper()
 	out := map[string]LockContent{}
-	for name, v := range lockViewCases(t) {
-		out[name] = LockContentOf(v, "")
+	for name, c := range lockLayoutViews(t) {
+		out[name] = LockContentOf(c.v, c.notice)
 	}
-	out["длинное сообщение действия"] = LockContentOf(lockViewCases(t)["время вышло с копилкой"], longNotice)
+	return out
+}
+
+// lockLayoutView — вид модели и сообщение действия: из них окно собирает экран (LockContentOf).
+type lockLayoutView struct {
+	v      View
+	notice string
+}
+
+// lockLayoutViews — виды таблицы T1 (lockViewCases и случаи ревью плана) как их получает окно: вид модели и
+// сообщение действия. Тест кадров Windows рисует их тем же путём, что окно.
+func lockLayoutViews(t *testing.T) map[string]lockLayoutView {
+	t.Helper()
+	out := map[string]lockLayoutView{}
+	for name, v := range lockViewCases(t) {
+		out[name] = lockLayoutView{v: v}
+	}
+	out["длинное сообщение действия"] = lockLayoutView{lockViewCases(t)["время вышло с копилкой"], longNotice}
 
 	// Запретные часы: недоступная копилка с пояснением, длинный чип «9 ч 59 мин» (чипы в два ряда при широкой
 	// мерке), подсказка; и с длинным сообщением действия.
 	d := forbiddenDecision()
 	d.Used = "Использовано сегодня: 9 ч 59 мин из 10 ч"
 	v := locked(d).View(t0)
-	out["запретные часы 9 ч 59 мин"] = LockContentOf(v, "")
-	out["запретные часы 9 ч 59 мин с сообщением"] = LockContentOf(v, longNotice)
+	out["запретные часы 9 ч 59 мин"] = lockLayoutView{v: v}
+	out["запретные часы 9 ч 59 мин с сообщением"] = lockLayoutView{v, longNotice}
 
 	// Перерыв: сообщение родителя в две строки; с панелью выбора; с панелью пароля и ошибкой.
 	r := restDecision(582)
 	r.RestMessage = "Встань, попей воды, посмотри в окно на деревья и птиц, сделай зарядку и потом садись обратно за компьютер, хорошо?"
-	out["перерыв с сообщением в 2 строки"] = LockContentOf(locked(r).View(t0), "")
-	out["перерыв с выбором и сообщением"] = LockContentOf(withChoices(t, r).View(t0), "")
+	out["перерыв с сообщением в 2 строки"] = lockLayoutView{v: locked(r).View(t0)}
+	out["перерыв с выбором и сообщением"] = lockLayoutView{v: withChoices(t, r).View(t0)}
 	m := withPasswordPanel(t, r)
 	m.OnPasswordResult(t0, PasswordResult{AttemptsLeft: 2})
-	out["перерыв с ошибкой пароля"] = LockContentOf(m.View(t0), "")
+	out["перерыв с ошибкой пароля"] = lockLayoutView{v: m.View(t0)}
 
 	// Пароль в паузе с длинным сообщением действия; промокод с неудачей и ошибкой поля.
 	m = withPasswordPanel(t, d)
 	m.OnPasswordResult(t0, PasswordResult{BlockedUntil: at(time.Minute)})
-	out["запретные часы пауза"] = LockContentOf(m.View(t0), longNotice)
+	out["запретные часы пауза"] = lockLayoutView{m.View(t0), longNotice}
 	m = locked(d)
 	m.Press(t0, ButtonPromo, "")
 	m.OnPromoResult(t0, PromoResult{BadCode: true, Error: "Код не подходит"})
-	out["запретные часы промокод неудача"] = LockContentOf(m.View(t0), "")
+	out["запретные часы промокод неудача"] = lockLayoutView{v: m.View(t0)}
 	m = locked(d)
 	m.Press(t0, ButtonPromo, "")
 	m.OnPromoResult(t0, PromoResult{OK: true, Minutes: 30})
-	out["запретные часы промокод удача"] = LockContentOf(m.View(t0), "")
+	out["запретные часы промокод удача"] = lockLayoutView{v: m.View(t0)}
 	return out
 }
 

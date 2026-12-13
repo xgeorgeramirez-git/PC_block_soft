@@ -184,6 +184,9 @@ jobs:
       - name: Тесты Go на Windows
         env:
           PCB_ADULT_FULL: "1"
+          # Кадры экрана блокировки при 100/125/150 % (TestLockFrames, FB-53): папка win-screens уходит в
+          # ветку screenshots шагом «Снимок окна — в ветку screenshots» (на PR).
+          PCB_LOCK_FRAMES: ${{ github.workspace }}/win-screens
         run: |
           exec > >(tee -a "$RUNNER_TEMP/ci.log") 2>&1
           go test -count=1 -tags desktop,production $(go list ./... | grep -v -E '^pcblock$')
