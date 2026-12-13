@@ -79,7 +79,7 @@ describe("ChildLimits: вкладка «Отдых»", () => {
       ),
     ).toBeTruthy();
     const sample = screen.getByRole("figure", { name: "Как увидит ребёнок" });
-    expect(within(sample).getByText("Перерыв на отдых")).toBeTruthy();
+    expect(within(sample).getByText("ПОРА ОТДОХНУТЬ")).toBeTruthy();
     expect(within(sample).getByText("Пойди погуляй с собакой")).toBeTruthy();
     expect(within(sample).getByLabelText("Таймер 00:15:00")).toBeTruthy();
     await user.click(screen.getByRole("button", { name: "Сохранить" }));
