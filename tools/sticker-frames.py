@@ -9,7 +9,7 @@ renderer "svg"), в установленном Chrome через Playwright и �
 internal/guard/assets/stickers/<n>.png (палитра 256 цветов с прозрачностью),
 число кадров - в internal/guard/assets/stickers/frames.json.
 
-Запускает разработчик в своей песочнице, вывод коммитится (как rest-cat.png);
+Запускает разработчик в своей песочнице, вывод коммитится;
 в CI генератор не идёт. Пример:
 
     python3 -I tools/sticker-frames.py            # все стикеры assets/stickers/*.tgs (D-101)

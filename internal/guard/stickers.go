@@ -546,7 +546,7 @@ func (s *NoteSprite) Retained() int {
 }
 
 // scaleBGRA уменьшает квадрат src со стороной side от (x0, 0) до size×size усреднением по
-// площади: BGRA с предумноженной прозрачностью (как RestCatBGRA).
+// площади: BGRA с предумноженной прозрачностью.
 func scaleBGRA(src *image.NRGBA, x0, side, size int) []byte {
 	out := make([]byte, size*size*4)
 	for y := 0; y < size; y++ {

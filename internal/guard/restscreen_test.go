@@ -7,26 +7,9 @@ import (
 	"time"
 
 	"pcblock/internal/ipc"
-	"pcblock/internal/systray"
 )
 
 // Экран перерыва на отдых (8.2.3 п.12): решения окна вне Windows (PL-23). Ожидания — литералы.
-
-// Ловит: таймер экрана перерыва нарисован не плитками табло (свой расчёт мест) или не крупнее
-// при масштабе 150 %; цифры янтарные или красные, как у кончающегося времени (перерыв — не конец).
-func TestRestTimerTiles(t *testing.T) {
-	l := RestTiles(96)
-	if l.W != 362 || l.H != 129 || l.Tiles[0] != (systray.Rect{Left: 11, Top: 11, Right: 54, Bottom: 81}) {
-		t.Fatalf("плитки при 100 %%: %d×%d, первая %v", l.W, l.H, l.Tiles[0])
-	}
-	if big := RestTiles(144); big.Tiles[0].Dx() != 65 || big.Tiles[0].Dy() != 106 {
-		t.Errorf("плитка при 150 %%: %d×%d, ждали 65×106", big.Tiles[0].Dx(), big.Tiles[0].Dy())
-	}
-	v := RestTimerView(RestView{Tiles: [3]string{"00", "14", "59"}})
-	if v.Kind != systray.CountdownTime || v.Hours != "00" || v.Minutes != "14" || v.Seconds != "59" || v.Status != systray.StatusNormal {
-		t.Errorf("табло таймера %+v", v)
-	}
-}
 
 // Ловит (FB-53, D-134, Ruling R-8): на экране перерыва стикер не из набора службы, не над заголовком или
 // стоит, хотя должен двигаться; на обычном экране он мельче макета (150 при 100 %); на низком экране стикер,
@@ -76,7 +59,7 @@ func lockButtonRects(l LockLayout) []Rect {
 	return out
 }
 
-// Ловит: прозрачные места картинки и плиток на тёмном фоне экрана становятся чёрными или
+// Ловит: прозрачные места стикера на фоне экрана становятся чёрными или
 // светлыми (фон не подложен), непрозрачные меняют цвет, порядок байт BGRA перепутан.
 func TestOverBackground(t *testing.T) {
 	px := []byte{
@@ -95,24 +78,6 @@ func TestOverBackground(t *testing.T) {
 	}
 	if px[3] != 0 {
 		t.Error("исходные пиксели изменены")
-	}
-}
-
-// Ловит: рисунок плиток таймера не подложен фоном экрана (углы не цвета фона) или плитки
-// потерялись при переводе в BGRA.
-func TestRestTimerPixels(t *testing.T) {
-	l := RestTiles(96)
-	px := RestTimerPixels(l, 0x15, 0x18, 0x1B)
-	if len(px) != 362*129*4 {
-		t.Fatalf("размер %d", len(px))
-	}
-	if string(px[:4]) != string([]byte{0x1B, 0x18, 0x15, 255}) {
-		t.Errorf("угол %v: ждали фон экрана", px[:4])
-	}
-	tl := l.Tiles[0]
-	o := ((tl.Top+4)*l.W + (tl.Left+tl.Right)/2) * 4
-	if b, g, r := px[o], px[o+1], px[o+2]; r < 0xF0 || b < 0xF8 || g < 0xF0 {
-		t.Errorf("плитка сверху B=%d G=%d R=%d: нужна почти белая", b, g, r)
 	}
 }
 
