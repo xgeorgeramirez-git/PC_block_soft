@@ -64,13 +64,12 @@ const (
 
 // Размеры при 96 dpi: заголовок экрана и перерыва; подписи кнопок по роли.
 const (
-	lockTitlePx     = 44
-	lockRestTitlePx = 46
-	lockAskPx       = 21 // «Попросить ещё», золотая 380×60
-	lockBonusPx     = 19 // «Взять из копилки», зелёная 380×56 с монетой
-	lockRowPx       = 17 // ряд «Ввести промокод», «Пароль родителя»; кнопки панели
-	lockMainNavyPx  = 18 // «Пароль родителя» главная в столбце (обход, перерыв, удача промокода), 300×54
-	lockExitPx      = 15 // выходы внизу, 44
+	lockTitlePx    = 44
+	lockAskPx      = 21 // «Попросить ещё», золотая 380×60
+	lockBonusPx    = 19 // «Взять из копилки», зелёная 380×56 с монетой
+	lockRowPx      = 17 // ряд «Ввести промокод», «Пароль родителя»; кнопки панели
+	lockMainNavyPx = 18 // «Пароль родителя» главная в столбце (обход, перерыв, удача промокода), 300×54
+	lockExitPx     = 15 // выходы внизу, 44
 )
 
 // LockChip — плашка-«чип» под заголовком: значок Glyph на цвете GlyphRGB и текст в одну строку.
@@ -189,7 +188,7 @@ func LockContentOf(v View, notice string) LockContent {
 	case LockKindRest:
 		// Перерыв (8.2.3 п. 12): стикер набора движется, заголовок «ПОРА ОТДОХНУТЬ», плитки, «Можно снова»
 		// зелёной строкой, сообщение родителя; чипов и подсказки нет.
-		c.Sticker, c.Moving, c.Title, c.TitlePx = restStickerOf(""), true, textRestBoardTitle, lockRestTitlePx
+		c.Sticker, c.Moving, c.Title, c.TitlePx = restStickerOf(""), true, textRestBoardTitle, restTitlePx
 		c.Rest = &LockRestContent{Until: v.Lock.Until}
 		if v.Rest != nil {
 			c.Sticker = restStickerOf(v.Rest.Sticker)

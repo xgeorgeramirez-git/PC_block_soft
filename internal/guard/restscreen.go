@@ -20,6 +20,37 @@ const (
 	restMsgLineGp = 2  // между строками сообщения
 )
 
+// Экран перерыва в стиле «Игрового лобби» (FB-53, макет 0.8.8 — lock.py big_tiles, «Размеры» плана), при
+// 96 dpi: заголовок 46 (обводка 4), плитки 74×94 (скругление 18, рамка 3, блик 4, тень 5), цифра 58
+// (обводка 5), в паре через 8, подпись пары 15 (700) через 8, двоеточие 50 (обводка 4) и между парами и
+// двоеточиями 12; «Можно снова в …» 22 (обводка 3); сообщение родителя — панель не шире 560, скругление 20,
+// поля 12/18, значок 38 (глиф 21) через 12, текст 17 (700) не больше двух строк. Размеры плиток уплотнение
+// уменьшает (FitLock: × 0,75, с открытой панелью × 0,6), подпись пары — нет.
+const (
+	restTitlePx        = 46
+	restTileWPx        = 74
+	restTileHPx        = 94
+	restTileRadiusPx   = 18
+	restTileHiPx       = 4
+	restTileShadowPx   = 5
+	restDigitPx        = 58
+	restPairGapPx      = 8
+	restTileLabelPx    = 15
+	restTileLabelGapPx = 8
+	restColonPx        = 50
+	restColonMinPx     = 8 // двоеточие не уже этого, как ни мерь
+	restItemGapPx      = 12
+	restAgainPx        = 22
+	restNoteMaxWPx     = 560
+	restNoteRadiusPx   = 20
+	restNotePadVPx     = 12
+	restNotePadHPx     = 18
+	restNoteBadgePx    = 38
+	restNoteGlyphPx    = 21
+	restNoteGapPx      = 12
+	restNoteTextPx     = 17
+)
+
 // RestTiles — места плиток таймера при dpi: тот же расчёт, что у табло значка.
 func RestTiles(dpi int) systray.CardLayout { return systray.NewTilesLayout(systray.CardScale(dpi)) }
 
