@@ -2,6 +2,7 @@ package guard
 
 import (
 	"fmt"
+	"strings"
 	"testing"
 	"time"
 )
@@ -440,5 +441,31 @@ func TestLockNoteLockAndSpread(t *testing.T) {
 	l = FitLock(96, area, cases["пароль"], fakePlaqueMeasure(96))
 	if g := l.NoteLock(16, 0, 0); g.ControlsTop != l.Panel.Top {
 		t.Fatalf("с панелью верх середины %d, панель с %d", g.ControlsTop, l.Panel.Top)
+	}
+}
+
+// Ловит (приёмка 0.8.8, кадры 19/22): сообщение перерыва в пределе FR-37 (120 знаков) обрезалось
+// многоточием во второй строке — панель сообщения 560 вмещала около 105 знаков. По ТЗ 8.2.3 п. 12
+// сообщение — не больше двух строк, значит 120 знаков обычного текста помещаются в две строки целиком.
+func TestRestMessage120FitsTwoLines(t *testing.T) {
+	msg := "Встань, попей воды, посмотри в окно на деревья и птиц, сделай зарядку, потом садись обратно за компьютер, договорились?!"
+	if n := len([]rune(msg)); n != 120 {
+		t.Fatalf("образец %d знаков, ждали 120", n)
+	}
+	for _, sc := range []struct {
+		dpi  int
+		area Rect
+	}{{96, Rect{0, 0, 1920, 1080}}, {120, Rect{0, 0, 1366, 768}}, {96, Rect{0, 0, 1024, 768}}, {144, Rect{0, 0, 1280, 720}}} {
+		v := lockLayoutCases(t)["перерыв"]
+		rest := *v.Rest
+		rest.Message = msg
+		v.Rest = &rest
+		l := FitLock(sc.dpi, sc.area, v, fakePlaqueMeasure(sc.dpi))
+		if l.Rest == nil || len(l.Rest.MsgText) == 0 {
+			t.Fatalf("%d dpi %v: сообщения нет в раскладке", sc.dpi, sc.area)
+		}
+		if got := strings.Join(l.Rest.MsgText, " "); got != msg || len(l.Rest.MsgText) > 2 {
+			t.Errorf("%d dpi %v: сообщение %d строк %q, ждали целиком в двух", sc.dpi, sc.area, len(l.Rest.MsgText), l.Rest.MsgText)
+		}
 	}
 }
