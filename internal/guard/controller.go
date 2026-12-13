@@ -448,6 +448,7 @@ func (c *Controller) PollOnce() PollResult {
 
 	now = c.now()
 	cmds := ClassifyCommands(rep.Commands)
+	c.model.SetRestSticker(rep.Status.RestSticker) // стикер перерыва — мимо core.Decision (D-134)
 	c.model.OnWarnings(now, DecisionFromStatus(rep.Status), cmds.HideLock, IncomingOf(rep.Warnings))
 	for _, minutes := range cmds.NoticeMinutes {
 		c.model.OnExtraAdded(now, minutes)

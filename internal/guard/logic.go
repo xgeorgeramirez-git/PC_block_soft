@@ -482,6 +482,7 @@ type Model struct {
 	lastRest     time.Time // начало перерыва по последней плашке «ПОРА ОТДОХНУТЬ» (повтор — та же плашка)
 	restDeadline time.Time // конец перерыва по настоящим часам для таймера экрана перерыва
 	restWait     *restWait // плашка отдыха ждёт, пока закроется более важная (Ruling FB14-9)
+	restSticker  string    // номер стикера перерыва из статуса службы (SetRestSticker, D-134)
 
 	// Ответ на промокод (R26, D-83…D-85): стикер и надпись. Удача держит экран один круг стикера,
 	// даже если служба уже сняла блокировку (lockDec — тексты последнего показанного экрана).
@@ -1365,7 +1366,7 @@ func (m *Model) View(now time.Time) View {
 	case core.LockRest:
 		// Экран перерыва: время не кончилось, «Сегодня…» и «Попроси родителя…» не нужны (8.2.3 п.12).
 		v.Lock.Used = ""
-		v.Rest = &RestView{Tiles: restTiles(m.restSecs(now)), Message: d.RestMessage}
+		v.Rest = &RestView{Tiles: restTiles(m.restSecs(now)), Message: d.RestMessage, Sticker: restStickerOf(m.restSticker)}
 	case core.LockBypass:
 	default:
 		v.Lock.Hint = textChildAskParent
