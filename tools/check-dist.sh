@@ -60,18 +60,32 @@ elif [ "$count" -gt 17 ]; then
 fi
 
 mascots=" 031 033 048 093 104 "
+# Образец «Как увидит ребёнок» (FR-37) показывает первый стикер перерыва стража — ровно одна картинка,
+# номер — первый в ipc.RestStickers (0.8.8, R-8); талисман по-прежнему ровно из своих пяти.
+restsample=$(grep -oE 'RestStickers = \[\.\.\.\]string\{"[0-9]{3}"' "$(dirname "$0")/../internal/ipc/commands_0_8_8.go" | grep -oE '[0-9]{3}' | head -1)
 mcount=0
+rcount=0
 while IFS= read -r f; do
   [ -n "$f" ] || continue
   base=$(basename "$f")
   num=${base:0:3}
-  if [[ "$mascots" != *" $num "* ]]; then
-    echo "::error title=Талисман в сборке::$base не из набора талисмана (031, 033, 048, 093, 104)"
+  if [[ -n "$restsample" && "$num" == "$restsample" ]]; then
+    rcount=$((rcount + 1))
+  elif [[ "$mascots" != *" $num "* ]]; then
+    echo "::error title=Талисман в сборке::$base не из набора талисмана (031, 033, 048, 093, 104) и не образец перерыва ($restsample)"
     status=1
   else
     mcount=$((mcount + 1))
   fi
 done < <(find "$dist" -type f -regextype posix-extended -regex '.*/[0-9]{3}([-.][^/]*)?\.png' | sort)
+
+if [ -z "$restsample" ]; then
+  echo "::error title=Образец перерыва::Не найден первый номер ipc.RestStickers в internal/ipc/commands_0_8_8.go"
+  status=1
+elif [ "$rcount" -gt 1 ]; then
+  echo "::error title=Образец перерыва::В $dist $rcount картинок стикера $restsample, ждали не больше одной"
+  status=1
+fi
 
 if [ -n "$mascot_exact" ] && [ "$mcount" -ne "$mascot_exact" ]; then
   echo "::error title=Талисман в сборке::В $dist $mcount картинок талисмана, ждали ровно $mascot_exact"
@@ -83,5 +97,5 @@ if [ "$player" -eq 1 ] && [ -z "$(find "$dist" -type f -name 'lottie_light.min*.
   status=1
 fi
 
-[ "$status" -eq 0 ] && echo "Сборка фронта: стикеров .tgs $count${exact:+ (ждали $exact)}, картинок талисмана $mcount${mascot_exact:+ (ждали $mascot_exact)}$([ "$player" -eq 1 ] && echo ', проигрыватель на месте')."
+[ "$status" -eq 0 ] && echo "Сборка фронта: стикеров .tgs $count${exact:+ (ждали $exact)}, картинок талисмана $mcount${mascot_exact:+ (ждали $mascot_exact)}, образец перерыва $rcount$([ "$player" -eq 1 ] && echo ', проигрыватель на месте')."
 exit "$status"
