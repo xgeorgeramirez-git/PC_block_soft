@@ -70,7 +70,7 @@ func TestBreakRulesSaveLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (core.BreakRules{AfterMin: 60, Counts: core.BreakAll, WarnMin: 5, RestMin: 15, SelfRestMin: 15}); got != want {
+	if want := (core.BreakRules{AfterMin: 60, Counts: core.BreakAll, WarnMin: 5, RestMin: 15, SelfRestMin: 15, PostponeMin: 10}); got != want {
 		t.Fatalf("без строки %+v, want %+v", got, want)
 	}
 	b := core.BreakRules{Enabled: true, AfterMin: 45, Counts: core.BreakGames, WarnMin: 3, RestMin: 20, SelfRestMin: 30, Message: "  Пойди погуляй с собакой "}
@@ -81,7 +81,7 @@ func TestBreakRulesSaveLoad(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := (core.BreakRules{Enabled: true, AfterMin: 45, Counts: core.BreakGames, WarnMin: 3, RestMin: 20, SelfRestMin: 30, Message: "Пойди погуляй с собакой"}); got != want {
+	if want := (core.BreakRules{Enabled: true, AfterMin: 45, Counts: core.BreakGames, WarnMin: 3, RestMin: 20, SelfRestMin: 30, Message: "Пойди погуляй с собакой", PostponeMin: 10}); got != want {
 		t.Fatalf("после записи %+v, want %+v", got, want)
 	}
 	b.Message, b.Enabled = "", false

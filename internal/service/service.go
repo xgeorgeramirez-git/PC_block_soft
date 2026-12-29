@@ -761,8 +761,28 @@ func (s *Service) logRate(key, format string, args ...any) {
 	if last, ok := s.errAt[key]; ok && s.real.Sub(last) < errLogEvery {
 		return
 	}
+	if len(s.errAt) >= errKeysMax {
+		s.pruneErrKeys()
+	}
 	s.errAt[key] = s.real
 	s.cfg.Logf(format, args...)
+}
+
+// errKeysMax — сколько ключей помнит ограничитель журнала, прежде чем забыть старые. Часть ключей несёт номер
+// процесса, а служба с быстрым запуском Windows работает неделями без перезапуска.
+const errKeysMax = 512
+
+// pruneErrKeys забывает ключи старше часа (или из будущего: часы перевели назад). Ключи счётчиков
+// (logCountRate) остаются: у них повтор того же числа не пишется совсем.
+func (s *Service) pruneErrKeys() {
+	for k, at := range s.errAt {
+		if _, counter := s.logCount[k]; counter {
+			continue
+		}
+		if d := s.real.Sub(at); d > time.Hour || d < 0 {
+			delete(s.errAt, k)
+		}
+	}
 }
 
 // logCountRate пишет строку о числе n в журнал работы: в первый раз, затем только при новом n и не

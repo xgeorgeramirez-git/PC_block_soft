@@ -53,6 +53,7 @@ type fakePC struct {
 	powerMs   int64            //
 	rest      string           // перерыв Миши (none/active)
 	restUntil int64            //
+	breaks    string           // перерывы на отдых в отчёте (1.8)
 	gamesLeft int64            // остаток игр и видео в отчёте
 	videoLeft int64            //
 	rules     remote.Rules     // правила Миши (5е)
@@ -130,7 +131,7 @@ func (f *fakePC) signed(v any) json.RawMessage {
 func (f *fakePC) report() remote.Report {
 	return remote.Report{V: 1, T: remote.TypeReport, PC: "pc1", Phone: "ph1", TS: time.Now().UnixMilli(),
 		Children: []remote.ChildReport{{ID: 3, Name: "Миша", UsedSec: 60, LeftSec: int64(1800 + f.extra*60), ExtraMin: f.extra, Forbid: f.forbid, ForbidUntilMs: f.forbidEnd,
-			Rest: f.rest, RestUntilMs: f.restUntil, Today: f.today, BankMin: f.bank, GamesLeftSec: f.gamesLeft, VideoLeftSec: f.videoLeft}},
+			Rest: f.rest, RestUntilMs: f.restUntil, Today: f.today, BankMin: f.bank, GamesLeftSec: f.gamesLeft, VideoLeftSec: f.videoLeft, Breaks: f.breaks}},
 		Notes:   append([]remote.NoteReport(nil), f.notes...),
 		Pending: append([]remote.PendingReport{}, f.pending...), PendingCount: len(f.pending), Power: f.power, PowerMs: f.powerMs,
 		Held: 1, Acts: append([]remote.ActReport{}, f.acts...)}
@@ -228,6 +229,11 @@ func (f *fakePC) hSend(w http.ResponseWriter, r *http.Request) {
 				msg = "Перерыва сейчас нет"
 				if f.rest == remote.RestActive {
 					f.rest, f.restUntil, msg = remote.RestNone, 0, "Перерыв закончен"
+				}
+			case remote.OpBreakSet:
+				f.breaks, msg = remote.BreaksOff, "Перерывы на отдых выключены"
+				if c.On {
+					f.breaks, msg = remote.BreaksOn, "Перерывы на отдых включены"
 				}
 			case remote.OpRulesGet, remote.OpRulesSet:
 				msg = f.applyRules(c, &res)
@@ -1050,6 +1056,29 @@ func TestPhoneStatusPowerAndEndBreak(t *testing.T) {
 	}
 	if code, out := runJSON(t, "end-break", "-state", state); code != 1 || out["error"] != errUsage {
 		t.Fatalf("end-break без -child: %d %v", code, out)
+	}
+}
+
+// Ловит (FB-55, протокол 1.8): break-set уходит без op или с on строкой, не печатает ответ; без -on уходит
+// команда; неверное on телефон не посылает как есть (приёмка проверяет range).
+func TestPhoneBreakSet(t *testing.T) {
+	f := newFakePC(t)
+	state := pairedPhone(t, f)
+	for on, want := range map[string]string{"false": "ok: Перерывы на отдых выключены", "true": "ok: Перерывы на отдых включены"} {
+		if code, lines, out := runLines(t, "break-set", "-state", state, "-child", "3", "-on", on); code != 0 || lines[0] != want {
+			t.Fatalf("break-set %s: %d %q %v", on, code, lines, out)
+		}
+		_, out := runJSON(t, "status", "-state", state)
+		got := out["children"].([]any)[0].(map[string]any)["breaks"]
+		if w := map[string]string{"false": "off", "true": "on"}[on]; got != w {
+			t.Fatalf("отчёт breaks=%v, want %s", got, w)
+		}
+	}
+	if code, out := runJSON(t, "break-set", "-state", state, "-child", "3"); code != 1 || out["error"] != errUsage {
+		t.Fatalf("break-set без -on: %d %v", code, out)
+	}
+	if code, lines, _ := runLines(t, "break-set", "-state", state, "-child", "3", "-on", `"да"`); code != 2 || lines[0] != "error: range" {
+		t.Fatalf("on строкой: %d %q", code, lines)
 	}
 }
 

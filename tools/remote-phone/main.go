@@ -42,6 +42,7 @@
 //	                                          без правок и без -only — обе части)
 //	remote-phone end-break -state f.json -child 3          (закончить перерыв на отдых, D-123)
 //	remote-phone forge-end-break -state f.json -child 3    (подпись чужим ключом)
+//	remote-phone break-set -state f.json -child 3 -on false (перерывы на отдых включить или выключить, FB-55)
 //
 // Протокол 1.7 (0.8.7), действия ждут компьютер (раздел 5ж):
 //
@@ -155,7 +156,7 @@ func main() {
 func (a *app) run(args []string) int {
 	if len(args) == 0 {
 		return a.emitErr(fail(errUsage, "нужна подкоманда: pair, confirm, cmd, status, today, forge-cmd, replay, note, forge-note, notes, forbid-off, forge-forbid-off, "+
-			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide, rules-get, rules-set, end-break, forge-end-break, cancel"))
+			"bank, bank-clear, forge-bank, promos, promo-create, promo-gen, promo-delete, decide, rules-get, rules-set, end-break, forge-end-break, break-set, cancel"))
 	}
 	sub, rest := args[0], args[1:]
 	fs := flag.NewFlagSet(sub, flag.ContinueOnError)
@@ -177,6 +178,7 @@ func (a *app) run(args []string) int {
 	fs.IntVar(&op.count, "count", 0, "сколько кодов (promo-gen)")
 	fs.IntVar(&op.length, "len", 0, "длина кода (promo-gen)")
 	fs.StringVar(&op.charset, "charset", "", "состав: digits, letters, mixed (promo-gen)")
+	fs.StringVar(&op.rawOn, "on", "", "true или false, уходит как есть, JSON (break-set)")
 	fs.StringVar(&op.key, "key", "", "id строки pending (decide)")
 	fs.StringVar(&op.cat, "cat", "", "категория: games, study, other, blocked (decide)")
 	var nf noteFlags
@@ -220,12 +222,12 @@ func (a *app) run(args []string) int {
 		res, err = a.confirm(*statePath)
 	case "cmd", "forge-cmd", "replay", "forbid-off", "forge-forbid-off",
 		"bank", "bank-clear", "forge-bank", "promos", "promo-create", "promo-gen", "promo-delete", "decide",
-		"end-break", "forge-end-break":
+		"end-break", "forge-end-break", "break-set":
 		var r cmdOut
 		op.child, op.delta, op.code = *child, *delta, *code
 		r, err = a.command(*statePath, sub, op)
 		res, rejected = r, err == nil && !r.OK && !r.Queued // «ждёт» — не отказ (код 0)
-		if err == nil && (sub == "end-break" || sub == "forge-end-break") {
+		if err == nil && (sub == "end-break" || sub == "forge-end-break" || sub == "break-set") {
 			a.printAnswer(r)
 		}
 	case "rules-get", "rules-set":
@@ -560,6 +562,7 @@ type opArgs struct {
 	rawMin, code      string
 	count, length     int
 	charset, key, cat string
+	rawOn             string // on у break-set как есть
 	// rulesSet (5е): части с их версиями; has* — часть уходит в команде.
 	limits               []remote.RuleLimit
 	forbid               []remote.RuleInterval
@@ -618,6 +621,11 @@ func opCommand(sub, pc, phone string, seq, ts int64, op opArgs) (remote.Command,
 			return c, fail(errUsage, "%s: нужен -child", sub)
 		}
 		c.Op = remote.OpEndBreak
+	case "break-set":
+		if op.child <= 0 || op.rawOn == "" {
+			return c, fail(errUsage, "break-set: нужны -child и -on")
+		}
+		c.Op, c.OnRaw = remote.OpBreakSet, json.RawMessage(op.rawOn)
 	case "rules-get":
 		if op.child <= 0 {
 			return c, fail(errUsage, "%s: нужен -child", sub)
