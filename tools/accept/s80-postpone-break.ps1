@@ -73,7 +73,7 @@ Invoke-Scenario "S80" "Перенос перерыва ребёнком один
 
     Step "Нажал: «Перерыв перенесён на 10 минут», начало на 10 мин позже, второй раз нельзя" {
       Invoke-GuardClick "postponePlate"
-      [void](Wait-Plate "restMoved" $script:MovedText)
+      [void](Wait-Plate "notice" $script:MovedText)
       Start-Sleep -Milliseconds 800
       Save-Screen "s80-moved"
       $st = Get-Status
@@ -122,7 +122,7 @@ Invoke-Scenario "S80" "Перенос перерыва ребёнком один
     Step "Телефон: «Убрать перерыв» до начала — плашка ребёнку, экран не приходит, счёт с нуля" {
       $r = Invoke-Phone @("end-break", "-child", "$($script:ChildId)")
       Assert-That ($r.Code -eq 0 -and [string]$r.Result.message -eq "Перерыв убран") "Убрать перерыв: код $($r.Code), $($r.Result | ConvertTo-Json -Compress -Depth 6)"
-      [void](Wait-Plate "restCanceled" "Перерыв убран")
+      [void](Wait-Plate "notice" "Перерыв убран")
       Start-Sleep -Milliseconds 800
       Save-Screen "s80-canceled"
       Assert-That ([int64](Get-Status).restAtMs -eq 0) "Начало перерыва осталось"
