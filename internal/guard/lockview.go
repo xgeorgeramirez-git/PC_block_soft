@@ -157,9 +157,9 @@ func lockKindOf(v View) LockKind {
 // зелёные, промокод и настройки — синие, необратимый выход — коралловый, остальное — тёмно-синие.
 func lockTone(b Button) LockTone {
 	switch b {
-	case ButtonAskMore, ButtonSubmitPassword, ButtonSubmitPromo, ButtonClearBlock, ButtonEndBreak:
+	case ButtonAskMore, ButtonSubmitPassword, ButtonSubmitPromo, ButtonClearBlock, ButtonEndBreak, ButtonPostpone:
 		return LockGold
-	case ButtonSpendBonus, ButtonPostpone, ButtonAdd15, ButtonAdd30, ButtonAdd60:
+	case ButtonSpendBonus, ButtonAdd15, ButtonAdd30, ButtonAdd60:
 		return LockGreen
 	case ButtonPromo, ButtonOpenSettings:
 		return LockBlue
