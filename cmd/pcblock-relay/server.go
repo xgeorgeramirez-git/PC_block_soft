@@ -482,6 +482,10 @@ func (s *Server) hPoll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	b := s.box(pc.ID)
+	// Опрос у компьютера один. Новый значит, что прежнее соединение оборвалось (Wi-Fi, сон, роутер), хотя
+	// сервер этого ещё не видит: старому опросу ничего не отдаём, иначе команда пропала бы в нём (FB-57).
+	b.pollGen++
+	gen := b.pollGen
 	msgs := s.takeForPoll(pc.ID, b)
 	sig := b.signal
 	s.mu.Unlock()
@@ -495,9 +499,12 @@ func (s *Server) hPoll(w http.ResponseWriter, r *http.Request) {
 		}
 		t.Stop()
 		s.mu.Lock()
-		b.lastSeen = s.now()
-		if s.boxes[pc.ID] == b { // компьютер не удалён чисткой, пока шёл опрос
-			msgs = s.takeForPoll(pc.ID, b)
+		// Соединение закрыто или есть опрос новее — ничего не забираем и «на связи» не продлеваем.
+		if r.Context().Err() == nil && b.pollGen == gen {
+			b.lastSeen = s.now()
+			if s.boxes[pc.ID] == b { // компьютер не удалён чисткой, пока шёл опрос
+				msgs = s.takeForPoll(pc.ID, b)
+			}
 		}
 		s.mu.Unlock()
 	}
@@ -877,10 +884,33 @@ func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, i
 
 	reply, ok := s.awaitHeldReply(r.Context(), msgID, wt)
 	if !ok {
-		s.ok(w, map[string]any{"queued": true, "holdId": msgID})
+		online, handed := s.heldState(ph.PCID, msgID)
+		s.ok(w, map[string]any{"queued": true, "holdId": msgID, "online": online, "handed": handed})
 		return
 	}
 	s.ok(w, map[string]any{"reply": reply, "holdId": msgID})
+}
+
+// onlineWindow — компьютер «на связи»: опрашивал сервер не дальше минуты назад (протокол, раздел 6).
+const onlineWindow = time.Minute
+
+// heldState — для ответа {"queued":true} (протокол 1.8, FB-57): на связи ли компьютер и забрал ли он уже это
+// ждущее. Телефон пишет «компьютер не в сети», только когда это правда.
+func (s *Server) heldState(pcID, msgID string) (online, handed bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	b := s.boxes[pcID]
+	if b == nil {
+		return false, false
+	}
+	online = !b.lastSeen.IsZero() && s.now().Sub(b.lastSeen) <= onlineWindow
+	handed = true // записи уже нет: компьютер ответил после ожидания телефона
+	for _, h := range b.held {
+		if h.Msg.ID == msgID {
+			handed = h.Handed
+		}
+	}
+	return online, handed
 }
 
 type cancelReq struct {

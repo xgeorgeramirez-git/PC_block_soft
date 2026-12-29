@@ -41,6 +41,7 @@ type miniRelay struct {
 	toPhone     func(*Msg)                                     // посредник: ответ компьютера → телефону
 	reqHeader   []http.Header
 	reportSizes []int         // размеры тел запросов pc/report
+	replyBreak  int           // столько первых pc/reply обрываются без ответа
 	reportHang  time.Duration // pc/report отвечает не раньше (или по отмене запроса)
 }
 
@@ -170,6 +171,15 @@ func (r *miniRelay) hPoll(w http.ResponseWriter, q *http.Request, _ string) {
 }
 
 func (r *miniRelay) hReply(w http.ResponseWriter, q *http.Request, pc string) {
+	r.mu.Lock()
+	broken := r.replyBreak > 0
+	if broken {
+		r.replyBreak--
+	}
+	r.mu.Unlock()
+	if broken {
+		panic(http.ErrAbortHandler)
+	}
 	var in struct {
 		To, ReplyTo, Kind string
 		Body              json.RawMessage

@@ -51,6 +51,9 @@ const (
 	pollWait       = 25 * time.Second
 	pollTimeout    = pollWait + 10*time.Second // тайм-аут клиента опроса 35 с
 	requestTimeout = 15 * time.Second
+	replyTry       = 5 * time.Second // ответ телефону: первая попытка; сервер держит телефон 10 с (FB-57)
+	reportTimeout  = 8 * time.Second // отчёт не задерживает команду с телефона дольше
+	finalKeep      = 45 * time.Second
 	backoffMax     = 30 * time.Second
 	pairTTL        = 10 * time.Minute
 	panicPause     = 5 * time.Second
@@ -235,6 +238,7 @@ type run struct {
 	// (запрос и пауза) для Resume; resumed — Resume был во время шага.
 	key     *ecdsa.PrivateKey
 	final   string
+	finalAt time.Time // когда ушёл последний отчёт (Config.Now)
 	step    context.CancelFunc
 	resumed bool
 
@@ -251,6 +255,20 @@ func (r *run) pcKey() *ecdsa.PrivateKey {
 	r.credMu.Lock()
 	defer r.credMu.Unlock()
 	return r.key
+}
+
+// awake — опрос удался через finalKeep и позже после последнего отчёта «спит» или «выключен»: компьютер
+// работает, а события «выход из сна» не было (сон отменён, современный режим ожидания). Без этого обычные
+// отчёты не уходили бы до перезапуска, и телефон писал бы «Компьютер спит» про включённый (FB-57). true —
+// отметка снята, нужен обычный отчёт.
+func (r *run) awake(now time.Time) bool {
+	r.credMu.Lock()
+	defer r.credMu.Unlock()
+	if r.final == "" || now.Sub(r.finalAt) < finalKeep {
+		return false
+	}
+	r.final = ""
+	return true
 }
 
 func (r *run) finalPower() string {
@@ -495,7 +513,7 @@ func (l *Link) FinalReport(power string, at time.Time, timeout time.Duration) bo
 		return false
 	}
 	r.credMu.Lock()
-	r.final = power
+	r.final, r.finalAt = power, l.cfg.Now()
 	r.credMu.Unlock()
 	rep.Power, rep.PowerMs = power, at.UnixMilli()
 	leaveAt(&rep)
@@ -785,8 +803,12 @@ func (l *Link) poll(r *run) {
 		stepCancel()
 		fails = 0
 		l.netOK()
-		now := l.cfg.Now().UnixMilli()
+		at := l.cfg.Now()
+		now := at.UnixMilli()
 		l.update(r, func() { l.status.Online, l.status.LastErr, l.status.LastOKMs = true, "", now })
+		if r.awake(at) {
+			l.Changed()
+		}
 		if len(msgs) > 0 {
 			select {
 			case r.msgs <- msgs:
@@ -876,7 +898,11 @@ func (w *worker) now() time.Time { return w.l.cfg.Now() }
 
 // call — запрос отправки с тайм-аутом; 401 — пометка «зарегистрироваться заново».
 func (w *worker) call(f func(ctx context.Context, c *Client) error) error {
-	ctx, cancel := context.WithTimeout(w.r.ctx, requestTimeout)
+	return w.callFor(requestTimeout, f)
+}
+
+func (w *worker) callFor(d time.Duration, f func(ctx context.Context, c *Client) error) error {
+	ctx, cancel := context.WithTimeout(w.r.ctx, d)
 	defer cancel()
 	err := f(ctx, w.l.client(w.tok))
 	if isUnauthorized(err) && w.r.ctx.Err() == nil {
@@ -1017,6 +1043,9 @@ func (w *worker) housekeep() {
 	now := w.now()
 	if w.sess != nil && !now.Before(w.sess.deadline) {
 		w.abort(PairErrExpired, StageFailed)
+	}
+	if len(w.r.msgs) > 0 {
+		return // ждёт команда с телефона: сначала ответ ей, отчёт — следующим кругом (FB-57)
 	}
 	if w.tok != "" && (w.reportDue || now.Sub(w.lastReport) >= w.l.cfg.ReportEvery) {
 		w.sendReport()
@@ -1389,7 +1418,18 @@ func (w *worker) reply(m Msg, st State, s Signed, now time.Time, a answer) {
 	if err != nil {
 		return
 	}
-	if err := w.call(func(ctx context.Context, c *Client) error { return c.Reply(ctx, m.From, m.ID, a.kind, signed) }); err != nil {
+	send := func(ctx context.Context, c *Client) error { return c.Reply(ctx, m.From, m.ID, a.kind, signed) }
+	err = w.callFor(replyTry, send)
+	var se *StatusError
+	if err != nil && !errors.As(err, &se) && !w.stopped() {
+		// Соединение оборвалось: ещё раз и по новому. Повтор безвреден: ответ, дошедший с первого раза,
+		// сервер уже отдал телефону, второй получит 404 (FB-57).
+		w.l.closeIdle()
+		if err = w.call(send); errors.As(err, &se) && se.Status == http.StatusNotFound {
+			err = nil
+		}
+	}
+	if err != nil {
 		w.l.logRate(a.kind, "связь с телефоном: ответ (%s) не отправлен: %v", what(a.kind), err)
 	}
 }
@@ -1458,6 +1498,6 @@ func (w *worker) sendReport() {
 	if w.r.finalPower() != "" { // последний отчёт ушёл, пока этот собирался
 		return
 	}
-	err = w.call(func(ctx context.Context, c *Client) error { return c.SendReport(ctx, s) })
+	err = w.callFor(reportTimeout, func(ctx context.Context, c *Client) error { return c.SendReport(ctx, s) })
 	w.l.logChange("report", err, "связь с телефоном: отчёт не отправлен: %v", err)
 }

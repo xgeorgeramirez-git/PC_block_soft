@@ -12,13 +12,14 @@ import {
   selfRestLabel,
   setBreakNumber,
   toggleBreak,
+  togglePostpone,
   validateBreak,
   wireBreak,
 } from "./rest";
 
 // Вкладка «Отдых» (FR-37, 8.3.3 п.7): пределы полей как CHECK миграции 008 (D-45). Ожидания — литералы.
 
-const s43 = { enabled: true, afterMin: 60, counts: "games" as const, warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой" };
+const s43 = { enabled: true, afterMin: 60, counts: "games" as const, warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой", postponeOn: false, postponeMin: 10 };
 
 describe("черновик «Отдыха»", () => {
   // Ловит: пустое сообщение службы («стандартное») показывается пустым полем, а не текстом по умолчанию.
@@ -110,8 +111,19 @@ describe("черновик «Отдыха»", () => {
     );
   });
 
+  // Ловит (FB-54): минуты переноса вне 5-60 сохраняются; выключенный перенос держит неверное число; изменение
+  // переноса не считается изменением; итог словами о нём молчит.
+  it("перенос перерыва ребёнком", () => {
+    const on = { ...s43, postponeOn: true, postponeMin: 15 };
+    expect(validateBreak({ ...on, postponeMin: 4 })).toEqual({ "break.postponeMin": "Можно от 5 до 60 мин" });
+    expect(setBreakNumber(on, "postponeMin", "90").postponeMin).toBe(60);
+    expect(togglePostpone({ ...on, postponeMin: 2 }, false, s43)).toEqual({ ...s43, postponeOn: false, postponeMin: 10 });
+    expect(breakEqual(s43, on)).toBe(false);
+    expect(breakSummary(on)).toContain("это засчитается как отдых. Один раз ребёнок может сам перенести перерыв на 15 мин");
+  });
+
   it("по умолчанию как в ТЗ", () => {
-    expect(DEFAULT_BREAK).toEqual({ enabled: false, afterMin: 60, counts: "all", warnMin: 5, restMin: 15, selfRestMin: 15, message: "" });
+    expect(DEFAULT_BREAK).toEqual({ enabled: false, afterMin: 60, counts: "all", warnMin: 5, restMin: 15, selfRestMin: 15, message: "", postponeOn: false, postponeMin: 10 });
   });
 });
 

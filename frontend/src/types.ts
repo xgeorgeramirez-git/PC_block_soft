@@ -361,6 +361,9 @@ export interface BreakRules {
   restMin: number;
   selfRestMin: number;
   message: string;
+  /** Ребёнок сам один раз за цикл переносит перерыв на postponeMin минут (FB-54). */
+  postponeOn: boolean;
+  postponeMin: number;
 }
 
 export interface ChildRules {

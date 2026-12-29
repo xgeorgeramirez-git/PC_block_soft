@@ -5,10 +5,12 @@ import {
   breakField,
   breakSummary,
   DEFAULT_BREAK_MESSAGE,
+  POSTPONE_HINT,
   selfRestHint,
   selfRestLabel,
   setBreakNumber,
   toggleBreak,
+  togglePostpone,
   type BreakNumberField,
 } from "../lib/rest";
 import type { BreakCounts, BreakRules } from "../types";
@@ -71,6 +73,24 @@ export default function RestSettings({ value, saved, onChange, errors }: Props) 
             value={value.selfRestMin}
             error={errors[breakField("selfRestMin")]}
             hint={selfRestHint(value.counts)}
+            onChange={setNum}
+          />
+          <label className="switch rest-postpone">
+            <input
+              type="checkbox"
+              checked={value.postponeOn}
+              disabled={off}
+              onChange={(e) => onChange(togglePostpone(value, e.target.checked, saved))}
+            />
+            <span>Ребёнок может один раз перенести перерыв</span>
+          </label>
+          <MinutesField
+            label="На сколько перенести"
+            field="postponeMin"
+            disabled={off || !value.postponeOn}
+            value={value.postponeMin}
+            error={errors[breakField("postponeMin")]}
+            hint={POSTPONE_HINT}
             onChange={setNum}
           />
           <div className={msgError ? "field rest-message field-invalid" : "field rest-message"}>

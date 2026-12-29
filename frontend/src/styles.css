@@ -2133,6 +2133,10 @@ html:has(.shell-child) body {
   border: 0;
 }
 
+.rest-postpone {
+  margin-top: 4px;
+}
+
 .rest-num-row {
   display: flex;
   align-items: center;

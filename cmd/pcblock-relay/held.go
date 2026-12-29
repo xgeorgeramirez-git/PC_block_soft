@@ -28,8 +28,10 @@ const (
 	// heldMaxPerPC — ждущих сообщений и действий вместе на компьютер (больше — 503 busy).
 	heldMaxPerPC = 50
 	heldMaxAhead = 26 * time.Hour
-	heldRegive   = 60 * time.Second
-	heldFile     = "held.json"
+	// heldRegive — выданное и неотвеченное выдаётся снова (FB-57): ответ компьютера занимает секунды, повтор
+	// безвреден (компьютер отсекает его по id), а потерянная с оборвавшимся соединением команда не ждёт минуту.
+	heldRegive = 15 * time.Second
+	heldFile   = "held.json"
 )
 
 type heldData struct {
