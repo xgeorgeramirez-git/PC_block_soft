@@ -41,7 +41,11 @@ func (a *app) runTestAction(t ipc.TestGuardAction) {
 			return
 		}
 		if isPlateButton(b) {
-			// Кнопки плашки «Игрового лобби» или текстовой плашки: щелчок мыши в её окне (RM3-4, RM3-5).
+			// Кнопки плашки «Игрового лобби», табло («Перенести на N мин», FB-54) или текстовой плашки:
+			// щелчок мыши в её окне (RM3-4, RM3-5).
+			if a.board != nil && a.board.Visible() && a.board.click(b) {
+				return
+			}
 			if a.plaque != nil && a.plaque.click(b) {
 				return
 			}
