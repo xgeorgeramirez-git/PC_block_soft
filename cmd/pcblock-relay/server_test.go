@@ -26,6 +26,10 @@ func TestHealthz(t *testing.T) {
 	if !strings.HasPrefix(r.Raw, `{"ok":true`) {
 		t.Fatalf("ответ должен начинаться с {\"ok\":true: %s", r.Raw)
 	}
+	// Ловит: после обновления на VPS не видно, новая ли сборка работает (deploy/relay/README.md, шаг 4).
+	if r.M["version"] != "1.8" {
+		t.Fatalf("версия сервера: %s", r.Raw)
+	}
 	expect(t, e.get("/v1/nope", ""), 404, "not_found")
 }
 

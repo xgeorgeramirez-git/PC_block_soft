@@ -381,7 +381,7 @@ func (s *Server) authPhone(w http.ResponseWriter, r *http.Request) (phoneRec, bo
 
 func (s *Server) hHealth(w http.ResponseWriter, r *http.Request) {
 	// Порядок ключей фиксирован: ответ начинается с {"ok":true (проверка в инструкции).
-	raw := fmt.Sprintf(`{"ok":true,"serverNowMs":%d}`, s.now().UnixMilli())
+	raw := fmt.Sprintf(`{"ok":true,"serverNowMs":%d,"version":"%s"}`, s.now().UnixMilli(), relayVersion)
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Cache-Control", "no-store")
 	io.WriteString(w, raw)
@@ -890,6 +890,10 @@ func (s *Server) sendHeld(w http.ResponseWriter, r *http.Request, ph phoneRec, i
 	}
 	s.ok(w, map[string]any{"reply": reply, "holdId": msgID})
 }
+
+// relayVersion — версия протокола сервера: /healthz показывает её, чтобы после обновления на VPS было видно,
+// что работает новая сборка (deploy/relay/README.md).
+const relayVersion = "1.8"
 
 // onlineWindow — компьютер «на связи»: опрашивал сервер не дальше минуты назад (протокол, раздел 6).
 const onlineWindow = time.Minute
