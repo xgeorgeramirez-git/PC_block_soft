@@ -21,6 +21,8 @@ const (
 	textBreakCountsBad     = "Выберите, что считать"
 	textBreakMessageLong   = "Не больше 120 символов"
 	textBreakPostponeRange = "Можно от 5 до 60 мин"
+	textBreaksOn           = "Перерывы на отдых включены"
+	textBreaksOff          = "Перерывы на отдых выключены"
 	textBreakCanceled      = "Перерыв убран"
 	textNoPostpone         = "Перенести перерыв сейчас нельзя"
 	textBreakEnded         = "Перерыв закончен"

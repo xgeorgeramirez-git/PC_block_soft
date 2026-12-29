@@ -90,6 +90,9 @@ type Host interface {
 	// ребёнок → та же функция, что кнопка экрана перерыва. Перерыва нет — code "" с сообщением
 	// «Перерыва сейчас нет», журнал не пишется. code: "" | replay | no_child | stale | not_paired.
 	ApplyEndBreak(gen int64, g ActGate, childID int64) (msg, code string, lastSeq int64)
+	// ApplyBreakSet — включить или выключить перерывы на отдых (раздел 5б, FB-55): gen → g → ребёнок → та
+	// же запись настроек, что вкладка «Отдых» окна. Уже так — code "" с сообщением, журнал не пишется.
+	ApplyBreakSet(gen int64, g ActGate, childID int64, on bool) (msg, code string, lastSeq int64)
 	// ApplyNote — сообщение ребёнку (раздел 5а) под той же блокировкой и в той же нумерации seq,
 	// что ApplyCommand: gen не текущий — отказ; seq ≤ LastSeq — replay; иначе записать LastSeq = seq,
 	// затем поставить сообщение в очередь показа. code: "" | replay | no_child | stale | not_paired.
@@ -1265,6 +1268,8 @@ func (w *worker) onCmd(m Msg, v any, perr error) {
 			a.msg, a.code, a.lastSeq = w.h.ApplyNoForbidden(w.r.gen, g, cmd.Child)
 		case OpEndBreak:
 			a.msg, a.code, a.lastSeq = w.h.ApplyEndBreak(w.r.gen, g, cmd.Child)
+		case OpBreakSet:
+			a.msg, a.code, a.lastSeq = w.h.ApplyBreakSet(w.r.gen, g, cmd.Child, cmd.On)
 		case OpBankAdd, OpBankClear:
 			a.msg, a.code, a.lastSeq = w.h.ApplyBank(w.r.gen, g, cmd.Child, cmd.Op, cmd.Delta)
 		case OpPromoList, OpPromoCreate, OpPromoGen, OpPromoDelete:

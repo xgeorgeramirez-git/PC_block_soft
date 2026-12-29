@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -278,5 +279,38 @@ func TestReplyRetriedOnBrokenConnection(t *testing.T) {
 	}
 	if _, applied, _, _ := g.h.get(); len(applied) != 1 {
 		t.Fatalf("применено %v, ждали один раз", applied)
+	}
+}
+
+// Ловит (FB-55, протокол 1.8): breakSet без on, с on не true/false или с delta доходит до службы; значение
+// теряется по дороге; отчёт не несёт breaks.
+func TestLinkBreakSet(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	for i, st := range []struct {
+		seq    int64
+		fields string
+		code   string
+		breaks string
+	}{
+		{1, `"op":"breakSet","on":false`, "", BreaksOff},
+		{2, `"op":"breakSet","on":true`, "", BreaksOn},
+		{3, `"op":"breakSet"`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","on":"true"`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","on":null`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","delta":5,"on":true`, ErrCodeRange, ""},
+	} {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, g.clock.Ms(), 3, st.fields))
+		if res.Error != st.code {
+			t.Fatalf("шаг %d: %s", i, data)
+		}
+		if st.code == "" && (res.Report == nil || res.Report.Children[0].Breaks != st.breaks) {
+			t.Fatalf("шаг %d, отчёт: %s", i, data)
+		}
+	}
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != "1:breakSet=false 2:breakSet=true" {
+		t.Fatalf("применены %v", applied)
 	}
 }

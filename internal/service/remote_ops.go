@@ -271,8 +271,54 @@ func (s *Service) applyEndBreak(childID int64) (string, string) {
 		return "", remote.ErrCodeNoChild
 	}
 	s.real = s.cfg.RealNow()
-	if !s.endBreak(cs, extraFromPhone) {
-		return textNoBreak, ""
+	if msg := s.cancelBreak(cs); msg != "" {
+		return msg, "" // идущий закончен или объявленный убран до начала (FB-55)
 	}
-	return textBreakEnded, ""
+	return textNoBreak, ""
+}
+
+// ApplyBreakSet — «Перерывы на отдых» с телефона (FB-55, протокол 5б): включить или выключить, остальные
+// настройки вкладки «Отдых» не меняются. Выключение снимает и идущий перерыв (ядро, SetRules).
+func (h remoteHost) ApplyBreakSet(gen int64, g remote.ActGate, childID int64, on bool) (string, string, int64) {
+	s := h.s
+	defer h.lockRemote()()
+	gt := s.takeRemote(gen, g)
+	if gt.stop {
+		return gt.msg, gt.code, gt.seq
+	}
+	msg, code := s.applyBreakSet(childID, on)
+	msg, code = s.endAct(gt, msg, code)
+	return msg, code, gt.seq
+}
+
+func (s *Service) applyBreakSet(childID int64, on bool) (string, string) {
+	cs := s.children[childID]
+	if cs == nil {
+		return "", remote.ErrCodeNoChild
+	}
+	s.real = s.cfg.RealNow()
+	msg, word := textBreaksOff, "выключены"
+	if on {
+		msg, word = textBreaksOn, "включены"
+	}
+	// База, а не память: правило могли не прочитать (безопасный режим), писать поверх умолчания нельзя.
+	b, err := s.cfg.Store.GetBreakRules(childID)
+	if err != nil {
+		s.logRate("break", "настройки отдыха не прочитаны: %v", err)
+		return "", remote.ErrCodeStale
+	}
+	if b.Enabled == on {
+		return msg, ""
+	}
+	b.Enabled = on
+	if err := s.cfg.Store.SetBreakRules(childID, b); err != nil {
+		s.logRate("break", "настройки отдыха не записаны: %v", err)
+		return "", remote.ErrCodeStale
+	}
+	cs.rulesAt = s.real
+	s.applyRules(cs, s.readRules(childID))
+	s.saveDay(cs)
+	s.journal.Write(childID, evSettingsChanged, map[string]any{"text": "перерывы на отдых " + word + " с телефона"})
+	s.remoteChanged()
+	return msg, ""
 }
