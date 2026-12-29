@@ -1,4 +1,4 @@
-// Вкладка «Перерыв на отдых» (FR-37, R27, 8.3.3 п.7): черновик, пределы полей как CHECK миграции 008 (D-45),
+// Вкладка «Перерыв на отдых» (FR-37, R27, 8.3.3 п.7): черновик, пределы полей как CHECK миграций 008 и 014 (D-45),
 // итог словами. Тексты ошибок те же, что у службы (handlers_0_3_2.go).
 
 import { clampDigits } from "./numinput";
@@ -13,7 +13,7 @@ export const REST_SAMPLE_STICKER = "112";
 /** Сообщение на экране перерыва: не длиннее (символов). */
 export const BREAK_MESSAGE_MAX = 120;
 
-/** «Отдых» по умолчанию (FR-37): выключено, 60 / всё, кроме учёбы / 5 / 15 / 15. */
+/** «Отдых» по умолчанию (FR-37): выключено, 60 / всё, кроме учёбы / 5 / 15 / 15; перенос ребёнком не разрешён. */
 export const DEFAULT_BREAK: BreakRules = {
   enabled: false,
   afterMin: 60,
@@ -22,9 +22,11 @@ export const DEFAULT_BREAK: BreakRules = {
   restMin: 15,
   selfRestMin: 15,
   message: "",
+  postponeOn: false,
+  postponeMin: 10,
 };
 
-export type BreakNumberField = "afterMin" | "warnMin" | "restMin" | "selfRestMin";
+export type BreakNumberField = "afterMin" | "warnMin" | "restMin" | "selfRestMin" | "postponeMin";
 
 /** Пределы числовых полей (минуты) и текст ошибки вне их. */
 export const BREAK_RANGES: Record<BreakNumberField, { min: number; max: number; error: string }> = {
@@ -32,6 +34,7 @@ export const BREAK_RANGES: Record<BreakNumberField, { min: number; max: number; 
   warnMin: { min: 1, max: 15, error: "Можно от 1 до 15 мин" },
   restMin: { min: 5, max: 60, error: "Можно от 5 до 60 мин" },
   selfRestMin: { min: 5, max: 120, error: "Можно от 5 до 120 мин" },
+  postponeMin: { min: 5, max: 60, error: "Можно от 5 до 60 мин" },
 };
 
 /** Порог «сам отошёл» меньше «Отдыха»: ошибка с числом (B-44), как textBreakSelfRestLess службы. */
@@ -63,6 +66,8 @@ export function breakEqual(a: BreakRules, b: BreakRules): boolean {
     x.warnMin === y.warnMin &&
     x.restMin === y.restMin &&
     x.selfRestMin === y.selfRestMin &&
+    x.postponeOn === y.postponeOn &&
+    x.postponeMin === y.postponeMin &&
     x.message === y.message
   );
 }
@@ -111,6 +116,17 @@ export function toggleBreak(d: BreakRules, on: boolean, saved: BreakRules): Brea
   return next;
 }
 
+/** Выключатель переноса (FB-54): при выключении неверное число минут берётся из сохранённых. */
+export function togglePostpone(d: BreakRules, on: boolean, saved: BreakRules): BreakRules {
+  const next = { ...d, postponeOn: on };
+  if (!on && validateBreak(next)[breakField("postponeMin")]) next.postponeMin = saved.postponeMin;
+  return next;
+}
+
+/** Подсказка поля «На сколько перенести»: где кнопка и сколько раз. */
+export const POSTPONE_HINT =
+  "Кнопка будет на плашке «Пора отдохнуть» и на экране перерыва. Нажать можно один раз за перерыв, пароль не нужен";
+
 /** Итог словами под полями (FR-37, 8.3.3 п.7). */
 export function breakSummary(d: BreakRules): string {
   if (!d.enabled) return "Перерыв на отдых выключен";
@@ -123,7 +139,8 @@ export function breakSummary(d: BreakRules): string {
       : `${d.selfRestMin} мин подряд не был за компьютером или занимался только учёбой`;
   return (
     `После ${d.afterMin} мин ${what} ребёнок увидит «Пора отдохнуть», через ${d.warnMin} мин компьютер закроется на ${d.restMin} мин. ` +
-    `Если сам ${quiet}, это засчитается как отдых`
+    `Если сам ${quiet}, это засчитается как отдых` +
+    (d.postponeOn ? `. Один раз ребёнок может сам перенести перерыв на ${d.postponeMin} мин` : "")
   );
 }
 

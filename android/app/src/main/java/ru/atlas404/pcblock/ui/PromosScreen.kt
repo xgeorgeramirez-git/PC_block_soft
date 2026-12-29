@@ -136,7 +136,7 @@ fun PromosScreen(vm: AppViewModel) {
         )
         // Ждущие «Создать», «Придумать», «Удалить» (FR-45, FR-49): новые коды появятся в списке после выполнения.
         HeldActsList(
-            views = rememberActViews(vm.acts) { it.op in PROMO_OPS },
+            views = rememberActViews(vm.acts, vm.pcOnline) { it.op in PROMO_OPS },
             cancelBusy = vm.cancelBusy,
             problem = vm.actProblem,
             lastSeenMs = vm.lastSeenMs,

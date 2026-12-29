@@ -779,7 +779,7 @@ func lockColumnSize(b LockBtn, small, tiny bool) (h, w, px int) {
 		if small {
 			h, px = 48, 18
 		}
-	case b.View.Button == ButtonSpendBonus:
+	case b.View.Button == ButtonSpendBonus || b.View.Button == ButtonPostpone:
 		h, w, px = 56, lockColWPx, b.Px
 		if small {
 			h, px = 46, 17

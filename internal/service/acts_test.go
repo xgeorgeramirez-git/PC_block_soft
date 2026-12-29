@@ -619,6 +619,7 @@ func TestHeldAllOpsGate(t *testing.T) {
 			m, c, _ := host.ApplyNoForbidden(e.gen, g, e.id)
 			return res{m, c}
 		}},
+		{"breakSet", remote.OpBreakSet, func(g remote.ActGate) res { m, c, _ := host.ApplyBreakSet(e.gen, g, e.id, true); return res{m, c} }},
 		{"endBreak", remote.OpEndBreak, func(g remote.ActGate) res { m, c, _ := host.ApplyEndBreak(e.gen, g, e.id); return res{m, c} }},
 		{"bankAdd", remote.OpBankAdd, func(g remote.ActGate) res {
 			m, c, _ := host.ApplyBank(e.gen, g, e.id, remote.OpBankAdd, 30)

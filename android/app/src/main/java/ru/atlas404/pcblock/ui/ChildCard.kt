@@ -57,6 +57,7 @@ class CardActions(
     val onClearForbidden: () -> Unit,
     val onEndBreak: () -> Unit,
     val onRules: () -> Unit,
+    val onBreaks: (Boolean) -> Unit = {},
     val onCancelAct: (String) -> Unit = {},
     val onCloseAct: (String) -> Unit = {},
 )
@@ -93,9 +94,10 @@ fun ChildCard(
     acts: List<SavedAction> = emptyList(),
     cancelBusy: String? = null,
     actProblem: Problem? = null,
+    pcOnline: Boolean = false,
 ) {
     // Ждущие действия этого ребёнка (FR-49): общие (промокоды, решения) — на своих экранах.
-    val actViews = rememberActViews(acts) { it.child == child.id }
+    val actViews = rememberActViews(acts, pcOnline) { it.child == child.id }
     AppCard {
         // ---------- шапка ----------
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -135,6 +137,7 @@ fun ChildCard(
                 size = 14,
             )
         }
+        child.aheadRestAtMs?.let { MutedText(stringResource(R.string.rest_ahead, clockText(it)), size = 14) }
         if (child.blocked) MutedText(stringResource(R.string.child_blocked), size = 14)
         if (child.extraMin != 0) MutedText(stringResource(R.string.child_extra, durationText(child.extraMin * 60L)), size = 14)
         LimitsLine(child)
@@ -226,6 +229,17 @@ fun ChildCard(
             if (child.today != null) LinkRow(AppIcons.Chart, stringResource(R.string.btn_stats), onClick = actions.onStats)
             // Компьютер 0.8.5 и новее (gamesLeftSec в отчёте); без связи экран открывается только для чтения (FR-48).
             if (child.hasRules) LinkRow(AppIcons.Clock, stringResource(R.string.card_rules), onClick = actions.onRules)
+            // Компьютер 0.8.9 и новее (breaks в отчёте): выключатель перерывов этого ребёнка (FB-55).
+            child.breaksOn?.let { on ->
+                SwitchRow(
+                    AppIcons.Cup,
+                    stringResource(R.string.card_breaks),
+                    sub = stringResource(if (on) R.string.card_breaks_on else R.string.card_breaks_off),
+                    checked = on,
+                    onChange = actions.onBreaks,
+                    enabled = !locked,
+                )
+            }
         }
         // Кнопки во всю ширину (D-117, D-123): под ссылками, «Закончить перерыв» — под «Снять запрет».
         when (child.forbidView) {
@@ -244,6 +258,16 @@ fun ChildCard(
                 AppIcons.Cup,
                 stringResource(R.string.btn_end_break),
                 sub = child.activeRestUntilMs?.let { stringResource(R.string.rest_until, clockText(it)) },
+                onClick = actions.onEndBreak,
+                enabled = !locked,
+            )
+        }
+        child.aheadRestAtMs?.let { at ->
+            // Ребёнок уже видел «Пора отдохнуть», перерыв впереди: убрать его до начала (FB-55).
+            WideAction(
+                AppIcons.Cup,
+                stringResource(R.string.btn_cancel_break),
+                sub = stringResource(R.string.rest_ahead, clockText(at)),
                 onClick = actions.onEndBreak,
                 enabled = !locked,
             )

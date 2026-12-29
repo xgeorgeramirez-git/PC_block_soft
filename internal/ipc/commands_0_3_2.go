@@ -29,6 +29,7 @@ const (
 	FieldBreakRestMin     = "break.restMin"
 	FieldBreakSelfRestMin = "break.selfRestMin"
 	FieldBreakMessage     = "break.message"
+	FieldBreakPostpone    = "break.postponeMin"
 )
 
 // BreakRules — настройки «Отдых» ребёнка (FR-37). Message «» — стандартный текст экрана перерыва.
@@ -40,6 +41,8 @@ type BreakRules struct {
 	RestMin     int    `json:"restMin"`     // «Отдых», 5–60
 	SelfRestMin int    `json:"selfRestMin"` // «Засчитать как отдых, если не играл подряд», 5–120, не меньше RestMin
 	Message     string `json:"message"`     // «Сообщение на экране перерыва», до 120 символов
+	PostponeOn  bool   `json:"postponeOn"`  // «Ребёнок может перенести перерыв» (FB-54)
+	PostponeMin int    `json:"postponeMin"` // «На сколько перенести», 5–60
 }
 
 // BreakRulesFrom переводит настройки ядра в вид канала.
@@ -47,6 +50,7 @@ func BreakRulesFrom(b core.BreakRules) BreakRules {
 	return BreakRules{
 		Enabled: b.Enabled, AfterMin: b.AfterMin, Counts: b.Counts.String(), WarnMin: b.WarnMin,
 		RestMin: b.RestMin, SelfRestMin: b.SelfRestMin, Message: b.Message,
+		PostponeOn: b.PostponeOn, PostponeMin: b.PostponeMin,
 	}
 }
 
@@ -55,6 +59,7 @@ func (b BreakRules) Core() core.BreakRules {
 	return core.BreakRules{
 		Enabled: b.Enabled, AfterMin: b.AfterMin, Counts: core.BreakCountsFromString(b.Counts), WarnMin: b.WarnMin,
 		RestMin: b.RestMin, SelfRestMin: b.SelfRestMin, Message: b.Message,
+		PostponeOn: b.PostponeOn, PostponeMin: b.PostponeMin,
 	}
 }
 

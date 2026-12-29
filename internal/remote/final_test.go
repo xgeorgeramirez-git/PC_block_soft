@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/ecdsa"
 	"encoding/json"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -139,7 +140,7 @@ func TestFinalReportSilencesWorker(t *testing.T) {
 				t.Fatal("последний отчёт не ушёл")
 			}
 			g.l.Changed()
-			g.clock.Add(2 * time.Hour) // ReportEvery у rig — час
+			g.clock.Add(40 * time.Second) // дольше, чем уход в сон; через finalKeep — уже «не уснул» (FB-57)
 			time.Sleep(20 * g.tick)
 			if n := reportCount(g); n != 2 {
 				t.Fatalf("после последнего отчёта ушло ещё %d", n-2)
@@ -238,5 +239,78 @@ func TestFinalReportNotAtComputer(t *testing.T) {
 	g.h.mu.Unlock()
 	if !still {
 		t.Fatal("последний отчёт поменял данные службы")
+	}
+}
+
+// Ловит (FB-57): компьютер не уснул (сон отменён, современный режим ожидания без события «выход из сна»),
+// опрос идёт, а обычных отчётов нет до перезапуска: телефон пишет «Компьютер спит», ждущие действия навсегда
+// «ждут», хотя выполнены.
+func TestAwakeWithoutResumeReportsAgain(t *testing.T) {
+	for _, power := range []string{PowerSleep, PowerOff} {
+		t.Run(power, func(t *testing.T) {
+			g, pcKey := finalRig(t, nil)
+			g.start()
+			waitFor(t, "первый отчёт", func() bool { return reportCount(g) == 1 })
+			if !g.l.FinalReport(power, g.clock.Now(), 5*time.Second) {
+				t.Fatal("последний отчёт не ушёл")
+			}
+			g.clock.Add(46 * time.Second)
+			waitFor(t, "обычный отчёт без события выхода из сна", func() bool { return reportCount(g) == 3 })
+			if rep := lastReport(t, g, pcKey); rep.Power != "" {
+				t.Fatalf("отчёт с power: %+v", rep)
+			}
+		})
+	}
+}
+
+// Ловит (FB-57): соединение оборвалось на ответе телефону — ответ теряется, время уже добавлено, а телефон
+// пишет «ждёт: компьютер не в сети».
+func TestReplyRetriedOnBrokenConnection(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) {
+		g.h.st, pcKey = pairedState(t, g.r, phone, 0)
+		g.r.replyBreak = 1
+	})
+	g.start()
+	res, data := g.cmdReply(phone, pcKey, cmdData(1, g.clock.Ms(), 3, `"delta":15`))
+	if !res.OK {
+		t.Fatalf("ответ: %s", data)
+	}
+	if _, applied, _, _ := g.h.get(); len(applied) != 1 {
+		t.Fatalf("применено %v, ждали один раз", applied)
+	}
+}
+
+// Ловит (FB-55, протокол 1.8): breakSet без on, с on не true/false или с delta доходит до службы; значение
+// теряется по дороге; отчёт не несёт breaks.
+func TestLinkBreakSet(t *testing.T) {
+	phone := mustKey(t)
+	var pcKey *ecdsa.PrivateKey
+	g := newRig(t, func(g *rig) { g.h.st, pcKey = pairedState(t, g.r, phone, 0) })
+	g.start()
+	for i, st := range []struct {
+		seq    int64
+		fields string
+		code   string
+		breaks string
+	}{
+		{1, `"op":"breakSet","on":false`, "", BreaksOff},
+		{2, `"op":"breakSet","on":true`, "", BreaksOn},
+		{3, `"op":"breakSet"`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","on":"true"`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","on":null`, ErrCodeRange, ""},
+		{3, `"op":"breakSet","delta":5,"on":true`, ErrCodeRange, ""},
+	} {
+		res, data := g.cmdReply(phone, pcKey, cmdData(st.seq, g.clock.Ms(), 3, st.fields))
+		if res.Error != st.code {
+			t.Fatalf("шаг %d: %s", i, data)
+		}
+		if st.code == "" && (res.Report == nil || res.Report.Children[0].Breaks != st.breaks) {
+			t.Fatalf("шаг %d, отчёт: %s", i, data)
+		}
+	}
+	if _, applied, _, _ := g.h.get(); strings.Join(applied, " ") != "1:breakSet=false 2:breakSet=true" {
+		t.Fatalf("применены %v", applied)
 	}
 }

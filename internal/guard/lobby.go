@@ -173,12 +173,23 @@ func LobbyOf(w *WarningView) LobbyContent {
 		if b.Status == systray.StatusLow || b.Status == systray.StatusOut {
 			c.Accent, c.DigitRGB = LobbyWaitRGB, LobbyBadRGB
 		}
-		c.Btns = []ButtonView{}
+		c.Btns = onlyButton(c.Btns, ButtonPlatePostpone) // у табло кнопка одна: перенести перерыв (FB-54)
 	}
 	if c.Accent == 0 {
 		c.Accent = LobbyWhiteRGB
 	}
 	return c
+}
+
+// onlyButton — из кнопок list только b (не nil).
+func onlyButton(list []ButtonView, b Button) []ButtonView {
+	out := []ButtonView{}
+	for _, v := range list {
+		if v.Button == b {
+			out = append(out, v)
+		}
+	}
+	return out
 }
 
 // lobbySpeech — заголовок окна плашки для экранного диктора (доступность): «заголовок: строка под ним»,
@@ -279,6 +290,9 @@ func FitLobby(dpi int, area Rect, c LobbyContent, measure PlaqueMeasure) (Plaque
 		}
 		return FitMinutePlate(dpi, area, c.Title, c.Count, c.Text, c.Hint, labels, tones, measure)
 	case LobbyBoard:
+		if len(c.Btns) > 0 {
+			return fitBoard(dpi, area, c.Tag, c.Title, c.Text, c.Btns[0].Label, lobbyBtnTone(c.Btns[0].Button), measure)
+		}
 		return FitBoard(dpi, area, c.Tag, c.Title, c.Text, measure)
 	}
 	label := ""
@@ -411,6 +425,11 @@ func FitMinutePlate(dpi int, area Rect, title, count, text, hint string, labels 
 // FitBoard раскладывает табло: сверху стикер 84 и столбец (значок раздела с подписью, если tag известен,
 // заголовок, строка), ниже по центру плитки «часы : минуты : секунды» с подписями; крестик справа вверху.
 func FitBoard(dpi int, area Rect, tag, title, text string, measure PlaqueMeasure) (PlaqueLayout, Rect) {
+	return fitBoard(dpi, area, tag, title, text, "", lobbyGold, measure)
+}
+
+// fitBoard — FitBoard с кнопкой label (тон tone) во всю ширину под плитками; label "" — без кнопки.
+func fitBoard(dpi int, area Rect, tag, title, text, label string, tone int, measure PlaqueMeasure) (PlaqueLayout, Rect) {
 	s := func(px int) int32 { return Scaled(px, dpi) }
 	l := lobbyBase(dpi)
 	left := l.Border + s(boardPadPx)
@@ -467,7 +486,14 @@ func FitBoard(dpi int, area Rect, tag, title, text string, measure PlaqueMeasure
 			x += colonW + ig
 		}
 	}
-	bottom := l.TileLabels[0].Bottom + s(boardPadBottomPx) + l.Border
+	low := l.TileLabels[0].Bottom
+	if label != "" {
+		y := low + s(minuteGapPx)
+		l.NBtns, l.BtnTones[0] = 1, tone
+		l.Btns[0] = Rect{Left: left, Top: y, Right: right, Bottom: y + s(minuteBtnHPx)}
+		low = l.Btns[0].Bottom + l.BtnShadow
+	}
+	bottom := low + s(boardPadBottomPx) + l.Border
 	place := lobbyFinish(dpi, &l, bottom, true, area)
 	return l, place
 }

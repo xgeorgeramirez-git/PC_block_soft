@@ -130,6 +130,7 @@ type pcBox struct {
 	q        queue
 	held     []heldMsg     // по AcceptedMs
 	signal   chan struct{} // закрывается при новом сообщении, будит опросы
+	pollGen  int           // номер последнего опроса: старый опрос того же компьютера ничего не забирает (FB-57)
 	lastSeen time.Time
 	report   json.RawMessage
 	code     string

@@ -132,6 +132,7 @@ fun durationText(seconds: Long): String =
 @StringRes
 fun ActMark.res(): Int = when (this) {
     ActMark.WAITING -> R.string.act_mark_waiting
+    ActMark.SENDING -> R.string.act_mark_sending
     ActMark.HANDED -> R.string.act_mark_handed
     ActMark.CANCELED -> R.string.act_mark_canceled
     ActMark.DONE -> R.string.act_mark_done

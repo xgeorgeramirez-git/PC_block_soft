@@ -249,7 +249,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val canAct: Boolean get() = pcOnline || canHold
 
     /** Компьютер на связи, выключен или спит: последний отчёт с power главнее связи (раздел 6, D-119). */
-    val pcState: Format.PcState get() = Format.pcState(link, report)
+    val pcState: Format.PcState get() = Format.pcState(link, report, lastSeenMs)
 
     /** Компьютер на связи (опрашивал сервер не дальше минуты назад) и не прислал «выключаюсь» или «засыпаю». */
     val pcOnline: Boolean get() = pcState.online
@@ -489,6 +489,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** «Перерывы на отдых» (раздел 5б, FB-55): включить или выключить этому ребёнку. */
+    fun setBreaks(childId: Long, on: Boolean) {
+        runCommand(childId, Proto.OP_BREAK_SET, str(if (on) R.string.act_label_breaks_on else R.string.act_label_breaks_off)) { pr, seq, ts, h ->
+            Proto.breakSetData(pr.pcId, pr.phoneId, seq, ts, childId, on, h)
+        }
+    }
+
     /** «Положить N минут» в копилку (раздел 5в): неверное поле (не 1…600) не отправляется. */
     fun bankAdd(childId: Long, raw: String) {
         val m = BankRules.minutes(raw) ?: return
@@ -520,11 +527,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             note = if (out.queued != null) {
                 // Сервер держит действие до конца дня (FR-49): не ошибка, строка в списке «Ждёт компьютера».
                 acts = prefs.acts.all()
-                CmdNote(childId, true, str(R.string.act_queued), null)
+                CmdNote(childId, true, queuedText(out), null)
             } else {
                 CmdNote(childId, out.problem == null, out.reply?.message.orEmpty(), out.problem)
             }
-            refresh()
+            if (out.queued != null && onlineAfter(out)) watchResult() else refresh()
         }
     }
 
@@ -599,7 +606,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // Сохранение ждёт компьютер: черновик становится «отправленным», уход с экрана не спрашивает.
                 acts = prefs.acts.all()
                 rules?.takeIf { it.child == child }?.let { rules = RulesModel.queued(it) }
-                rulesNote = RulesNote(true, str(R.string.rules_save_queued), null)
+                rulesNote = RulesNote(true, if (onlineAfter(out)) queuedText(out) else str(R.string.rules_save_queued), null)
+                if (onlineAfter(out)) watchResult()
                 onOk?.invoke()
                 return@launch
             }
@@ -678,7 +686,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (out.repair) needRepair = true
             if (out.queued != null) {
                 acts = prefs.acts.all()
-                promoNote = PromoNote(act, true, str(R.string.act_queued), null)
+                promoNote = PromoNote(act, true, queuedText(out), null)
+                if (onlineAfter(out)) watchResult()
                 return@launch
             }
             // Список пришёл (ok:true, promo_exists, not_found) — показываем его; нет — остаётся прежний кэш.
@@ -717,8 +726,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             out.reply?.report?.let(::takeReport)
             if (out.repair) needRepair = true
             if (out.queued != null) acts = prefs.acts.all()
-            val msg = if (out.queued != null) str(R.string.act_queued) else out.reply?.message.orEmpty()
+            val msg = if (out.queued != null) queuedText(out) else out.reply?.message.orEmpty()
             decideNote = DecideNote(key, out.problem == null, msg, out.problem, System.nanoTime())
+            if (out.queued != null && onlineAfter(out)) watchResult()
             refresh() // «Решение уже принято» — список обновляется отчётом
         }
     }
@@ -732,7 +742,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val problem: Problem? = null,
         val repair: Boolean = false,
         val queued: SavedAction? = null,
+        val online: Boolean? = null,
     )
+
+    /** Компьютер на связи, хотя ответа за 10 с нет: по ответу сервера 1.8, у старшего — по phone/status (FB-57). */
+    private fun onlineAfter(out: CmdOutcome): Boolean = out.online ?: pcOnline
+
+    /** Действие ещё не выполнено: «не в сети» пишем, только когда компьютер правда не в сети. */
+    private fun queuedText(out: CmdOutcome): String = str(if (onlineAfter(out)) R.string.act_queued_online else R.string.act_queued)
+
+    /** Итог придёт с отчётом: минуту опрашиваем сервер раз в 3 с, а не раз в 15. */
+    private fun watchResult() {
+        fastUntilMs = System.currentTimeMillis() + FAST_WINDOW_MS
+        if (pollJob?.isActive == true) {
+            stopPolling()
+            startPolling()
+        } else {
+            refreshNow()
+        }
+    }
 
     /**
      * Отправка в фоновом потоке; состояние экрана меняет вызывающий в главном. op — какую команду шлём:
@@ -775,9 +803,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     is SendResult.Queued -> {
                         // Сервер держит действие: повтор того же — уже новое действие с новым id.
                         prefs.holdRetry.answered()
-                        val a = SavedAction(sent.hold.id, res.holdId, child, op.ifEmpty { Proto.OP_EXTRA }, label, sent.sentAtMs, sent.hold.exp, progKey)
+                        val a = SavedAction(
+                            sent.hold.id, res.holdId, child, op.ifEmpty { Proto.OP_EXTRA }, label, sent.sentAtMs, sent.hold.exp, progKey,
+                            phase = if (res.handed == true) ActPhase.HANDED else ActPhase.WAITING,
+                        )
                         prefs.acts.add(a)
-                        return CmdOutcome(queued = a)
+                        return CmdOutcome(queued = a, online = res.online)
                     }
                     is SendResult.Reply -> res.msg
                 }

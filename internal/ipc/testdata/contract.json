@@ -638,7 +638,9 @@
           "warnMin": 5,
           "restMin": 15,
           "selfRestMin": 30,
-          "message": "Пойди погуляй с собакой"
+          "message": "Пойди погуляй с собакой",
+          "postponeOn": true,
+          "postponeMin": 10
         },
         "message": "Правила скопированы. Проверьте и сохраните"
       }
@@ -1127,7 +1129,9 @@
           "warnMin": 5,
           "restMin": 15,
           "selfRestMin": 15,
-          "message": ""
+          "message": "",
+          "postponeOn": false,
+          "postponeMin": 10
         }
       }
     }
@@ -4242,6 +4246,21 @@
       }
     }
   },
+  "PostponeBreak": {
+    "reply": {
+      "ok": true,
+      "payload": {
+        "message": "Перерыв перенесён на 10 минут",
+        "atMs": 1760000600000
+      }
+    }
+  },
+  "PostponeBreak#none": {
+    "reply": {
+      "ok": false,
+      "error": "Перенести перерыв сейчас нельзя"
+    }
+  },
   "RedeemPromo": {
     "request": {
       "childId": 1,
@@ -4936,7 +4955,9 @@
             "warnMin": 5,
             "restMin": 15,
             "selfRestMin": 15,
-            "message": ""
+            "message": "",
+            "postponeOn": false,
+            "postponeMin": 10
           }
         },
         "card": {
@@ -5009,7 +5030,9 @@
         "warnMin": 5,
         "restMin": 15,
         "selfRestMin": 30,
-        "message": "Пойди погуляй с собакой"
+        "message": "Пойди погуляй с собакой",
+        "postponeOn": true,
+        "postponeMin": 10
       }
     },
     "reply": {
@@ -5091,7 +5114,9 @@
             "warnMin": 5,
             "restMin": 15,
             "selfRestMin": 30,
-            "message": "Пойди погуляй с собакой"
+            "message": "Пойди погуляй с собакой",
+            "postponeOn": true,
+            "postponeMin": 10
           }
         },
         "card": {
@@ -5164,7 +5189,9 @@
         "warnMin": 5,
         "restMin": 20,
         "selfRestMin": 15,
-        "message": ""
+        "message": "",
+        "postponeOn": false,
+        "postponeMin": 0
       }
     },
     "reply": {
@@ -5258,7 +5285,9 @@
             "warnMin": 5,
             "restMin": 15,
             "selfRestMin": 15,
-            "message": ""
+            "message": "",
+            "postponeOn": false,
+            "postponeMin": 10
           }
         },
         "card": {

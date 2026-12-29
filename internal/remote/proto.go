@@ -64,13 +64,21 @@ const (
 	// Протокол 1.6.
 	OpRulesGet = "rulesGet" // прочитать лимиты и запретные часы ребёнка (5е)
 	OpRulesSet = "rulesSet" // сохранить limits и/или forbid с их версиями (5е)
-	OpEndBreak = "endBreak" // закончить перерыв на отдых (5б, D-123), delta нет
+	OpEndBreak = "endBreak" // закончить перерыв на отдых (5б, D-123), с 0.8.9 и объявленный; delta нет
+	// Протокол 1.8.
+	OpBreakSet = "breakSet" // включить или выключить перерывы на отдых ребёнка (5б, FB-55), поле on
 )
 
 // Перерыв на отдых ребёнка в отчёте (ChildReport.Rest, раздел 6, D-123).
 const (
 	RestNone   = "none"   // перерыва нет
 	RestActive = "active" // идёт сейчас (RestUntilMs — его конец)
+)
+
+// Перерывы на отдых в настройках ребёнка (ChildReport.Breaks, раздел 6, FB-55); нет поля — компьютер до 0.8.9.
+const (
+	BreaksOn  = "on"
+	BreaksOff = "off"
 )
 
 // Последний отчёт перед выключением и сном (Report.Power, разделы 6, 7, D-119).
@@ -247,11 +255,13 @@ type Command struct {
 	LimitsRaw    json.RawMessage `json:"limits,omitempty"`
 	ForbidVerRaw json.RawMessage `json:"forbidVer,omitempty"`
 	ForbidRaw    json.RawMessage `json:"forbid,omitempty"`
+	OnRaw        json.RawMessage `json:"on,omitempty"` // breakSet (5б): true или false
 	// Разобранные CheckCommand: Code — у promoCreate заглавными (R26), у promoDelete — после
 	// обрезки пробелов; Charset — Charset*; Key — id строки pending; Cat — Cat*.
 	Code    string `json:"-"`
 	Charset string `json:"-"`
 	Key     string `json:"-"`
+	On      bool   `json:"-"` // breakSet
 	Cat     string `json:"-"`
 	Min     int    `json:"-"`
 	Count   int    `json:"-"`
@@ -302,7 +312,7 @@ func GateOf(c Command) ActGate {
 // неизвестные — false.
 func HeldOp(op string) bool {
 	switch op {
-	case "", OpExtra, OpNoForbidden, OpEndBreak, OpBankAdd, OpBankClear, OpPromoCreate, OpPromoGen, OpPromoDelete, OpDecide, OpRulesSet:
+	case "", OpExtra, OpNoForbidden, OpEndBreak, OpBreakSet, OpBankAdd, OpBankClear, OpPromoCreate, OpPromoGen, OpPromoDelete, OpDecide, OpRulesSet:
 		return true
 	}
 	return false
@@ -455,6 +465,10 @@ type ChildReport struct {
 	// RestUntilMs — конец идущего перерыва при RestActive (часы компьютера).
 	Rest        string `json:"rest"`
 	RestUntilMs int64  `json:"restUntilMs,omitempty"`
+	// Breaks — включены ли перерывы на отдых (Breaks*, протокол 1.8, FB-55); RestAtMs — перерыв объявлен
+	// ребёнку и начнётся в этот момент (часы компьютера).
+	Breaks   string `json:"breaks,omitempty"`
+	RestAtMs int64  `json:"restAtMs,omitempty"`
 	// Today — «Статистика за сегодня» (FR-43, раздел 6): только в отчёте pc/report, в отчёте внутри
 	// cmdr/noter поля нет; нет и у компьютера старой версии.
 	Today *TodayReport `json:"today,omitempty"`
@@ -864,6 +878,10 @@ func checkOp(c *Command) bool {
 		return true
 	case OpNoForbidden, OpBankClear, OpEndBreak:
 		return c.Delta == 0
+	case OpBreakSet:
+		on := string(bytes.TrimSpace(c.OnRaw))
+		c.On = on == "true"
+		return c.Delta == 0 && (on == "true" || on == "false")
 	case OpBankAdd:
 		return c.Delta >= 1 && c.Delta <= MaxBankAdd
 	case OpRulesGet:

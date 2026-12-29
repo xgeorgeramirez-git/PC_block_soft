@@ -372,6 +372,11 @@ func (h remoteHost) Children(withToday bool) []remote.ChildReport {
 		if c.Status.Lock == ipc.LockRest && c.Status.RestUntilMs > 0 {
 			rep.Rest, rep.RestUntilMs = remote.RestActive, c.Status.RestUntilMs
 		}
+		rep.Breaks = remote.BreaksOff
+		if cs.rules.Break.Enabled {
+			rep.Breaks = remote.BreaksOn
+		}
+		rep.RestAtMs = c.Status.RestAtMs
 		var until time.Time
 		rep.Forbid, until = s.forbidToday(s.children[id])
 		if rep.Forbid == remote.ForbidActive {

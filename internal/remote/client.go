@@ -119,6 +119,10 @@ func newTransport() *http.Transport {
 		MaxIdleConns:          4,
 		MaxIdleConnsPerHost:   2,
 		ForceAttemptHTTP2:     true,
+		// Опрос и ответы идут одним соединением HTTP/2. Без проверки оборвавшееся молча (Wi-Fi, сон, роутер)
+		// держало бы их до тайм-аутов, и команда с телефона «ждала» при включённом компьютере (FB-57):
+		// 10 с тишины — пинг, 5 с без ответа — соединение закрыто, запросы идут по новому.
+		HTTP2: &http.HTTP2Config{SendPingTimeout: 10 * time.Second, PingTimeout: 5 * time.Second},
 	}
 }
 

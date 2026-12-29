@@ -332,6 +332,7 @@ func DecisionFromStatus(s ipc.ChildStatus) core.Decision {
 		VideoRemainingS: s.VideoRemainingS, VideoLimitS: s.VideoLimitS, VideoUnlimited: s.VideoUnlimited,
 		CloseVideo:  s.CloseVideo,
 		RestUntilMs: s.RestUntilMs, RestLeftS: s.RestLeftS, RestMessage: s.RestMessage,
+		RestAtMs: s.RestAtMs, PostponeMin: s.PostponeMin,
 	}
 	switch s.Lock {
 	case ipc.LockTimeUp:
@@ -848,7 +849,8 @@ func actsOnService(b Button) bool {
 	switch b {
 	case ButtonSubmitPassword, ButtonAdd15, ButtonAdd30, ButtonAdd60, ButtonClearBlock,
 		ButtonOpenSettings, ButtonConfirmLogoff, ButtonConfirmShutdown, ButtonSwitchUser,
-		ButtonSpendBonus, ButtonSubmitPromo, ButtonAskNow, ButtonPlateSpendBonus, ButtonPlateAskMore:
+		ButtonSpendBonus, ButtonSubmitPromo, ButtonAskNow, ButtonPlateSpendBonus, ButtonPlateAskMore,
+		ButtonPostpone, ButtonPlatePostpone:
 		return true
 	}
 	return false
@@ -976,6 +978,12 @@ func (c *Controller) Run(act Action) {
 		// «Закончить перерыв» после пароля (R27): служба пишет журнал, экран снимет следующий опрос.
 		if err := ipc.Call(c.call, ipc.CmdEndBreak, "", ipc.ChildRequest{}, nil); err != nil {
 			c.setNotice(failureText(err, textNoticeRetry))
+		}
+	case ActPostpone:
+		// «Перенести на N мин» без пароля (FB-54): плашку «Перерыв перенесён…» и новое решение принесёт
+		// ближайший опрос.
+		if err := ipc.Call(c.call, ipc.CmdPostponeBreak, "", nil, nil); err != nil {
+			c.fail(act, err, textNoticeRetry)
 		}
 	case ActOpenSettings:
 		if err := ipc.Call(c.call, ipc.CmdOpenWindow, "", ipc.OpenWindowRequest{Kind: ipc.WindowParent}, nil); err != nil {

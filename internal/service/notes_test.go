@@ -241,7 +241,14 @@ func TestNoteDeliveryStates(t *testing.T) {
 	if h.noteStates()["n1"] != remote.NoteShown {
 		t.Fatalf("после «показано»: %v", h.noteStates())
 	}
-	waitRemoteCond(t, "отчёт после показа", 5*time.Second, func() bool { return r.reportCount() > before })
+	// Ждём отчёт с самой отметкой: между before и показом мог дойти отчёт, начатый раньше (флаки 0.8.9).
+	waitRemoteCond(t, "отчёт после показа", 5*time.Second, func() bool {
+		if r.reportCount() <= before {
+			return false
+		}
+		rp := r.lastReport(t, ph)
+		return len(rp.Notes) == 1 && rp.Notes[0].State == remote.NoteShown
+	})
 	if rp := r.lastReport(t, ph); len(rp.Notes) != 1 || rp.Notes[0].State != remote.NoteShown || rp.Notes[0].AtMs != h.real.Now().UnixMilli() {
 		t.Fatalf("отчёт: %+v", rp.Notes)
 	}

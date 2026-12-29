@@ -88,6 +88,8 @@ $all = @(
   @{ Id = "S77"; File = "s77-groups.ps1" },          # 0.8.7: группа «Minecraft» (WatchDir %APPDATA%\.minecraft), «Итоги», телефон, «Разъединить»
   @{ Id = "S78"; File = "s78-group-new-version.ps1" }, # 0.8.7: новая версия javaw.exe (копия node.exe) входит в группу, «Запретить» группе
   @{ Id = "S79"; File = "s79-lock-lobby.ps1" },     # 0.8.8: стикеры экрана блокировки 048/104, панели с выходами, перерыв 112 → перезапуск службы → 041, память стража
+  @{ Id = "S80"; File = "s80-postpone-break.ps1" }, # 0.8.9: «Перенести на 10 мин» раз за цикл, убрать и выключить перерыв с телефона
+  @{ Id = "S81"; File = "s81-two-kids.ps1" },       # 0.8.9: два ребёнка с одного телефона
   @{ Id = "PROBE"; File = "probe-brave.ps1" },  # проба M4 T0: домен вкладки Brave от SYSTEM (нужен шаг «Brave для пробы и приёмки»)
   @{ Id = "S33"; File = "s33-switch-user.ps1" }  # последним: после отключения сеанса у раннера нет экрана
 )
@@ -128,8 +130,10 @@ if ($Only.Count -gt 0) {
   if ($r087.Count -gt 0) { Write-Host "::notice title=Приёмка 0.8.7::$($r087 -join ', '): PASS" }
   $r088 = @($passed | Where-Object { @("S79") -contains $_ })
   if ($r088.Count -gt 0) { Write-Host "::notice title=Приёмка 0.8.8::$($r088 -join ', '): PASS" }
+  $r089 = @($passed | Where-Object { @("S80", "S81") -contains $_ })
+  if ($r089.Count -gt 0) { Write-Host "::notice title=Приёмка 0.8.9::$($r089 -join ', '): PASS" }
   Write-Host "::notice title=Приёмка M1::$($passed -join ', '): PASS (выборочный прогон)"
 } else {
-  Write-Host "::notice title=Приёмка::S1…S22, S25…S27, S33…S70, S72…S79, LE1, LE2, FB1, FB5, TMP1: PASS"
+  Write-Host "::notice title=Приёмка::S1…S22, S25…S27, S33…S70, S72…S81, LE1, LE2, FB1, FB5, TMP1: PASS"
 }
 exit 0

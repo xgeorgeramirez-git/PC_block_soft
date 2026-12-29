@@ -73,8 +73,8 @@ func TestOpenCreatesFullSchema(t *testing.T) {
 		"usage_daily":        {"child_id", "day", "category", "subject_kind", "subject", "seconds"},
 		"day_state":          {"child_id", "day", "total_s", "games_s", "video_s", "study_s", "extra_min", "pause_until", "bonus_granted", "no_forbidden", "last_minute_end"},
 		"bonus_ledger":       {"id", "child_id", "at", "delta_min", "reason", "balance_after"},
-		"break_rules":        {"child_id", "enabled", "after_min", "counts", "warn_min", "rest_min", "self_rest_min", "message"},
-		"break_state":        {"child_id", "counted_s", "quiet_s", "quiet_since", "warned", "break_at", "rest_until"},
+		"break_rules":        {"child_id", "enabled", "after_min", "counts", "warn_min", "rest_min", "self_rest_min", "message", "postpone_on", "postpone_min"},
+		"break_state":        {"child_id", "counted_s", "quiet_s", "quiet_since", "warned", "break_at", "rest_until", "postponed", "warn_due"},
 		"events":             {"id", "child_id", "at", "tz_offset_min", "kind", "details"},
 		"promo_codes":        {"id", "code_norm", "code_display", "minutes", "created_at", "used_at", "used_by_child"},
 		"stats_reset":        {"child_id", "cleared_at", "day", "total_s", "games_s", "video_s", "study_s", "extra_min"},
@@ -214,11 +214,11 @@ func TestOpenTwiceKeepsDataAndMigrationOnce(t *testing.T) {
 		t.Fatalf("второе Open: %v", err)
 	}
 	defer s2.Close()
-	if n := rawNull(t, s2, `SELECT count(*) FROM schema_migrations`); n.Int64 != 13 {
-		t.Errorf("строк schema_migrations = %d, want 13", n.Int64)
+	if n := rawNull(t, s2, `SELECT count(*) FROM schema_migrations`); n.Int64 != 14 {
+		t.Errorf("строк schema_migrations = %d, want 14", n.Int64)
 	}
-	if v := rawNull(t, s2, `SELECT max(version) FROM schema_migrations`); v.Int64 != 13 {
-		t.Errorf("последняя миграция = %d, want 13", v.Int64)
+	if v := rawNull(t, s2, `SELECT max(version) FROM schema_migrations`); v.Int64 != 14 {
+		t.Errorf("последняя миграция = %d, want 14", v.Int64)
 	}
 	if at := rawNull(t, s2, `SELECT applied_at FROM schema_migrations WHERE version = 1`); at.Int64 != 1_000 {
 		t.Errorf("applied_at миграции 1 = %d, want 1000 (момент первого применения)", at.Int64)

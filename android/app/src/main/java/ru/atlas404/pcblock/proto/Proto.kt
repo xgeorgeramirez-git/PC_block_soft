@@ -60,6 +60,9 @@ object Proto {
 
     /** Команды протокола 1.6: закончить перерыв (5б), правила (5е). */
     const val OP_END_BREAK = "endBreak"
+
+    /** Включить или выключить перерывы на отдых (раздел 5б, протокол 1.8, FB-55). */
+    const val OP_BREAK_SET = "breakSet"
     const val OP_RULES_GET = "rulesGet"
     const val OP_RULES_SET = "rulesSet"
 
@@ -96,7 +99,7 @@ object Proto {
      * Чтение (promoList, rulesGet) не ждёт: у него exp нет.
      */
     private val HELD_OPS = setOf(
-        "", OP_EXTRA, OP_NO_FORBIDDEN, OP_END_BREAK, OP_BANK_ADD, OP_BANK_CLEAR,
+        "", OP_EXTRA, OP_NO_FORBIDDEN, OP_END_BREAK, OP_BREAK_SET, OP_BANK_ADD, OP_BANK_CLEAR,
         OP_PROMO_CREATE, OP_PROMO_GEN, OP_PROMO_DELETE, OP_DECIDE, OP_RULES_SET,
     )
 
@@ -257,6 +260,10 @@ object Proto {
         val videoLeftSec: Long? = null,
         val rest: Rest? = null,
         val restUntilMs: Long = 0,
+        /** Перерывы на отдых включены (протокол 1.8); null — компьютер до 0.8.9, выключателя нет. */
+        val breaksOn: Boolean? = null,
+        /** Перерыв объявлен ребёнку и начнётся в этот момент; 0 — не объявлен. */
+        val restAtMs: Long = 0,
     ) {
         /**
          * Остаток игр (D-121, PL-92): число компьютера (gamesLeftSec). Компьютер старше 0.8.5 его не шлёт —
@@ -272,6 +279,9 @@ object Proto {
 
         /** Кнопка «Закончить перерыв» (FR-42, D-123): только при rest:"active". */
         val restButton: Boolean get() = rest == Rest.ACTIVE
+
+        /** Перерыв объявлен, но ещё не начался (FB-55): кнопка «Убрать перерыв» и время начала; null — нет. */
+        val aheadRestAtMs: Long? get() = if (rest != Rest.ACTIVE && restAtMs > 0) restAtMs else null
 
         /** Конец идущего перерыва («Перерыв на отдых до HH:MM»), null — перерыва нет или конец неизвестен. */
         val activeRestUntilMs: Long?
@@ -487,6 +497,10 @@ object Proto {
     fun endBreakData(pc: String, phone: String, seq: Long, ts: Long, child: Long, hold: Hold? = null): ByteArray =
         (cmdHead(pc, phone, seq, ts, child, hold) + ",\"op\":\"$OP_END_BREAK\"}").toByteArray(Charsets.UTF_8)
 
+    /** «Перерывы на отдых» (раздел 5б, FB-55): on — включить, иначе выключить; остальные настройки не меняются. */
+    fun breakSetData(pc: String, phone: String, seq: Long, ts: Long, child: Long, on: Boolean, hold: Hold? = null): ByteArray =
+        (cmdHead(pc, phone, seq, ts, child, hold) + ",\"op\":\"$OP_BREAK_SET\",\"on\":$on}").toByteArray(Charsets.UTF_8)
+
     /** Прочитать правила ребёнка (раздел 5е); номер тратится, как у promoList. */
     fun rulesGetData(pc: String, phone: String, seq: Long, ts: Long, child: Long): ByteArray =
         (cmdHead(pc, phone, seq, ts, child) + ",\"op\":\"$OP_RULES_GET\"}").toByteArray(Charsets.UTF_8)
@@ -595,6 +609,12 @@ object Proto {
                 videoLeftSec = optLongOrNull(c, "videoLeftSec"),
                 rest = Rest.of(c.optString("rest", "")),
                 restUntilMs = c.optLong("restUntilMs", 0),
+                breaksOn = when (c.optString("breaks", "")) {
+                    "on" -> true
+                    "off" -> false
+                    else -> null
+                },
+                restAtMs = c.optLong("restAtMs", 0),
             )
         }
         Report(

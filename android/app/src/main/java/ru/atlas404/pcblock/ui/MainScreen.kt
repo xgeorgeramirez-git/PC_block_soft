@@ -231,12 +231,14 @@ private fun KidsTab(vm: AppViewModel, onCustom: (Proto.Child) -> Unit, onRepair:
                                 onClearForbidden = { vm.clearForbidden(c.id) },
                                 onEndBreak = { vm.endBreak(c.id) },
                                 onRules = { vm.open(Sub.Rules(c.id)) },
+                                onBreaks = { on -> vm.setBreaks(c.id, on) },
                                 onCancelAct = vm::cancelAct,
                                 onCloseAct = vm::closeAct,
                             ),
                             acts = vm.acts,
                             cancelBusy = vm.cancelBusy,
                             actProblem = vm.actProblem,
+                            pcOnline = vm.pcOnline,
                         )
                     } else {
                         ChildCompact(c, i, rep, onExpand = { vm.expandedChild = c.id })

@@ -99,7 +99,7 @@ var allEventKinds = []string{
 	core.EvExtraTime, evExtraUndone, core.EvPause, core.EvPauseEnd, core.EvNoForbidden, core.EvDayClosed,
 	core.EvBonusSpent, core.EvBonusGranted, evBonusGrant, evBonusUndo, evBonusClear, evBonusReduce,
 	core.EvPromoRedeem, evPromoCreate, evPromoGenerate, evPromoHistoryCleared, evPromoDelete,
-	core.EvRestBreak, core.EvRestEnded,
+	core.EvRestBreak, core.EvRestEnded, core.EvRestMoved,
 	// Нарушения.
 	core.EvBypass, evProgramForbiddenTry, evSiteForbiddenTry,
 	// Программы и сайты.

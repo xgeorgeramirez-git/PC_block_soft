@@ -15,7 +15,7 @@ var journalGroups = map[string][]string{
 		core.EvExtraTime, evExtraUndone, core.EvPause, core.EvPauseEnd, core.EvNoForbidden, core.EvDayClosed,
 		core.EvBonusSpent, core.EvBonusGranted, evBonusGrant, evBonusUndo, evBonusClear, evBonusReduce,
 		core.EvPromoRedeem, evPromoCreate, evPromoDelete, evPromoGenerate, evPromoHistoryCleared,
-		core.EvRestBreak, core.EvRestEnded,
+		core.EvRestBreak, core.EvRestEnded, core.EvRestMoved,
 		evRemoteNote, // сообщение ребёнку с телефона — рядом с доп. временем с телефона (FR-41)
 	},
 	ipc.JournalGroupPrograms: {

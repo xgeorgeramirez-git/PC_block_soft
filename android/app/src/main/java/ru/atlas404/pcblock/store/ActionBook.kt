@@ -70,7 +70,7 @@ class ActionBook(private val kv: Kv) {
         const val CANCELED_SHOW_MS = 1_000L
 
         /** Что показать по строке в момент nowMs; null — строка уже не видна. */
-        fun view(a: SavedAction, nowMs: Long, zone: ZoneId): ActView? = when (a.phase) {
+        fun view(a: SavedAction, nowMs: Long, zone: ZoneId, pcOnline: Boolean = false): ActView? = when (a.phase) {
             ActPhase.DONE -> if (nowMs <= a.phaseAtMs + DONE_SHOW_MS) ActView(a, ActMark.DONE, null, false, false) else null
             ActPhase.CANCELED -> if (nowMs <= a.phaseAtMs + CANCELED_SHOW_MS) ActView(a, ActMark.CANCELED, null, false, false) else null
             ActPhase.FAILED ->
@@ -84,7 +84,8 @@ class ActionBook(private val kv: Kv) {
                 // Полночь телефона прошла, итога нет (FR-49); гаснет в следующую полночь.
                 a.expMs in 1 until nowMs ->
                     if (nowMs < Format.endOfDay(a.expMs, zone)) ActView(a, ActMark.NOT_RUN, ActReason.NOT_RUN, false, true) else null
-                a.phase == ActPhase.WAITING -> ActView(a, ActMark.WAITING, null, a.holdId.isNotEmpty(), false)
+                // «Компьютер не в сети» — только когда это правда (FB-57).
+                a.phase == ActPhase.WAITING -> ActView(a, if (pcOnline) ActMark.SENDING else ActMark.WAITING, null, a.holdId.isNotEmpty(), false)
                 else -> ActView(a, ActMark.HANDED, null, false, false)
             }
         }
@@ -101,7 +102,7 @@ class ActionBook(private val kv: Kv) {
     }
 
     /** Видимые строки по порядку отправки. */
-    fun visible(nowMs: Long, zone: ZoneId): List<ActView> = all().mapNotNull { view(it, nowMs, zone) }
+    fun visible(nowMs: Long, zone: ZoneId, pcOnline: Boolean = false): List<ActView> = all().mapNotNull { view(it, nowMs, zone, pcOnline) }
 
     fun add(a: SavedAction) {
         save((all().filter { it.id != a.id } + a).sortedBy { it.sentAtMs }.takeLast(KEEP))

@@ -74,6 +74,12 @@ func sheetCases() []*WarningView {
 	warn(ipc.WarnEventForbidden, 15, 900, 0, "Через 15 минут начнутся запретные часы")
 	warn(ipc.WarnEventPause, 5, 300, 0, "Через 5 минут закончится пауза")
 	warn(ipc.WarnEventRest, 5, 300, 0, "Через 5 минут перерыв на 10 минут. Сохрани игру")
+	// То же табло с «Перенести на 10 мин» (FB-54).
+	m := NewModel()
+	d := runningDecision(3000)
+	d.PostponeMin = 10
+	m.OnWarnings(t0, d, false, []Incoming{{Threshold: 5, Text: "Через 5 минут перерыв на 15 минут. Сохрани игру", Event: ipc.WarnEventRest, EventS: 300}})
+	views = append(views, m.View(t0).Warning)
 	return views
 }
 

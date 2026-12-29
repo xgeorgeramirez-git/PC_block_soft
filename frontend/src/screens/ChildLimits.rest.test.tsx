@@ -10,7 +10,7 @@ import type { BreakRules, TodayCard } from "../types";
 
 let mock: MockBackend;
 
-const s43: BreakRules = { enabled: true, afterMin: 60, counts: "games", warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой" };
+const s43: BreakRules = { enabled: true, afterMin: 60, counts: "games", warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой", postponeOn: false, postponeMin: 10 };
 
 function setup(brk?: BreakRules, others: TodayCard[] = [], extra = [] as ReturnType<typeof mockChild>[]) {
   mock = installBackend({ sessionActive: true, children: [mockChild(brk ? { break: brk } : {}), ...extra] });
@@ -87,6 +87,23 @@ describe("ChildLimits: вкладка «Отдых»", () => {
     expect(sent().break).toEqual(s43);
     expect(sent().limits).toEqual([]);
     expect(screen.queryByText("Есть несохранённые изменения")).toBeNull();
+  });
+
+  // Ловит (FB-54): перенос не сохраняется, поле минут доступно без разрешения, ошибка минут не у поля.
+  it("перенос перерыва ребёнком: выключатель, минуты, сохранение", async () => {
+    const user = setup(s43);
+    await openRest(user);
+    const allow = screen.getByRole("checkbox", { name: "Ребёнок может один раз перенести перерыв" }) as HTMLInputElement;
+    expect([allow.checked, num("На сколько перенести").disabled, num("На сколько перенести").value]).toEqual([false, true, "10"]);
+    await user.click(allow);
+    await retype(user, num("На сколько перенести"), "3");
+    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+    expect(await screen.findByText("Можно от 5 до 60 мин")).toBeTruthy();
+    expect(document.activeElement).toBe(num("На сколько перенести"));
+    await retype(user, num("На сколько перенести"), "15");
+    await user.click(screen.getByRole("button", { name: "Сохранить" }));
+    await screen.findByText("Сохранено. Новые правила уже действуют");
+    expect(sent().break).toEqual({ ...s43, postponeOn: true, postponeMin: 15 });
   });
 
   // Ловит: порог «сам отошёл» меньше отдыха уходит в службу; ошибка не у поля.

@@ -44,7 +44,7 @@ import java.time.ZoneId
  * в полночь — «компьютер не включали». Тикает раз в секунду, пока есть что показывать.
  */
 @Composable
-fun rememberActViews(acts: List<SavedAction>, filter: (SavedAction) -> Boolean): List<ActView> {
+fun rememberActViews(acts: List<SavedAction>, pcOnline: Boolean, filter: (SavedAction) -> Boolean): List<ActView> {
     var now by remember { mutableLongStateOf(System.currentTimeMillis()) }
     val mine = acts.filter(filter)
     LaunchedEffect(mine.isNotEmpty()) {
@@ -54,7 +54,7 @@ fun rememberActViews(acts: List<SavedAction>, filter: (SavedAction) -> Boolean):
         }
     }
     val zone = ZoneId.systemDefault()
-    return mine.mapNotNull { ActionBook.view(it, now, zone) }
+    return mine.mapNotNull { ActionBook.view(it, now, zone, pcOnline) }
 }
 
 /**
@@ -72,7 +72,7 @@ fun HeldActsList(
     modifier: Modifier = Modifier,
 ) {
     if (views.isEmpty()) return
-    val waiting = views.any { it.mark == ActMark.WAITING || it.mark == ActMark.HANDED }
+    val waiting = views.any { it.mark == ActMark.WAITING }
     Column(modifier = modifier.fillMaxWidth()) {
         Text(
             stringResource(if (waiting) R.string.act_block_waiting else R.string.act_block_title),
@@ -132,7 +132,7 @@ private fun HeldActRow(v: ActView, busy: Boolean, cancelLocked: Boolean, onCance
                     ActMark.WAITING -> Tok.Waiting
                     ActMark.DONE -> Tok.PlusText
                     ActMark.FAILED, ActMark.UNKNOWN, ActMark.NOT_RUN -> Tok.RemainRed
-                    ActMark.CANCELED, ActMark.HANDED -> Tok.Muted
+                    ActMark.SENDING, ActMark.CANCELED, ActMark.HANDED -> Tok.Muted
                 },
             )
         }

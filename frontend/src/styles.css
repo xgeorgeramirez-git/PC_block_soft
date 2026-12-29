@@ -2133,6 +2133,11 @@ html:has(.shell-child) body {
   border: 0;
 }
 
+.rest-postpone {
+  display: grid;
+  gap: var(--space-2);
+}
+
 .rest-num-row {
   display: flex;
   align-items: center;
@@ -2140,6 +2145,7 @@ html:has(.shell-child) body {
 }
 
 .rest-counts,
+.rest-postpone,
 .rest-message {
   grid-column: 1 / -1;
 }

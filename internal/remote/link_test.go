@@ -302,6 +302,23 @@ func (h *fakeHost) ApplyDecide(gen int64, g ActGate, key, cat string) (string, s
 }
 
 // ApplyEndBreak — «Закончить перерыв» (D-123): как ApplyNoForbidden; перерыва нет — ok без изменений.
+// ApplyBreakSet — перерывы включить или выключить (FB-55).
+func (h *fakeHost) ApplyBreakSet(gen int64, g ActGate, childID int64, on bool) (string, string, int64) {
+	h.applyEnter.Add(1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if childID != 3 {
+		return "", ErrCodeNoChild, h.st.LastSeq
+	}
+	h.st.LastSeq = g.Seq
+	h.applied = append(h.applied, fmt.Sprintf("%d:breakSet=%v", g.Seq, on))
+	h.children[0].Breaks = BreaksOff
+	if on {
+		h.children[0].Breaks = BreaksOn
+	}
+	return "Готово", "", h.st.LastSeq
+}
+
 func (h *fakeHost) ApplyEndBreak(gen int64, g ActGate, childID int64) (string, string, int64) {
 	h.applyEnter.Add(1)
 	h.mu.Lock()

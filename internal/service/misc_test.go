@@ -3,6 +3,7 @@ package service
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -425,5 +426,27 @@ func TestNoDataDirNoProcessMemory(t *testing.T) {
 	h.childLogsIn()
 	if h.svc.procsPath() != "" {
 		t.Fatal("путь памяти о процессах задан без папки данных")
+	}
+}
+
+// Ловит: ограничитель журнала растёт без предела (ключи с номером процесса; служба живёт неделями) или при
+// чистке забывает счётчики, и одно и то же число пишется в журнал снова.
+func TestErrKeysBounded(t *testing.T) {
+	h := newHarness(t, withChild(childSID, "Миша", 60), configured())
+	h.start()
+	s := h.svc
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.real = h.real.Now()
+	s.logCountRate("counter", 7, s.real, time.Hour, "число %d", 7)
+	for i := 0; i < 3*errKeysMax; i++ {
+		s.real = s.real.Add(time.Minute)
+		s.logRate(fmt.Sprint("deny ", i), "отказ %d", i)
+	}
+	if n := len(s.errAt); n > errKeysMax+1 {
+		t.Fatalf("ключей %d", n)
+	}
+	if _, ok := s.errAt["counter"]; !ok {
+		t.Fatal("счётчик забыт")
 	}
 }

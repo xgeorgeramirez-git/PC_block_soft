@@ -26,6 +26,10 @@ func TestHealthz(t *testing.T) {
 	if !strings.HasPrefix(r.Raw, `{"ok":true`) {
 		t.Fatalf("ответ должен начинаться с {\"ok\":true: %s", r.Raw)
 	}
+	// Ловит: после обновления на VPS не видно, новая ли сборка работает (deploy/relay/README.md, шаг 4).
+	if r.M["version"] != "1.8" {
+		t.Fatalf("версия сервера: %s", r.Raw)
+	}
 	expect(t, e.get("/v1/nope", ""), 404, "not_found")
 }
 
@@ -819,20 +823,20 @@ func TestHeldNoteWaitsForOfflinePC(t *testing.T) {
 
 // Ловит: выданное и неотвеченное ждущее выдаётся каждым опросом (компьютер завален повторами)
 // или не выдаётся больше никогда (ответ компьютера потерялся — сообщение пропало).
-func TestHeldRegiveAfter60s(t *testing.T) {
+func TestHeldRegiveAfter15s(t *testing.T) {
 	e := newEnv(t, tcfg{ReplyWait: 50 * time.Millisecond})
 	p := e.pair()
 	expectQueued(t, e.post("/v1/phone/send", p.phoneToken, heldNote(t0Ms+3600*1000, `{}`)))
 	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
 		t.Fatalf("первый опрос: %v", m)
 	}
-	e.clock.Add(59 * time.Second)
+	e.clock.Add(14 * time.Second)
 	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 0 {
-		t.Fatalf("через 59 с выдано снова: %v", m)
+		t.Fatalf("через 14 с выдано снова: %v", m)
 	}
 	e.clock.Add(time.Second)
 	if m := msgs(t, e.get("/v1/pc/poll?wait=0", p.pcToken)); len(m) != 1 {
-		t.Fatalf("через 60 с ждали повторную выдачу: %v", m)
+		t.Fatalf("через 15 с ждали повторную выдачу: %v", m)
 	}
 }
 

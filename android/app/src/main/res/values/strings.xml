@@ -48,6 +48,11 @@
     <string name="btn_end_break">Закончить перерыв</string>
     <string name="rest_until">Перерыв на отдых до %1$s</string>
     <string name="rest_now">Перерыв на отдых</string>
+    <string name="rest_ahead">Перерыв начнётся в %1$s</string>
+    <string name="btn_cancel_break">Убрать перерыв</string>
+    <string name="card_breaks">Перерывы на отдых</string>
+    <string name="card_breaks_on">Включены</string>
+    <string name="card_breaks_off">Выключены</string>
     <string name="child_no_total_limit">Без общего лимита</string>
     <string name="cmd_sending">Отправляем…</string>
     <string name="cmd_done">Готово</string>
@@ -316,6 +321,7 @@
     <string name="act_block_waiting">Ждёт компьютера</string>
     <string name="act_block_title">Действия с телефона</string>
     <string name="act_mark_waiting">Ждёт: компьютер не в сети</string>
+    <string name="act_mark_sending">Передаём на компьютер…</string>
     <string name="act_mark_handed">Уже у компьютера</string>
     <string name="act_mark_canceled">Отменено</string>
     <string name="act_mark_done">Выполнено: %1$s</string>
@@ -338,11 +344,14 @@
     <string name="act_item">%1$s · %2$s</string>
     <string name="act_item_desc">%1$s, отправлено в %2$s. %3$s</string>
     <string name="act_queued">Ждёт: компьютер не в сети. Выполнится, когда компьютер включат, до конца дня</string>
+    <string name="act_queued_online">Компьютер на связи и выполняет действие. Итог скоро появится</string>
     <string name="act_decide_waiting">Решение ждёт компьютер</string>
     <string name="act_label_plus">+%1$d мин</string>
     <string name="act_label_minus">−%1$d мин</string>
     <string name="act_label_no_forbidden">Снять запрет на сегодня</string>
     <string name="act_label_end_break">Закончить перерыв</string>
+    <string name="act_label_breaks_on">Включить перерывы на отдых</string>
+    <string name="act_label_breaks_off">Выключить перерывы на отдых</string>
     <string name="act_label_bank_add">Положить %1$d мин в копилку</string>
     <string name="act_label_bank_clear">Обнулить копилку</string>
     <string name="act_label_promo_create">Промокод %1$s</string>
