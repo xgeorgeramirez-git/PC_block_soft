@@ -32,7 +32,11 @@ data class Status(val serverNowMs: Long, val pcLastSeenMs: Long, val report: Sig
  */
 sealed interface SendResult {
     data class Reply(val msg: Msg, val holdId: String = "") : SendResult
-    data class Queued(val holdId: String = "") : SendResult
+    /**
+     * online — компьютер на связи, handed — уже забрал действие (сервер 1.8, FB-57); null — сервер старше и не
+     * говорит: тогда связь известна по последнему phone/status.
+     */
+    data class Queued(val holdId: String = "", val online: Boolean? = null, val handed: Boolean? = null) : SendResult
 }
 
 /** Ответ phone/cancel (раздел 3, FR-49). */
@@ -74,7 +78,7 @@ class RelayClient(private val base: String) {
             val holdId = (o.opt("holdId") as? String).orEmpty()
             val r = o.opt("reply")
             if (r is JSONObject) return SendResult.Reply(msg(r), holdId)
-            if (o.opt("queued") == true) return SendResult.Queued(holdId)
+            if (o.opt("queued") == true) return SendResult.Queued(holdId, o.opt("online") as? Boolean, o.opt("handed") as? Boolean)
             throw RelayException(BAD_RESPONSE)
         }
 

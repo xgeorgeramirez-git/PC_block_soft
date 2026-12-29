@@ -148,7 +148,7 @@ fun BankScreen(vm: AppViewModel, childId: Long) {
                     lastSeenMs = vm.lastSeenMs,
                 )
                 HeldActsList(
-                    views = rememberActViews(vm.acts) { it.child == childId && (it.op == Proto.OP_BANK_ADD || it.op == Proto.OP_BANK_CLEAR) },
+                    views = rememberActViews(vm.acts, vm.pcOnline) { it.child == childId && (it.op == Proto.OP_BANK_ADD || it.op == Proto.OP_BANK_CLEAR) },
                     cancelBusy = vm.cancelBusy,
                     problem = vm.actProblem,
                     lastSeenMs = vm.lastSeenMs,

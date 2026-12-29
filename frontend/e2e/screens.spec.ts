@@ -2759,7 +2759,7 @@ for (const v of [
     await mockProgram(page, {
       mode: "parent",
       sessionActive: true,
-      children: [child({ limits: gamesWeek(), break: { enabled: true, afterMin: 60, counts: "games", warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой" } })],
+      children: [child({ limits: gamesWeek(), break: { enabled: true, afterMin: 60, counts: "games", warnMin: 5, restMin: 15, selfRestMin: 30, message: "Пойди погуляй с собакой", postponeOn: true, postponeMin: 10 } })],
     });
     await page.goto("/");
     await page.getByRole("button", { name: "Дети" }).click();
@@ -2767,12 +2767,12 @@ for (const v of [
     await expect(page.getByRole("checkbox", { name: "Перерыв на отдых" })).toBeChecked();
     await expect(page.getByLabel("Засчитать как отдых, если не играл подряд")).toHaveValue("30");
     await expect(
-      page.getByText("После 60 мин игр ребёнок увидит «Пора отдохнуть», через 5 мин компьютер закроется на 15 мин. Если сам не играл 30 мин подряд, это засчитается как отдых"),
+      page.getByText("После 60 мин игр ребёнок увидит «Пора отдохнуть», через 5 мин компьютер закроется на 15 мин. Если сам не играл 30 мин подряд, это засчитается как отдых. Один раз ребёнок может сам перенести перерыв на 10 мин"),
     ).toBeVisible();
     // «Всё время, кроме учёбы»: учёба тоже засчитывается как отдых (R27), итог говорит это прямо.
     await page.getByRole("radio", { name: "Всё время, кроме учёбы" }).check();
     await expect(
-      page.getByText("После 60 мин за компьютером ребёнок увидит «Пора отдохнуть», через 5 мин компьютер закроется на 15 мин. Если сам 30 мин подряд не был за компьютером или занимался только учёбой, это засчитается как отдых"),
+      page.getByText("После 60 мин за компьютером ребёнок увидит «Пора отдохнуть», через 5 мин компьютер закроется на 15 мин. Если сам 30 мин подряд не был за компьютером или занимался только учёбой, это засчитается как отдых. Один раз ребёнок может сам перенести перерыв на 10 мин"),
     ).toBeVisible();
     await page.getByRole("radio", { name: "Только игры" }).check();
     const sample = page.getByRole("figure", { name: "Как увидит ребёнок" });

@@ -4,6 +4,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -32,6 +33,8 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
@@ -279,6 +282,33 @@ fun WideAction(icon: ImageVector, text: String, sub: String?, onClick: () -> Uni
                 AutoSizeText(text, 16.sp, color = Tok.Ink)
                 if (sub != null) MutedText(sub)
             }
+        }
+    }
+}
+
+/**
+ * Строка-выключатель карточки: значок, текст с подписью и Switch; нажимается вся строка (≥ 56 dp), линия
+ * сверху — как у LinkRow. Положение — по отчёту компьютера: меняется, когда команда выполнена.
+ */
+@Composable
+fun SwitchRow(icon: ImageVector, text: String, sub: String, checked: Boolean, onChange: (Boolean) -> Unit, enabled: Boolean = true) {
+    Column(Modifier.fillMaxWidth()) {
+        HorizontalDivider(thickness = 1.dp, color = Tok.Line)
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 56.dp)
+                .toggleable(value = checked, enabled = enabled, role = Role.Switch, onValueChange = onChange)
+                .padding(horizontal = 4.dp),
+        ) {
+            Icon(icon, contentDescription = null, tint = if (enabled) Tok.Ink else Tok.Muted, modifier = Modifier.size(22.dp))
+            Column(Modifier.weight(1f).padding(vertical = 6.dp)) {
+                AutoSizeText(text, 16.sp, color = if (enabled) Tok.Ink else Tok.Muted)
+                MutedText(sub)
+            }
+            Switch(checked = checked, onCheckedChange = null, enabled = enabled, colors = SwitchDefaults.colors(checkedTrackColor = Tok.Accent))
         }
     }
 }

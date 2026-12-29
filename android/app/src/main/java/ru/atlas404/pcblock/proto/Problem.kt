@@ -83,7 +83,7 @@ enum class Problem(val resName: String) {
                 Proto.OP_PROMO_LIST, Proto.OP_PROMO_CREATE, Proto.OP_PROMO_GEN, Proto.OP_PROMO_DELETE -> PROMO_RANGE
                 Proto.OP_DECIDE -> DECIDE_RANGE
                 // Компьютер до 0.8.5 не знает op и отвечает range (раздел 8).
-                Proto.OP_RULES_GET, Proto.OP_RULES_SET, Proto.OP_END_BREAK -> PC_OLD_RULES
+                Proto.OP_RULES_GET, Proto.OP_RULES_SET, Proto.OP_END_BREAK, Proto.OP_BREAK_SET -> PC_OLD_RULES
                 else -> RANGE
             }
             "unknown" -> HELD_UNKNOWN

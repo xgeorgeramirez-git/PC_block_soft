@@ -14,6 +14,9 @@ object Format {
     /** Компьютер «на связи», если опрашивал сервер не дальше минуты назад (протокол, раздел 6). */
     const val ONLINE_WINDOW_MS = 60_000L
 
+    /** Опрос через столько после «спит» или «выключен» — компьютер работает (pcState). */
+    const val AWAKE_AFTER_MS = 90_000L
+
     /** Длительность в секундах: «40 мин», «1 ч 05 мин» (как окно родителя). Неполная минута отбрасывается. */
     fun duration(seconds: Long, minTpl: String, hmTpl: String): String {
         val total = maxOf(0L, seconds / 60)
@@ -96,10 +99,13 @@ object Format {
         data class Sleep(val atMs: Long) : PcState
     }
 
-    fun pcState(link: Link?, report: Proto.Report?): PcState {
+    fun pcState(link: Link?, report: Proto.Report?, lastSeenMs: Long = 0): PcState {
         val power = report?.power
-        if (power != null) {
-            val at = if (report.powerMs > 0) report.powerMs else report.ts
+        // Опрашивает сервер заметно позже «выключаюсь» или «засыпаю» — значит работает (FB-57): сон отменили, а
+        // обычный отчёт ещё не пришёл. Запас — последний опрос перед сном доживает на сервере до 25 с.
+        val at = if (report != null && report.powerMs > 0) report.powerMs else report?.ts ?: 0
+        val awake = link == Link.Online && lastSeenMs > at + AWAKE_AFTER_MS
+        if (power != null && !awake) {
             return if (power == Proto.Power.OFF) PcState.Off(at) else PcState.Sleep(at)
         }
         return when (link) {

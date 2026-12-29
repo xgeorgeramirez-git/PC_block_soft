@@ -66,9 +66,9 @@ fun PendingScreen(vm: AppViewModel, childId: Long) {
     val list = if (rep == null) emptyList() else PendingView.sorted(rep, childId)
     // Решения, ждущие компьютер (FR-47, FR-49): у строки программы — «Решение ждёт компьютер» и «Отменить»;
     // итоги и решения о программах, которых в списке уже нет, — блоком сверху.
-    val decideViews = rememberActViews(vm.acts) { it.op == Proto.OP_DECIDE }
+    val decideViews = rememberActViews(vm.acts, vm.pcOnline) { it.op == Proto.OP_DECIDE }
     val keys = list.map { it.id }.toSet()
-    val waitingByKey = decideViews.filter { it.mark == ActMark.WAITING && it.action.key in keys }.associateBy { it.action.key }
+    val waitingByKey = decideViews.filter { (it.mark == ActMark.WAITING || it.mark == ActMark.SENDING) && it.action.key in keys }.associateBy { it.action.key }
     val topViews = decideViews.filter { it.action.key !in waitingByKey }
 
     Box(Modifier.fillMaxSize()) {
