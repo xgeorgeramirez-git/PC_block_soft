@@ -218,12 +218,15 @@ func eventText(kind, name string, d map[string]any) string {
 		if d["early"] == true {
 			body = decapitalize(body)
 		}
-	case core.EvRestBreak, core.EvRestEnded:
+	case core.EvRestBreak, core.EvRestEnded, core.EvRestMoved:
 		// «Миша: перерыв на отдых: 15 мин после 60 мин за компьютером», «Миша: вы закончили перерыв»;
 		// с телефона (D-123, подробность source) — «Миша: перерыв на отдых закончен с телефона».
 		body = decapitalize(detStr(d, "text"))
 		if kind == core.EvRestEnded && detStr(d, "source") == extraSourcePhone {
 			body = "перерыв на отдых закончен с телефона"
+			if d["ahead"] == true {
+				body = "перерыв на отдых убран с телефона до начала"
+			}
 		}
 	default:
 		body = detStr(d, "text")

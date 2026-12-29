@@ -52,6 +52,9 @@ func lockLayoutViews(t *testing.T) map[string]lockLayoutView {
 	r := restDecision(582)
 	r.RestMessage = "Встань, попей воды, посмотри в окно на деревья и птиц, сделай зарядку и потом садись обратно за компьютер, хорошо?"
 	out["перерыв с сообщением в 2 строки"] = lockLayoutView{v: locked(r).View(t0)}
+	r2 := r
+	r2.PostponeMin = 10
+	out["перерыв с переносом и сообщением в 2 строки"] = lockLayoutView{v: locked(r2).View(t0)}
 	out["перерыв с выбором и сообщением"] = lockLayoutView{v: withChoices(t, r).View(t0)}
 	m := withPasswordPanel(t, r)
 	m.OnPasswordResult(t0, PasswordResult{AttemptsLeft: 2})

@@ -85,6 +85,8 @@ func ChildStatusFrom(name string, d core.Decision) ChildStatus {
 		RestUntilMs:     d.RestUntilMs,
 		RestLeftS:       d.RestLeftS,
 		RestMessage:     d.RestMessage,
+		RestAtMs:        d.RestAtMs,
+		PostponeMin:     d.PostponeMin,
 		// Правило ребёнка ядро в решение не кладёт: служба ставит его из Rules (statusOf); здесь —
 		// то, что видно по решению («только учёба» сейчас действует или нет).
 		EndMode: EndModeLock,

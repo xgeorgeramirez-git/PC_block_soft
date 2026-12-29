@@ -276,3 +276,92 @@ func TestRestPlateWaitDropped(t *testing.T) {
 		t.Fatalf("плашка отдыха после начала перерыва: %+v", v.Warning)
 	}
 }
+
+// Ловит (FB-54): на плашке нет «Перенести на N мин», она закрывается через 5 с, кнопка не отдаёт действие
+// или остаётся после нажатия; без разрешения кнопка есть.
+func TestRestPlatePostpone(t *testing.T) {
+	d := runningDecision(5000)
+	d.PostponeMin, d.RestAtMs = 10, t0.Add(5*time.Minute).UnixMilli()
+	m := NewModel()
+	m.OnWarnings(t0, d, false, []Incoming{restWarn()})
+	m.OnWarnings(at(8*time.Second), d, false, nil)
+	p := m.View(at(10 * time.Second)).Warning
+	if p == nil || !slices.Equal(labelsOf(p.Buttons), []string{"Перенести на 10 мин", "Закрыть"}) {
+		t.Fatalf("плашка через 10 с: %+v", p)
+	}
+	c := LobbyOf(p)
+	if len(c.Btns) != 1 || c.Btns[0].Button != ButtonPlatePostpone || c.Close != ButtonWarningClose {
+		t.Fatalf("содержимое окна: %+v", c)
+	}
+	for _, dpi := range []int{96, 120, 144} {
+		l, place := FitLobby(dpi, Rect{0, 0, 1280, 720}, c, widePlaqueMeasure(dpi, 125))
+		if l.NBtns != 1 || l.Btns[0].Top < l.TileLabels[0].Bottom || l.Btns[0].Bottom+l.BtnShadow > l.Panel.Bottom-l.Border || place.Top < 0 {
+			t.Fatalf("раскладка при %d: кнопка %+v, подписи %+v, панель %+v", dpi, l.Btns[0], l.TileLabels[0], l.Panel)
+		}
+	}
+	m.OnWarnings(at(11*time.Second), d, false, nil)
+	if a := m.Press(at(11*time.Second), ButtonPlatePostpone, ""); a.Kind != ActPostpone || !a.Plate {
+		t.Fatalf("нажатие: %+v", a)
+	}
+	if v := m.View(at(11 * time.Second)); v.Warning != nil {
+		t.Fatal("плашка осталась после переноса")
+	}
+	m2 := NewModel()
+	m2.OnWarnings(t0, d, false, []Incoming{restWarn()})
+	m2.OnWarnings(at(8*time.Second), d, false, nil)
+	m2.OnWarnings(at(16*time.Second), d, false, nil)
+	if v := m2.View(at(19 * time.Second)); v.Warning == nil {
+		t.Fatal("плашка с кнопкой закрылась раньше 20 с")
+	}
+	if m2.Tick(at(20 * time.Second)); m2.View(at(20*time.Second)).Warning != nil {
+		t.Fatal("плашка с кнопкой не закрылась через 20 с")
+	}
+}
+
+// Ловит (FB-55): родитель убрал объявленный перерыв с телефона, а плашка «ПОРА ОТДОХНУТЬ» осталась или
+// всплыла из ожидания; вид сообщения о переносе и отмене — не свой.
+func TestRestPlateDroppedWhenCanceled(t *testing.T) {
+	d := runningDecision(5000)
+	d.RestAtMs = t0.Add(5 * time.Minute).UnixMilli()
+	m := NewModel()
+	m.OnWarnings(t0, d, false, []Incoming{restWarn()})
+	d.RestAtMs = 0
+	m.OnWarnings(at(time.Second), d, false, nil)
+	if v := m.View(at(time.Second)); v.Warning != nil {
+		t.Fatalf("плашка осталась: %+v", v.Warning)
+	}
+	m.OnServiceNotice(at(2*time.Second), ipc.NoticeRestCanceled, "Перерыв убран")
+	if w := m.View(at(2 * time.Second)).Warning; w == nil || w.Title != "Перерыв убран" || w.Sticker != stickerPauseEnded {
+		t.Fatalf("сообщение об отмене: %+v", w)
+	}
+	d.RestAtMs = time.Date(2026, 10, 19, 16, 15, 0, 0, time.Local).UnixMilli()
+	m.OnWarnings(at(8*time.Second), d, false, nil)
+	m.OnServiceNotice(at(8*time.Second), ipc.NoticeRestMoved, "Перерыв перенесён на 10 минут")
+	if w := m.View(at(8 * time.Second)).Warning; w == nil || w.Title != "Перерыв перенесён на 10 минут" || w.Sub != "Начнётся в 16:15" {
+		t.Fatalf("сообщение о переносе: %+v", w)
+	}
+}
+
+// Ловит (FB-54): на экране перерыва нет «Перенести на N мин» над «Паролем родителя» или она есть, когда
+// переносить нельзя; на других экранах кнопка что-то делает.
+func TestRestScreenPostpone(t *testing.T) {
+	d := restDecision(600)
+	d.PostponeMin = 15
+	m := NewModel()
+	m.OnDecision(t0, d, false, nil)
+	want := []string{"Перенести на 15 мин", "Пароль родителя", "Выключить компьютер", "Выйти из учётной записи", "Смена пользователя"}
+	if got := labelsOf(m.View(t0).Buttons); !slices.Equal(got, want) {
+		t.Fatalf("кнопки %v", got)
+	}
+	if a := m.Press(t0, ButtonPostpone, ""); a.Kind != ActPostpone || a.Plate {
+		t.Fatalf("нажатие: %+v", a)
+	}
+	m2 := NewModel()
+	m2.OnDecision(t0, restDecision(600), false, nil)
+	if got := labelsOf(m2.View(t0).Buttons); !slices.Equal(got, want[1:]) {
+		t.Fatalf("без права переноса кнопки %v", got)
+	}
+	if a := m2.Press(t0, ButtonPostpone, ""); a.Kind != ActNone {
+		t.Fatalf("нажатие без права: %+v", a)
+	}
+}

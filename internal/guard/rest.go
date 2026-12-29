@@ -15,9 +15,14 @@ import (
 // строк. Без «Попросить ещё», копилки, промокода и автосмены пользователя. Решения здесь, окно
 // Windows только рисует (PL-23).
 
+// restPostponeLife — плашка «ПОРА ОТДОХНУТЬ» с кнопкой «Перенести на N мин» (FB-54) видна дольше
+// обычных 5 с: на неё надо успеть нажать. Опоздал — та же кнопка есть на экране перерыва.
+const restPostponeLife = 20 * time.Second
+
 const (
 	textRestBoardTitle = "ПОРА ОТДОХНУТЬ"
 	textEndBreak       = "Закончить перерыв"
+	textRestMovedTo    = "Начнётся в "
 	restMessageLines   = 2 // сообщение родителя на экране перерыва: не больше двух строк
 	ellipsis           = "…"
 )
@@ -115,6 +120,17 @@ func (m *Model) showRest(now time.Time, text string, threshold int, deadline tim
 	m.lastRest = deadline
 	m.newPlate(now, plateRest, threshold, 0)
 	m.warn.text, m.warn.event, m.warn.deadline = text, ipc.WarnEventRest, deadline
+	if m.dec.PostponeMin > 0 {
+		m.warn.showFor = restPostponeLife
+	}
+}
+
+// dropRest снимает плашку отдыха, показанную или ждущую: перерыв перенесён или его убрал родитель.
+func (m *Model) dropRest() {
+	m.restWait = nil
+	if m.warn != nil && m.warn.kind == plateRest {
+		m.warn = nil
+	}
 }
 
 // flushRest показывает ждущую плашку отдыха, когда более важной плашки (предупреждения или

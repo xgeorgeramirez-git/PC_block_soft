@@ -256,6 +256,8 @@ func init() {
 		ipc.CmdCopyRules:    {parentToken(true), (*Service).hCopyRules},
 		// «Закончить перерыв» (R27): родитель из своего окна или паролем на экране перерыва.
 		ipc.CmdEndBreak: {or(parentToken(true), bound()), (*Service).hEndBreak},
+		// «Перенести на N мин» — ребёнок своего сеанса без пароля, раз за цикл (FB-54).
+		ipc.CmdPostponeBreak: {childSelf(), (*Service).hPostponeBreak},
 
 		ipc.CmdMyToday:      {users(), (*Service).hMyToday},
 		ipc.CmdFirstRunSeen: {users(), (*Service).hFirstRunSeen},

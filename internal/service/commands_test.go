@@ -118,6 +118,9 @@ func wantAllowed(cmd, kind, tok string, test, configured bool) bool {
 	case ipc.CmdAskMore:
 		// «Попросить ещё»: любой пользователь (пароль проверяется внутри, FR-10).
 		return user
+	case ipc.CmdPostponeBreak:
+		// «Перенести на N мин»: ребёнок своего сеанса без пароля (childSelf, FB-54).
+		return kind == "child" || kind == "guard"
 	case ipc.CmdSpendBonus:
 		// «Взять из копилки»: ребёнок своего сеанса без пароля (childSelf, FR-11).
 		return kind == "child" || kind == "guard"

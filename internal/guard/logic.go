@@ -71,6 +71,8 @@ const (
 	ButtonPlateAskMore           // «Попросить ещё» на плашке 1 мин (RM3-5): открывает «Мою статистику»
 	ButtonEndBreak               // «Закончить перерыв» после пароля на экране перерыва (R27)
 	ButtonNoteOK                 // «Понял» на плашке «Сообщение от родителя» (FR-41)
+	ButtonPostpone               // «Перенести на N мин» на экране перерыва (FB-54): без пароля
+	ButtonPlatePostpone          // «Перенести на N мин» на плашке «ПОРА ОТДОХНУТЬ» (FB-54): без пароля
 )
 
 // Panel — панель поверх экрана блокировки; одновременно открыта одна.
@@ -104,6 +106,7 @@ const (
 	ActOpenPrograms                    // попросить службу открыть окно родителя на «Программах» (RM3-4)
 	ActOpenMyStats                     // попросить службу открыть «Мою статистику» (RM3-5, как значок)
 	ActEndBreak                        // попросить службу закончить перерыв на отдых (R27, после пароля)
+	ActPostpone                        // попросить службу перенести перерыв (FB-54, без пароля)
 )
 
 // Action — результат нажатия. Пароль есть только у ActCheckPassword и только в этом
@@ -428,6 +431,9 @@ func (p *plate) life() time.Duration {
 	case p.kind == plateAdded:
 		return addedLife
 	case p.kind == plateRest:
+		if p.showFor > 0 {
+			return p.showFor // есть «Перенести»: ребёнку нужно время нажать
+		}
 		return boardLife
 	case p.threshold == 1:
 		return 0
@@ -687,6 +693,9 @@ func (m *Model) OnWarnings(now time.Time, d core.Decision, hideForParent bool, n
 		}})
 	}
 	wasRest := m.hasDec && isRest(m.dec)
+	if m.hasDec && m.dec.RestAtMs != 0 && d.RestAtMs == 0 && d.Lock == core.LockNone {
+		m.dropRest() // объявленный перерыв убрал родитель или он больше не нужен: плашка о нём неверна
+	}
 	m.hasDec, m.lastOK, m.dec, m.hidden = true, now, d, hideForParent
 	if isRest(d) {
 		m.restDeadline = now.Add(time.Duration(d.RestLeftS) * time.Second / time.Duration(m.speed))
@@ -1207,6 +1216,11 @@ func (m *Model) pressScreen(now time.Time, b Button) Action {
 		m.promoErr = ""
 		m.promoTouch = now
 		m.clearSeq++
+	case ButtonPostpone:
+		if !isRest(m.dec) || m.dec.PostponeMin <= 0 {
+			return Action{}
+		}
+		return Action{Kind: ActPostpone, Minutes: m.dec.PostponeMin}
 	case ButtonLogoff:
 		m.panel = PanelConfirmLogoff
 	case ButtonShutdown:
@@ -1307,6 +1321,10 @@ func (m *Model) pressPlate(now time.Time, b Button) Action {
 	case ButtonPlateSpendBonus:
 		minutes := min(plateBonusMin, m.dec.BonusBalance)
 		return Action{Kind: ActSpendBonus, Minutes: minutes, Plate: true}
+	case ButtonPlatePostpone:
+		// Плашка своё сделала: новое начало перерыва скажет ответ службы, перед ним плашка придёт снова.
+		m.dropRest()
+		return Action{Kind: ActPostpone, Minutes: m.dec.PostponeMin, Plate: true}
 	case ButtonPlateAskMore:
 		// Как на значке: «Моя статистика», где ребёнок зовёт родителя (пароль там, не на плашке).
 		return Action{Kind: ActOpenMyStats, Plate: true}
@@ -1462,10 +1480,14 @@ func (m *Model) View(now time.Time) View {
 func (m *Model) lockButtons(d core.Decision) []ButtonView {
 	exits := exitButtons()
 	if d.Lock == core.LockBypass || isRest(d) {
-		// При обходе и на экране перерыва (8.2.3 п.12): «Пароль родителя» и выходы.
-		return append([]ButtonView{
-			{Button: ButtonParentPassword, Label: textParentPassword, Main: true, Enabled: true},
-		}, exits...)
+		// При обходе и на экране перерыва (8.2.3 п.12): «Пароль родителя» и выходы. На перерыве, пока его
+		// можно перенести (FB-54), — ещё «Перенести на N мин».
+		out := []ButtonView{}
+		if isRest(d) && d.PostponeMin > 0 {
+			out = append(out, ButtonView{Button: ButtonPostpone, Label: core.PostponeLabel(d.PostponeMin), Enabled: true})
+		}
+		out = append(out, ButtonView{Button: ButtonParentPassword, Label: textParentPassword, Main: true, Enabled: true})
+		return append(out, exits...)
 	}
 	out := []ButtonView{
 		{Button: ButtonAskMore, Label: textAskMore, Main: true, Enabled: true},
@@ -1665,6 +1687,15 @@ func (m *Model) noticeView(w *WarningView, p *plate) string {
 		}
 		w.Accent = LobbyWaitRGB
 		return stickerPause
+	case ipc.NoticeRestMoved:
+		if m.dec.RestAtMs > 0 {
+			w.Sub = textRestMovedTo + core.FormatClock(time.UnixMilli(m.dec.RestAtMs))
+		}
+		w.Accent = LobbyWaitRGB
+		return stickerPause
+	case ipc.NoticeRestCanceled:
+		w.Sub, w.Accent = m.leftLine(), LobbyGoodRGB
+		return stickerPauseEnded
 	case ipc.NoticeNoForbidden:
 		w.Title, w.Sub, w.Accent = textNoForbiddenTitle, textNoForbiddenSub, LobbyGoodRGB
 		return stickerNoForbidden
@@ -1737,7 +1768,11 @@ func (m *Model) plateButtons(p *plate) []ButtonView {
 		}
 		return append(out, ButtonView{Button: ButtonPlateClose, Label: textWarningClose, Enabled: true})
 	case p.kind == plateRest:
-		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}
+		out := []ButtonView{}
+		if m.dec.PostponeMin > 0 {
+			out = append(out, ButtonView{Button: ButtonPlatePostpone, Label: core.PostponeLabel(m.dec.PostponeMin), Enabled: true})
+		}
+		return append(out, ButtonView{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true})
 	case p.kind == plateAdded:
 		// Короткая плашка закрывается сама через 5 с и крестиком (8.2.2 п. 5, D-131).
 		return []ButtonView{{Button: ButtonWarningClose, Label: textWarningClose, Enabled: true}}

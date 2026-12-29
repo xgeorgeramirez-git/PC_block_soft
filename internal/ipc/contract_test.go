@@ -233,7 +233,7 @@ func defaultBreak() BreakRules { return BreakRulesFrom(core.DefaultBreakRules())
 
 // s43Break — «Отдых» из 8.3.3 п.7: включено, 60 / только игры / 5 / 15 / 30, своё сообщение.
 func s43Break() BreakRules {
-	return BreakRules{Enabled: true, AfterMin: 60, Counts: BreakCountsGames, WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой"}
+	return BreakRules{Enabled: true, AfterMin: 60, Counts: BreakCountsGames, WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой", PostponeOn: true, PostponeMin: 10}
 }
 
 // restStatus — экран перерыва на отдых (8.2.3 п.12): до 16:20, сообщение родителя.
@@ -313,6 +313,8 @@ func examples() map[string]example {
 		"SaveLimits#breakSelfRest": fail(SaveLimitsRequest{ChildID: 1, Limits: []WeekdayLimit{}, Break: ptrBreak(BreakRules{Enabled: true, AfterMin: 60, Counts: BreakCountsAll, WarnMin: 5, RestMin: 20, SelfRestMin: 15})},
 			"Не меньше 20 мин: столько длится отдых", FieldBreakSelfRestMin, nil),
 		CmdEndBreak:           ok(ChildRequest{ChildID: 1}, CardReply{Card: card(okStatus(), 0, false), Message: "Перерыв закончен"}),
+		CmdPostponeBreak:      ok(nil, PostponeBreakReply{Message: "Перерыв перенесён на 10 минут", AtMs: t0 + 600_000}),
+		"PostponeBreak#none":  fail(nil, "Перенести перерыв сейчас нельзя", "", nil),
 		"EndBreak#none":       fail(ChildRequest{ChildID: 1}, "Перерыва сейчас нет", "", nil),
 		"GetChildStatus#rest": ok(nil, restStatus()),
 		CmdAddExtra: ok(AddExtraRequest{ChildID: 1, Minutes: 30}, AddExtraReply{
@@ -752,8 +754,8 @@ func TestContractHasEveryCommand(t *testing.T) {
 			t.Errorf("пример для %s есть, а в AllCommands её нет", c)
 		}
 	}
-	if len(AllCommands) != 91 {
-		t.Errorf("команд %d, ждали 91 (4 команды групп программ 0.8.7: GroupCreate, GroupAdd, GroupUngroup, GroupUndo; тестовая TestPower из раунда 0.8.5; 6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
+	if len(AllCommands) != 92 {
+		t.Errorf("команд %d, ждали 92 (PostponeBreak из раунда 0.8.9; 4 команды групп программ 0.8.7: GroupCreate, GroupAdd, GroupUngroup, GroupUndo; тестовая TestPower из раунда 0.8.5; 6 команд M7: GetRemote, SetRemote, RemotePairStart, RemotePairCancel, RemotePairConfirm, RemoteUnpair; RestoreSites из 0.7.1; EndPause вместо PauseAll из раунда 0.8.1; 2 команды M5b: ListStartup, SetStartup; 6 команд M5: ClearStats, ClearJournal, GeneratePromos, ClearPromoHistory, AddSites, RemoveSites; 5 команд M4: ListSites, AddSite, RemoveSite, SetAdultFilter, тестовая TestSeedPrograms; тестовая TestSeedDay и EndBreak из раунда 0.3.2; 46 из M1/M2/0.2.1 без команд Помощника, 9 из фидбек-раунда 0.2.2: OpenLogs, SetNoForbidden, ClearBonus, ReduceBonus, CreatePromo, ListPromos, RedeemPromo, GetBonusRate, SetBonusRate, GuardClosing из раунда 0.2.3, тестовая TestSession из 0.2.5 и 5 программ M3: ListPrograms, DecideProgram, SetProgramsCategory, UndoProgram, ScanPrograms; SetProgramsHidden и RenameProgram из раунда 0.3.1)", len(AllCommands))
 	}
 }
 

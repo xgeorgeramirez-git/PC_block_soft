@@ -15,7 +15,7 @@ import (
 
 // s43Rules — «Отдых» вкладки 8.3.3 п.7.
 func s43Rules() ipc.BreakRules {
-	return ipc.BreakRules{Enabled: true, AfterMin: 60, Counts: "games", WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой"}
+	return ipc.BreakRules{Enabled: true, AfterMin: 60, Counts: "games", WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой", PostponeMin: 10}
 }
 
 // restHarness — ребёнок с лимитом 180 мин и перерывами 15 / всё / 1 / 5 / 5; счёт к перерыву
@@ -47,7 +47,7 @@ func TestRestSettingsReadSave(t *testing.T) {
 	tok := h.login(adminPeer())
 	var r ipc.ChildRules
 	h.ok(adminPeer(), tok, ipc.CmdGetChildRules, ipc.ChildRequest{ChildID: id}, &r)
-	if want := (ipc.BreakRules{AfterMin: 60, Counts: "all", WarnMin: 5, RestMin: 15, SelfRestMin: 15}); r.Break != want {
+	if want := (ipc.BreakRules{AfterMin: 60, Counts: "all", WarnMin: 5, RestMin: 15, SelfRestMin: 15, PostponeMin: 10}); r.Break != want {
 		t.Fatalf("«Отдых» по умолчанию %+v, want %+v", r.Break, want)
 	}
 	b := s43Rules()
@@ -56,7 +56,7 @@ func TestRestSettingsReadSave(t *testing.T) {
 	if rep.Rules.Break != s43Rules() || rep.Message != "Сохранено. Новые правила уже действуют" {
 		t.Fatalf("ответ %+v", rep)
 	}
-	if got, _ := h.store.GetBreakRules(id); got != (core.BreakRules{Enabled: true, AfterMin: 60, Counts: core.BreakGames, WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой"}) {
+	if got, _ := h.store.GetBreakRules(id); got != (core.BreakRules{Enabled: true, AfterMin: 60, Counts: core.BreakGames, WarnMin: 5, RestMin: 15, SelfRestMin: 30, Message: "Пойди погуляй с собакой", PostponeMin: 10}) {
 		t.Fatalf("в базе %+v", got)
 	}
 	if lim, _ := h.store.GetDayLimits(id); lim[0].TotalMin == nil || *lim[0].TotalMin != 120 {
@@ -92,6 +92,9 @@ func TestRestSettingsRejected(t *testing.T) {
 		{"сам 121", "break.selfRestMin", "Можно от 5 до 120 мин", func(b *ipc.BreakRules) { b.SelfRestMin = 121 }},
 		{"сам меньше отдыха", "break.selfRestMin", "Не меньше 20 мин: столько длится отдых", func(b *ipc.BreakRules) { b.RestMin = 20; b.SelfRestMin = 19 }},
 		{"что считать", "break.counts", "Выберите, что считать", func(b *ipc.BreakRules) { b.Counts = "video" }},
+		{"перенос 4", "break.postponeMin", "Можно от 5 до 60 мин", func(b *ipc.BreakRules) { b.PostponeOn, b.PostponeMin = true, 4 }},
+		{"перенос 61", "break.postponeMin", "Можно от 5 до 60 мин", func(b *ipc.BreakRules) { b.PostponeOn, b.PostponeMin = true, 61 }},
+		{"перенос без минут", "break.postponeMin", "Можно от 5 до 60 мин", func(b *ipc.BreakRules) { b.PostponeOn, b.PostponeMin = true, 0 }},
 		{"121 символ", "break.message", "Не больше 120 символов", func(b *ipc.BreakRules) { b.Message = strings.Repeat("я", 121) }},
 	} {
 		b := ok
@@ -229,5 +232,49 @@ func TestRestRulesReadFailureIsSafeMode(t *testing.T) {
 	h.start()
 	if s := h.status(); s.Status != ipc.StatusSafe {
 		t.Fatalf("статус %q, want safe", s.Status)
+	}
+}
+
+// Ловит (FB-54): «Перенести» не снимает экран, не пишет журнал и счёт, не показывает плашку; второй раз за
+// цикл проходит; ребёнок другого сеанса переносит чужой перерыв.
+func TestPostponeBreakCommand(t *testing.T) {
+	h, id := restHarness(t)
+	h.store.SetBreakRules(id, core.BreakRules{Enabled: true, AfterMin: 15, WarnMin: 1, RestMin: 5, SelfRestMin: 5, PostponeOn: true, PostponeMin: 10})
+	h.svc.children[id].eng.SetRules(func() core.Rules {
+		r := h.svc.children[id].rules
+		r.Break, _ = h.store.GetBreakRules(id)
+		h.svc.children[id].rules = r
+		return r
+	}())
+	reps := h.run(65, activeSample)
+	if st := reps[len(reps)-1].Status; st.Lock != ipc.LockRest || st.PostponeMin != 10 {
+		t.Fatalf("экран перерыва: %+v", st)
+	}
+	var rep ipc.PostponeBreakReply
+	h.ok(guardPeer(), "", ipc.CmdPostponeBreak, nil, &rep)
+	if rep.Message != "Перерыв перенесён на 10 минут" || rep.AtMs == 0 {
+		t.Fatalf("ответ %+v", rep)
+	}
+	p := h.poll(activeSample)
+	if p.Status.Lock != ipc.LockNone || p.Status.RestAtMs != rep.AtMs || p.Status.PostponeMin != 0 {
+		t.Fatalf("после переноса %+v", p.Status)
+	}
+	n := 0
+	for _, c := range p.Commands {
+		if c.Kind == ipc.GuardCmdNotice && c.Notice == ipc.NoticeRestMoved && c.Text == rep.Message {
+			n++
+		}
+	}
+	if n != 1 {
+		t.Fatalf("плашек о переносе %d: %+v", n, p.Commands)
+	}
+	if b := h.store.breakOf(id); !b.Postponed || b.BreakAtMs == nil || *b.BreakAtMs != rep.AtMs {
+		t.Fatalf("сохранено %+v", b)
+	}
+	if got := strings.Join(h.journalTexts(core.EvRestMoved), "|"); got != "Миша: перерыв перенесён на 10 минут" {
+		t.Fatalf("журнал %q", got)
+	}
+	if r := h.fail(guardPeer(), "", ipc.CmdPostponeBreak, nil); r.Error != "Перенести перерыв сейчас нельзя" {
+		t.Fatalf("второй раз: %q", r.Error)
 	}
 }

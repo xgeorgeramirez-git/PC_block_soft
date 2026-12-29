@@ -105,8 +105,9 @@ var AllCommands = []string{
 	CmdListPrograms, CmdDecideProgram, CmdSetProgramsCategory, CmdUndoProgram, CmdScanPrograms, // M3 (commands_m3.go)
 	CmdGroupCreate, CmdGroupAdd, CmdGroupUngroup, CmdGroupUndo, // группы программ 0.8.7 (commands_groups.go)
 	CmdSetProgramsHidden, CmdRenameProgram, // фидбек-раунд 0.3.1 (D-57, D-59)
-	CmdTestSeedDay, // фидбек-раунд 0.3.2 (S42)
-	CmdEndBreak,    // фидбек-раунд 0.3.2 (FB-14, commands_0_3_2.go)
+	CmdTestSeedDay,   // фидбек-раунд 0.3.2 (S42)
+	CmdEndBreak,      // фидбек-раунд 0.3.2 (FB-14, commands_0_3_2.go)
+	CmdPostponeBreak, // раунд 0.8.9 (FB-54, commands_0_8_9.go)
 
 	CmdListSites, CmdAddSite, CmdRemoveSite, CmdSetAdultFilter, CmdTestSeedPrograms, // M4 (commands_m4.go)
 	CmdAddSites, CmdRemoveSites, // M5: несколько сайтов за раз (B-49, commands_m4.go)
@@ -271,6 +272,10 @@ type ChildStatus struct {
 	// RestSticker — стикер экрана перерыва из RestStickers («041»): очередь по кругу у службы
 	// (D-134); «» — перерыва нет.
 	RestSticker string `json:"restSticker,omitempty"`
+	// RestAtMs — объявленный перерыв ещё не начался: момент начала, UTC мс (0 — не объявлен);
+	// PostponeMin — на сколько минут ребёнок может сейчас перенести перерыв (0 — нельзя, FB-54).
+	RestAtMs    int64 `json:"restAtMs,omitempty"`
+	PostponeMin int   `json:"postponeMin,omitempty"`
 
 	// Запретные часы сегодня (8.3.2, B-79): одна истина службы (forbidSpan) для карточки окна,
 	// окна ребёнка и отчёта телефону. Строки ForbidState* — те же, что remote.Forbid*.
@@ -819,11 +824,13 @@ const (
 // виду страж выбирает стикер, цвет и строку под заголовком; Text показывается как есть. Пустой вид —
 // сообщение старой службы: страж узнаёт вид по тексту; незнакомый вид — нейтральная плашка.
 const (
-	NoticeAdded       = "added"       // «Добавлено 30 минут»: 017
-	NoticeRemoved     = "removed"     // «Убрано 15 минут», «Доп. время убрано»: 023
-	NoticePause       = "pause"       // «Пауза 1 ч»: 050
-	NoticePauseEnded  = "pauseEnded"  // «Пауза закончилась»: 093
-	NoticeNoForbidden = "noForbidden" // «Сегодня запретные часы не действуют»: 033
+	NoticeAdded        = "added"        // «Добавлено 30 минут»: 017
+	NoticeRemoved      = "removed"      // «Убрано 15 минут», «Доп. время убрано»: 023
+	NoticePause        = "pause"        // «Пауза 1 ч»: 050
+	NoticePauseEnded   = "pauseEnded"   // «Пауза закончилась»: 093
+	NoticeRestMoved    = "restMoved"    // «Перерыв перенесён на 10 минут» (FB-54): 050
+	NoticeRestCanceled = "restCanceled" // «Перерыв убран» родителем с телефона до начала (FB-55): 093
+	NoticeNoForbidden  = "noForbidden"  // «Сегодня запретные часы не действуют»: 033
 )
 
 // Действия TestGuard (Ruling 5): страж выполняет их через настоящие сообщения своих окон.

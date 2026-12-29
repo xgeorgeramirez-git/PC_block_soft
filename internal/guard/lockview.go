@@ -159,7 +159,7 @@ func lockTone(b Button) LockTone {
 	switch b {
 	case ButtonAskMore, ButtonSubmitPassword, ButtonSubmitPromo, ButtonClearBlock, ButtonEndBreak:
 		return LockGold
-	case ButtonSpendBonus, ButtonAdd15, ButtonAdd30, ButtonAdd60:
+	case ButtonSpendBonus, ButtonPostpone, ButtonAdd15, ButtonAdd30, ButtonAdd60:
 		return LockGreen
 	case ButtonPromo, ButtonOpenSettings:
 		return LockBlue
@@ -219,7 +219,7 @@ func LockContentOf(v View, notice string) LockContent {
 			c.Exits = append(c.Exits, btn(b, lockExitPx))
 		case b.Button == ButtonAskMore:
 			c.Column = append(c.Column, btn(b, lockAskPx))
-		case b.Button == ButtonSpendBonus:
+		case b.Button == ButtonSpendBonus || b.Button == ButtonPostpone:
 			c.Column = append(c.Column, btn(b, lockBonusPx))
 		case b.Main:
 			c.Column = append(c.Column, btn(b, lockMainNavyPx))

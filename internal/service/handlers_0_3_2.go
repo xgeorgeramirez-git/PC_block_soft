@@ -20,6 +20,9 @@ const (
 	textBreakSelfRestLess  = "Не меньше %d мин: столько длится отдых" // %d — «Отдых» (B-44)
 	textBreakCountsBad     = "Выберите, что считать"
 	textBreakMessageLong   = "Не больше 120 символов"
+	textBreakPostponeRange = "Можно от 5 до 60 мин"
+	textBreakCanceled      = "Перерыв убран"
+	textNoPostpone         = "Перенести перерыв сейчас нельзя"
 	textBreakEnded         = "Перерыв закончен"
 	textNoBreak            = "Перерыва сейчас нет"
 )
@@ -45,6 +48,8 @@ func breakFromIPC(b ipc.BreakRules) (core.BreakRules, string, string) {
 		return core.BreakRules{}, ipc.FieldBreakSelfRestMin, textBreakSelfRestRange
 	case b.SelfRestMin < b.RestMin:
 		return core.BreakRules{}, ipc.FieldBreakSelfRestMin, fmt.Sprintf(textBreakSelfRestLess, b.RestMin)
+	case (b.PostponeOn || b.PostponeMin != 0) && !in(b.PostponeMin, core.BreakPostponeMinMin, core.BreakPostponeMinMax):
+		return core.BreakRules{}, ipc.FieldBreakPostpone, textBreakPostponeRange
 	case utf8.RuneCountInString(b.Message) > core.BreakMessageMaxRunes:
 		return core.BreakRules{}, ipc.FieldBreakMessage, textBreakMessageLong
 	}
@@ -87,4 +92,36 @@ func (s *Service) endBreak(cs *childState, src extraSource) bool {
 	s.saveDay(cs)
 	s.remoteChanged() // телефон увидит новый остаток и конец перерыва (FR-40)
 	return true
+}
+
+// cancelBreak — «Убрать перерыв» с телефона (FB-55): идущий — как endBreak, объявленный плашкой — до
+// начала. "" — перерыва нет и он не объявлен, ничего не меняется; иначе — сообщение родителю.
+func (s *Service) cancelBreak(cs *childState) string {
+	d, ok, ahead := cs.eng.CancelBreak()
+	if !ok {
+		return ""
+	}
+	s.afterDecision(cs, d, map[string]any{"source": extraSourcePhone})
+	s.saveDay(cs)
+	s.remoteChanged()
+	if ahead {
+		s.noticeGuards(cs, ipc.NoticeRestCanceled, textBreakCanceled)
+		return textBreakCanceled
+	}
+	return textBreakEnded
+}
+
+// hPostponeBreak — «Перенести на N мин» ребёнка (FB-54): своего сеанса, без пароля; можно ли и на
+// сколько — решает ядро по настройкам родителя.
+func (s *Service) hPostponeBreak(c *callCtx) ipc.Reply {
+	d, at, ok := c.self.eng.PostponeBreak()
+	if !ok {
+		return ipc.Fail(textNoPostpone)
+	}
+	s.afterDecision(c.self, d, nil)
+	s.saveDay(c.self)
+	s.remoteChanged() // телефон увидит новое начало перерыва
+	text := core.RestMovedText(c.self.rules.Break.PostponeMin)
+	s.noticeGuards(c.self, ipc.NoticeRestMoved, text)
+	return ipc.OK(ipc.PostponeBreakReply{Message: text, AtMs: at.UnixMilli()})
 }

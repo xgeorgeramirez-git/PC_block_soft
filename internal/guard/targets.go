@@ -30,6 +30,8 @@ const (
 	TargetAskMorePlate    = "askMorePlate"           // «Попросить ещё» на плашке 1 мин (RM3-5)
 	TargetEndBreak        = "endBreak"               // «Закончить перерыв» после пароля (R27, приёмка S43)
 	TargetNoteOK          = ipc.ButtonNoteOK         // «Понял» на плашке «Сообщение от родителя» (FR-41, приёмка S57)
+	TargetPostpone        = "postpone"               // «Перенести на N мин» на экране перерыва (FB-54, приёмка S80)
+	TargetPostponePlate   = "postponePlate"          // «Перенести на N мин» на плашке «ПОРА ОТДОХНУТЬ» (FB-54)
 )
 
 // FieldPasswordID — идентификатор поля пароля в TestGuard (действие type) и в GuardState.Fields.
@@ -63,6 +65,8 @@ var targetNames = map[Button]string{
 	ButtonPlateAskMore:    TargetAskMorePlate,
 	ButtonEndBreak:        TargetEndBreak,
 	ButtonNoteOK:          TargetNoteOK,
+	ButtonPostpone:        TargetPostpone,
+	ButtonPlatePostpone:   TargetPostponePlate,
 }
 
 // TargetName возвращает имя кнопки для канала связи; у ButtonNone и неизвестного значения пусто.
@@ -85,7 +89,7 @@ func ButtonByTarget(name string) (Button, bool) {
 // окне плашки.
 func isPlateButton(b Button) bool {
 	switch b {
-	case ButtonAskNow, ButtonPlateClose, ButtonPlateSpendBonus, ButtonPlateAskMore:
+	case ButtonAskNow, ButtonPlateClose, ButtonPlateSpendBonus, ButtonPlateAskMore, ButtonPlatePostpone:
 		return true
 	}
 	return false
