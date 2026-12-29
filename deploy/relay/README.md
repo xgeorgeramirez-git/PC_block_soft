@@ -111,40 +111,38 @@ cd /opt/pcblock-relay && sudo docker compose up -d --build
 
 После обновления выполните проверки 1 и 2.
 
-## Обновление до 1.8 (0.8.9)
+## Обновление до 1.8 (0.8.9, выполнено 29.12.2026)
 
-Сервер перестаёт отдавать команду телефона в оборвавшееся соединение компьютера, а если так вышло,
-повторяет её через 15 секунд, а не через минуту. И сообщает телефону, на связи ли компьютер: «не в сети»
-телефон пишет только по правде. Программа и телефон 0.8.9 работают и со старым сервером, но итог может
-приходить позже. Привязка телефона и ждущие действия сохраняются. Файл настроек не менялся, n8n и
-Traefik не трогаем.
-
-Выполняйте команды по одной. После каждой пришлите мне весь текст, который она вывела.
-
-**Шаг 1.** Скачивает новую версию программы сервера.
+После переезда на новый VPS (19.12.2026) папка `/opt/pcblock-relay/src` восстановлена из резервной копии без
+служебной папки `.git`, поэтому прежние команды `git fetch` и `git reset` в ней не работают
+(`not a git repository`). Обновление — одной командой: она скачивает свежую копию рядом, переносит старую
+в `/root/pcblock-src-old-<дата>` (ничего не удаляет) и собирает образ. Не скачалось или не собралось —
+работает старая версия. Для следующего обновления заменить `1.8` на новый номер (`relayVersion` в
+`cmd/pcblock-relay/server.go`). После вставки нажать Enter ещё раз: последняя скобка ждёт подтверждения.
 
 ```bash
-sudo git -C /opt/pcblock-relay/src fetch --depth 1 origin main && sudo git -C /opt/pcblock-relay/src reset --hard FETCH_HEAD
+(
+clear
+cd /opt/pcblock-relay || exit 1
+T=$(mktemp -d); OLD=/root/pcblock-src-old-$(date +%F-%H%M)
+echo "===== 1. Скачивание ====="
+git clone -q --depth 1 --filter=blob:none --sparse https://github.com/xgeorgeramirez-git/PC_block_soft.git $T/repo && git -C $T/repo sparse-checkout set cmd/pcblock-relay deploy/relay && grep -q 'relayVersion = "1.8"' $T/repo/cmd/pcblock-relay/server.go || { echo "НЕ СКАЧАНО, ничего не изменено"; exit 1; }
+echo "скачана версия 1.8"
+echo "===== 2. Сборка ====="
+docker tag pcblock-relay:local pcblock-relay:old
+mv src $OLD && mkdir src && cp -r $T/repo/cmd $T/repo/deploy src/ || { echo "ОШИБКА КОПИРОВАНИЯ, сервер работает на старой версии"; exit 1; }
+if docker compose build -q 2>$T/log; then echo "собрано"; else tail -n 15 $T/log; mv src $T/bad; mv $OLD src; docker tag pcblock-relay:old pcblock-relay:local; echo "НЕ СОБРАНО, работает старая версия"; exit 1; fi
+echo "===== 3. Запуск ====="
+docker compose up -d 2>&1 | tail -n 2; sleep 15
+docker compose ps --format '{{.Name}} {{.Status}}'
+echo "===== 4. Ответ сервера ====="
+curl -sS -m 10 https://pcblock.atlas404.ru/healthz; echo
+echo "===== 5. n8n ====="
+docker ps --format '{{.Names}} {{.Status}}' | grep -i n8n
+)
 ```
 
-Ожидание: последняя строка начинается с `HEAD is now at`.
-
-**Шаг 2.** Пересобирает и перезапускает сервер связи (1 или 2 минуты).
-
-```bash
-cd /opt/pcblock-relay && sudo docker compose up -d --build
-```
-
-Ожидание: в конце строки со словами `Started` или `Running`.
-
-**Шаг 3.** Проверяет через интернет, что работает новая версия.
-
-```bash
-curl -sS https://pcblock.atlas404.ru/healthz
-```
-
-Ожидание: строка начинается с `{"ok":true`, в ней есть `"version":"1.8"`. Если слова `version` нет,
-работает старая версия: пришлите мне вывод шагов 1 и 2.
+Ожидание: в пункте 4 `"version":"1.8"`, в пункте 5 контейнеры n8n со словом `Up`.
 
 ## Обновление до 1.7 (0.8.7, когда я попрошу)
 
